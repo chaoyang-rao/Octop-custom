@@ -13,15 +13,17 @@ export function useGatedSearchTabs<T extends string, TTab extends { key: T }>({
   tabPermissions,
   parseTab,
   querylessKey,
+  queryKey = "tab",
 }: {
   tabs: readonly TTab[];
   tabPermissions: Record<T, string | readonly string[]>;
   parseTab: (raw: string | null) => T;
   querylessKey: T;
+  queryKey?: string;
 }) {
   const user = useCurrentUser();
   const [searchParams, setSearchParams] = useSearchParams();
-  const raw = searchParams.get("tab");
+  const raw = searchParams.get(queryKey);
   const requested = parseTab(raw);
   const explicitKnown = raw !== null && tabs.some((tab) => tab.key === raw);
 
@@ -42,10 +44,10 @@ export function useGatedSearchTabs<T extends string, TTab extends { key: T }>({
     if (!first) return;
     const next = new URLSearchParams(searchParams);
     if (first.key === querylessKey) {
-      if (!next.has("tab")) return;
-      next.delete("tab");
+      if (!next.has(queryKey)) return;
+      next.delete(queryKey);
     } else {
-      next.set("tab", first.key);
+      next.set(queryKey, first.key);
     }
     setSearchParams(next, { replace: true });
   }, [
@@ -54,6 +56,7 @@ export function useGatedSearchTabs<T extends string, TTab extends { key: T }>({
     requestedAllowed,
     allowedTabs,
     querylessKey,
+    queryKey,
     searchParams,
     setSearchParams,
   ]);
@@ -61,9 +64,9 @@ export function useGatedSearchTabs<T extends string, TTab extends { key: T }>({
   const selectTab = (key: T) => {
     const next = new URLSearchParams(searchParams);
     if (key === querylessKey) {
-      next.delete("tab");
+      next.delete(queryKey);
     } else {
-      next.set("tab", key);
+      next.set(queryKey, key);
     }
     setSearchParams(next, { replace: true });
   };

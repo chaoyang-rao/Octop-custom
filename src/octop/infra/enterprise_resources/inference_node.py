@@ -154,15 +154,40 @@ def builtin_models_for(server: Any) -> BuiltinModels:
     return value
 
 
-async def company_model_usage(server: Any, user: User, days: int) -> dict[str, Any]:
+async def company_model_usage(
+    server: Any,
+    user: User,
+    days: int,
+    start: Any = None,
+    end: Any = None,
+    *,
+    estimates: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     if server.services.config.enterprise_center_enabled:
-        from octop.infra.enterprise_resources.inference import inference_for
+        from octop.infra.enterprise_resources.company_usage import CompanyUsageAnalysis
 
-        return await asyncio.to_thread(inference_for(server).usage, user, days)
+        analysis = await asyncio.to_thread(CompanyUsageAnalysis, server)
+        if estimates is not None:
+            return await asyncio.to_thread(analysis.estimates, user, **estimates)
+        return await asyncio.to_thread(analysis.summary, user, days, start, end)
     client = client_for(server)
     if client is None:
         raise OctopError.localized(ErrorCode.ENTERPRISE_NOT_CONFIGURED)
     state = await asyncio.to_thread(client._state, user.id)
-    return await client._remote(
-        "GET", f"/api/enterprise/companion/inference/usage?days={days}", token=state["token"]
-    )
+    from urllib.parse import urlencode
+
+    path = "/api/enterprise/companion/inference/usage"
+    if estimates is not None:
+        path += "/estimates"
+        query = {key: value for key, value in estimates.items() if value is not None}
+    else:
+        query = {"days": days, "start": start, "end": end}
+        query = {key: value for key, value in query.items() if value is not None}
+    result = await client._remote("GET", path + "?" + urlencode(query), token=state["token"])
+    if estimates is None:
+        result["management_url"] = (
+            client.authority.rstrip("/") + "/enterprise/admin?tab=users&usersTab=local"
+            if result.get("can_manage_members")
+            else None
+        )
+    return result

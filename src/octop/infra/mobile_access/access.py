@@ -55,6 +55,7 @@ def authorize_device_path(session: DeviceSession, path: str, method: str) -> Non
                         "/api/enterprise/companion/installer/file",
                         "/api/enterprise/companion/inference/profile",
                         "/api/enterprise/companion/inference/usage",
+                        "/api/enterprise/companion/inference/usage/estimates",
                         "/api/enterprise/companion/inference/v1/models",
                     }
                     or bool(re.fullmatch(r"/api/enterprise/resources/bundles/[0-9a-f]{64}", path))

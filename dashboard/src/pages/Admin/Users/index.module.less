@@ -688,18 +688,16 @@
 
 /* Role legend: label + body, same type scale / line-height for alignment */
 .roleLegend {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: baseline;
-  column-gap: 12px;
-  row-gap: 4px;
-  padding: 9px 12px 9px 11px;
-  border: 1px solid var(--fn-border-secondary);
-  border-left: 3px solid
-    color-mix(in srgb, var(--fn-color-brand) 55%, var(--fn-border-primary));
+  margin-bottom: 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--fn-border-primary);
   border-radius: var(--fn-radius-md, 8px);
-  background: var(--fn-bg-secondary, var(--fn-bg-elevated));
-  box-sizing: border-box;
+  background: var(--fn-bg-secondary);
+  color: var(--fn-text-secondary);
+  :global(.octop-alert-message) {
+    font-size: 12px;
+    line-height: 1.6;
+  }
 }
 
 .roleLegendLabel {
@@ -2550,5 +2548,100 @@
     position: static;
     flex-direction: column;
     align-items: stretch;
+  }
+}
+
+.embeddedUsers,
+.embeddedBody {
+  width: 100%;
+  min-width: 0;
+}
+.usersNavigation > :global([role="tablist"]) {
+  flex-wrap: wrap;
+  overflow: visible;
+  margin-bottom: 12px;
+}
+.usersNavigation > :global([role="tablist"]) > button {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+.authToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.authToolbar label {
+  color: var(--fn-text-secondary);
+  font-size: 13px;
+}
+.authToolbar :global(.octop-select) {
+  width: 240px;
+  max-width: 100%;
+}
+.userSearchRow {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.userSearch {
+  flex: 1 1 220px;
+  width: 280px;
+  max-width: 100%;
+}
+.userFilter {
+  flex: 0 0 144px;
+  max-width: 100%;
+}
+.userTable :global(.octop-table-thead > tr > th) {
+  font-size: 12px;
+  padding: 9px 10px;
+  background: var(--fn-bg-secondary);
+}
+.userTable :global(.octop-table-tbody > tr > td) {
+  padding: 9px 10px;
+  font-size: 13px;
+}
+.userTable :global(.octop-table-tbody > tr > td.octop-table-cell-fix-right),
+.userTable :global(.ant-table-tbody > tr > td.ant-table-cell-fix-right) {
+  background: var(--fn-bg-container);
+}
+.userTable :global(.octop-table-thead > tr > th.octop-table-cell-fix-right),
+.userTable :global(.ant-table-thead > tr > th.ant-table-cell-fix-right) {
+  background: var(--fn-bg-secondary);
+}
+
+.userTable .userCellAvatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+.userTable .userCellAvatar svg {
+  width: 16px;
+  height: 16px;
+}
+.userTable .roleSelectIcon {
+  width: 16px;
+  height: 16px;
+}
+.userTable .roleSelectIcon svg {
+  width: 16px;
+  height: 16px;
+}
+.userCellText {
+  overflow: hidden;
+}
+.userCellHandle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .usersNavigation > :global([role="tablist"]) > button {
+    padding: 8px;
+  }
+  .usersNavigation > :global([role="tablist"]) > button svg {
+    display: none;
   }
 }

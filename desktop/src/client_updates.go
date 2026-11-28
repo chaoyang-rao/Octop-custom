@@ -211,20 +211,9 @@ func (a *App) completeManagedCandidate(base string) error {
 		if readErr != nil {
 			return readErr
 		}
-		if current.Phase == "accepted" {
-			client := http.Client{Timeout: 5 * time.Second}
-			response, getErr := client.Get(base + "/api/health")
-			if getErr == nil {
-				var health struct {
-					Pending bool `json:"client_update_pending"`
-				}
-				decodeErr := json.NewDecoder(response.Body).Decode(&health)
-				response.Body.Close()
-				if decodeErr == nil && !health.Pending {
-					managedClientUpdateID = ""
-					return nil
-				}
-			}
+		if current.Phase == "accepted" && clientUpdateReleased(base, build.Version) {
+			managedClientUpdateID = ""
+			return nil
 		}
 		if current.Phase == "rolling_back" || current.Phase == "rolled_back" || current.Phase == "failed" {
 			return errors.New("candidate was not accepted")
@@ -232,6 +221,24 @@ func (a *App) completeManagedCandidate(base string) error {
 		time.Sleep(250 * time.Millisecond)
 	}
 	return errors.New("update acceptance timed out")
+}
+
+func clientUpdateReleased(base, version string) bool {
+	client := http.Client{Timeout: 5 * time.Second}
+	response, err := client.Get(strings.TrimSuffix(base, "/") + "/api/health")
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return false
+	}
+	var health struct {
+		OK      bool   `json:"ok"`
+		Version string `json:"custom_release"`
+		Pending *bool  `json:"client_update_pending"`
+	}
+	return json.NewDecoder(response.Body).Decode(&health) == nil && health.OK && health.Version == version && health.Pending != nil && !*health.Pending
 }
 
 func initializeClientUpdater() bool {
