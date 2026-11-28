@@ -1177,6 +1177,11 @@ export default function ChatInputActionsRow({
         className={styles.inputActions}
         data-testid="composer-primary-actions"
       >
+        {modelShortcutButton ? (
+          <div className="octop-model-slot" data-testid="composer-model-slot">
+            {modelShortcutButton}
+          </div>
+        ) : null}
         <ContextWindowRing
           isStreaming={isStreaming}
           usedTokens={contextUsedTokens}
@@ -1320,11 +1325,6 @@ export default function ChatInputActionsRow({
             </button>
           </Tooltip>
         )}
-        {modelShortcutButton ? (
-          <div className="octop-model-slot" data-testid="composer-model-slot">
-            {modelShortcutButton}
-          </div>
-        ) : null}
         {isStreaming ? (
           canSend ? (
             // Queue into the chip bar; ↵ Steer lives on the chip row.

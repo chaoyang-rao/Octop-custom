@@ -56,7 +56,7 @@ const baseProps = {
 
 describe("ChatInputActionsRow plus menu", () => {
   it.each([false, true])(
-    "places the model selector beside send on mobile=%s",
+    "places the model selector innermost in the right actions on mobile=%s",
     (isMobile) => {
       render(
         <MemoryRouter>
@@ -69,7 +69,8 @@ describe("ChatInputActionsRow plus menu", () => {
         screen.getByTestId("composer-model-shortcut"),
       );
       expect(slot.parentElement).toBe(actions);
-      expect(slot.nextElementSibling).toBe(
+      expect(actions.firstElementChild).toBe(slot);
+      expect(actions.lastElementChild).toBe(
         screen.getByRole("button", { name: "Send", exact: true }),
       );
     },

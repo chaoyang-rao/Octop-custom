@@ -575,24 +575,20 @@
   }
 
   :global(html[data-theme="dark"]) & {
-    color: #fff;
-    background: var(--fn-bg-secondary);
+    color: #000;
+    background: #fff;
 
     &:hover:not(:disabled) {
-      background: var(--fn-bg-hover);
+      background: #e8e8e8;
     }
 
     &:active:not(:disabled) {
-      background: color-mix(
-        in srgb,
-        var(--fn-text-primary) 72%,
-        var(--fn-bg-primary)
-      );
+      background: #d4d4d4;
     }
 
     &:disabled {
-      background: transparent;
-      color: var(--fn-text-tertiary);
+      background: #fff;
+      color: rgb(0 0 0 / 40%);
     }
   }
 
