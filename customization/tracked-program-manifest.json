@@ -745,7 +745,7 @@
     },
     {
       "path": "octop/api/routers/health.py",
-      "sha256": "07eedc055ef03c7573892a58908cfb2281f102d85324d658102404b9c2ab7317",
+      "sha256": "edc41753384372b1c2f2109b5f4609c6bed560cfae86ff3f4787506e7a172556",
       "upstream_program_sha256": "663f856556eb5222d6d5f5bf3e97ca96f1acb2d2584d47b6070877699a1f751b",
       "changed_from_saved_original": true
     },
