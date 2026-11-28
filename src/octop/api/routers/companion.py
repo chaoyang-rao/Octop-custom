@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import os
+from datetime import date
 from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, Query, Request, Response
@@ -279,25 +280,134 @@ class CompanyUsageRow(BaseModel):
     last_used: int
 
 
+class CompanyUsageDaily(CompanyUsageRow):
+    day: str = Field(
+        description="Current-period calendar day; previous bins align by equal elapsed duration"
+    )
+    period: Literal["current", "previous"]
+    range_start: int
+    range_end: int
+
+
+class CompanyUsageQuota(BaseModel):
+    user_id: int
+    member_name: str
+    quota: int
+    used: int = Field(description="Lifetime account tokens, including local and company inference")
+
+
+class CompanyUsageEstimate(BaseModel):
+    request_id: str
+    ts: int
+    user_id: int
+    member_name: str
+    model: str
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+    source: str
+
+
+class CompanyUsageEstimates(BaseModel):
+    total: int
+    rows: list[CompanyUsageEstimate]
+
+
+class CompanyUsageWindow(BaseModel):
+    day: str
+    range_start: int
+    range_end: int
+    previous_start: int
+    previous_end: int
+
+
 class CompanyUsageSummary(BaseModel):
     scope: str
     range_start: int
     range_end: int
     totals: dict[str, int]
     rows: list[CompanyUsageRow]
+    previous_start: int
+    previous_end: int
+    timezone: str
+    utc_offset: str
+    generated_at: int
+    previous_rows: list[CompanyUsageRow]
+    daily: list[CompanyUsageDaily]
+    previous_daily: list[CompanyUsageDaily]
+    calendar: list[str]
+    day_windows: list[CompanyUsageWindow]
+    quotas: list[CompanyUsageQuota]
+    can_manage_members: bool
+    management_url: str | None = None
 
 
-@center_router.get("/enterprise/companion/inference/usage", response_model=CompanyUsageSummary)
-@center_router.get("/enterprise/models/usage", response_model=CompanyUsageSummary)
+@center_router.get(
+    "/enterprise/companion/inference/usage",
+    response_model=CompanyUsageSummary,
+    summary="Read authorized company model usage analytics",
+)
+@center_router.get(
+    "/enterprise/models/usage",
+    response_model=CompanyUsageSummary,
+    summary="Read company model usage, trends and previous period",
+    description="Center admins see company usage; members only see their own. Custom dates use the server timezone and inclusive calendar dates, up to 366 days. The previous interval has equal elapsed duration. No prompt contents are returned.",
+)
 async def model_usage(
     response: Response,
     days: int = Query(default=30, ge=1, le=366),
+    start: date | None = Query(
+        default=None, description="Inclusive start date in the enterprise center timezone"
+    ),
+    end: date | None = Query(
+        default=None, description="Inclusive end date in the enterprise center timezone"
+    ),
     user: User = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Company admins see every member; employees see only their own model usage."""
     _no_store(response)
-    return await company_model_usage(server, user, days)
+    return await company_model_usage(server, user, days, start, end)
+
+
+@center_router.get(
+    "/enterprise/companion/inference/usage/estimates",
+    response_model=CompanyUsageEstimates,
+    summary="Read authorized estimated model request metadata",
+)
+@center_router.get(
+    "/enterprise/models/usage/estimates",
+    response_model=CompanyUsageEstimates,
+    summary="Inspect estimated model request metadata",
+    description="Only stored metering metadata is returned, never prompts, responses or credentials. Member identities are enforced at the center. Use the summary window for stable pagination.",
+)
+async def model_usage_estimates(
+    response: Response,
+    since: int = Query(ge=0),
+    until: int = Query(ge=0),
+    member_id: int | None = Query(default=None, ge=1),
+    model: str | None = Query(default=None, max_length=500),
+    day: date | None = Query(default=None),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+    user: User = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    _no_store(response)
+    return await company_model_usage(
+        server,
+        user,
+        30,
+        estimates={
+            "since": since,
+            "until": until,
+            "member_id": member_id,
+            "model": model,
+            "day": day,
+            "offset": offset,
+            "limit": limit,
+        },
+    )
 
 
 class ModelServiceAdmin(BaseModel):

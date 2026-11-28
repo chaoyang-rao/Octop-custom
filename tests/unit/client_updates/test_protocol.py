@@ -6,6 +6,7 @@ import base64
 import json
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
@@ -301,6 +302,51 @@ def test_repository_asset_import_requires_complete_bytes_and_digests() -> None:
     raw["assets"][0]["digest"] = None  # type: ignore[index]
     with pytest.raises(OctopError):
         package_metadata(raw)
+
+
+@pytest.mark.asyncio
+async def test_release_options_order_by_version_not_github_position(
+    company: tuple[ClientUpdateCatalog, User, dict[str, dict[str, str]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog, admin, _ = company
+    versions = [
+        "1.0.3b3.post2026112809",
+        "1.0.3b3.post2026112703",
+        "1.0.3b3.post2026112810",
+        "1.0.3b10.post2026112801",
+    ]
+    releases = [
+        {
+            "tag_name": f"custom-{version}",
+            "target_commitish": "b" * 40,
+            "assets": [
+                {
+                    "name": asset_name(platform, version),
+                    "size": 100000001,
+                    "browser_download_url": release_asset_url(
+                        f"custom-{version}", asset_name(platform, version)
+                    ),
+                    "digest": "sha256:" + "a" * 64,
+                }
+                for platform in PLATFORMS
+            ],
+        }
+        for version in versions
+    ]
+    releases.insert(0, {"tag_name": "custom-incomplete"})
+    monkeypatch.setattr(
+        "octop.infra.client_updates.catalog.release_index", AsyncMock(return_value=releases)
+    )
+
+    options = await catalog.releases(admin)
+
+    assert [row["version"] for row in options] == [
+        "1.0.3b10.post2026112801",
+        "1.0.3b3.post2026112810",
+        "1.0.3b3.post2026112809",
+        "1.0.3b3.post2026112703",
+    ]
 
 
 def test_task_gate_prevents_new_work_until_released() -> None:

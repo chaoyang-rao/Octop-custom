@@ -1,4 +1,4 @@
-import React, { Suspense } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ConfigProvider, Spin, theme } from "antd";
 import zhCN from "antd/locale/zh_CN";
@@ -12,11 +12,27 @@ import ClientUpdateAdmin from "../src/pages/EnterpriseResources/ClientUpdateAdmi
 
 document.body.style.cssText =
   "margin:0;background:transparent;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif";
-const parentTheme = window.parent.document.documentElement.dataset.theme;
 const appearance = readStoredAppearance();
-document.documentElement.dataset.theme = parentTheme || "light";
 function App() {
   const { i18n } = useTranslation();
+  const [parentTheme, setParentTheme] = useState(
+    window.parent.document.documentElement.dataset.theme || "light",
+  );
+  useEffect(() => {
+    const parent = window.parent.document.documentElement;
+    const sync = () => {
+      const mode = parent.dataset.theme || "light";
+      document.documentElement.dataset.theme = mode;
+      setParentTheme(mode);
+    };
+    const observer = new MutationObserver(sync);
+    observer.observe(parent, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    sync();
+    return () => observer.disconnect();
+  }, []);
   return (
     <ConfigProvider
       locale={i18n.language.startsWith("zh") ? zhCN : enUS}
