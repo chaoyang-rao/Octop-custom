@@ -154,7 +154,7 @@ class ClientUpdateCatalog:
 
     async def releases(self, user: User) -> list[dict[str, Any]]:
         await asyncio.to_thread(self._admin, user)
-        result = []
+        result: list[dict[str, Any]] = []
         for row in await release_index():
             try:
                 tag, version, commit, _, notes = package_metadata(row)
@@ -170,7 +170,7 @@ class ClientUpdateCatalog:
                 )
             except (OctopError, ValueError, TypeError, KeyError):
                 continue
-        return result
+        return sorted(result, key=lambda row: Version(row["version"]), reverse=True)
 
     async def import_release(self, user: User, tag: str, expected_etag: str) -> dict[str, Any]:
         await asyncio.to_thread(self._admin, user)

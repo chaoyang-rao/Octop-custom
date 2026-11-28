@@ -1,6 +1,8 @@
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Group, IdCard, Network, Users } from "lucide-react";
+import { Select } from "antd";
+import { useSearchParams } from "react-router-dom";
+import { Group, IdCard, KeyRound, Network, Users } from "lucide-react";
 import PageShell from "../../../layouts/PageShell";
 import TabBar, { type TabBarItem } from "../../../components/TabLabel/TabBar";
 import { TAB_ICON_SIZE } from "../../../components/TabLabel";
@@ -118,11 +120,83 @@ export default function AdminUsersPage({
     tabPermissions: USERS_TAB_PERMISSIONS,
     parseTab,
     querylessKey: "local",
+    queryKey: identityOnly ? "usersTab" : "tab",
   });
 
+  const [searchParams, setSearchParams] = useSearchParams();
+  useEffect(() => {
+    const raw = searchParams.get("tab");
+    if (
+      !identityOnly ||
+      searchParams.has("usersTab") ||
+      !raw ||
+      !(TABS.some((tab) => tab.key === raw) || raw === "sso")
+    )
+      return;
+    const next = new URLSearchParams(searchParams);
+    next.set("tab", "users");
+    next.set("usersTab", parseTab(raw));
+    setSearchParams(next, { replace: true });
+  }, [identityOnly, searchParams, setSearchParams]);
+  const authTabs = allowedTabs.filter(
+    (tab) => !["local", "roles", "groups"].includes(tab.key),
+  );
+  const onAuthentication = authTabs.some((tab) => tab.key === activeTab);
+  const primaryTabs: TabBarItem<string>[] = [
+    ...allowedTabs.filter((tab) =>
+      ["local", "roles", "groups"].includes(tab.key),
+    ),
+    ...(authTabs.length
+      ? [
+          {
+            key: "authentication",
+            labelKey: "adminUsers.loginSettings",
+            icon: KeyRound,
+          },
+        ]
+      : []),
+  ];
+  const navigation = (
+    <div className={styles.usersNavigation}>
+      <TabBar
+        tabs={primaryTabs}
+        activeKey={onAuthentication ? "authentication" : activeTab}
+        onChange={(key) =>
+          selectTab(
+            key === "authentication"
+              ? onAuthentication
+                ? activeTab
+                : authTabs[0].key
+              : (key as TabKey),
+          )
+        }
+      />
+      {onAuthentication ? (
+        <div className={styles.authToolbar}>
+          <label id="user-auth-provider-label">
+            {t("adminUsers.loginProvider")}
+          </label>
+          <Select
+            aria-labelledby="user-auth-provider-label"
+            value={activeTab}
+            onChange={selectTab}
+            options={authTabs.map((tab) => ({
+              value: tab.key,
+              label: t(tab.labelKey),
+            }))}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
   if (forbidden) return <ForbiddenPage />;
 
-  let body: ReactNode = <UsersListPanel identityOnly={identityOnly} />;
+  let body: ReactNode = (
+    <UsersListPanel
+      identityOnly={identityOnly}
+      initialQuery={searchParams.get("userSearch") || ""}
+    />
+  );
   if (activeTab === "roles") {
     body = <RolesPanel />;
   } else if (activeTab === "groups") {
@@ -157,13 +231,19 @@ export default function AdminUsersPage({
     body = <OauthTabPanel kind={activeTab} />;
   }
 
+  if (identityOnly)
+    return (
+      <section className={styles.embeddedUsers}>
+        {navigation}
+        <div className={styles.embeddedBody}>{body}</div>
+      </section>
+    );
+
   return (
     <PageShell.Tabbed
       title={t("pageShell.adminUsers.title")}
       subtitle={t("pageShell.adminUsers.subtitle")}
-      tabBar={
-        <TabBar tabs={allowedTabs} activeKey={activeTab} onChange={selectTab} />
-      }
+      tabBar={navigation}
     >
       {body}
     </PageShell.Tabbed>

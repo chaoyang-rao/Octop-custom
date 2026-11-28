@@ -187,26 +187,9 @@ class InferenceService:
         return cast(User, owner)
 
     def usage(self, user: User, days: int) -> dict[str, Any]:
-        self.catalog.catalog.center.require_employee(user)
-        owner = self.server.user_manager.get_by_id(user.id)
-        if owner is None or not user_has_permission(owner, "token_usage"):
-            raise OctopError.localized(ErrorCode.ENTERPRISE_ACCESS_DENIED)
-        until = int(time.time()) + 1
-        since = until - days * 86400
-        rows = self.services.repos.company_model_usage_repo.window(
-            since, until, None if owner.is_admin else owner.id
-        )
-        names = {u.id: u.label for u in self.server.user_manager.list()}
-        for row in rows:
-            row["member_name"] = names.get(row["user_id"], str(row["user_id"]))
-        keys = ("requests", "input_tokens", "output_tokens", "total_tokens", "estimated_requests")
-        return {
-            "scope": "company" if owner.is_admin else "self",
-            "range_start": since,
-            "range_end": until,
-            "totals": {key: sum(row[key] for row in rows) for key in keys},
-            "rows": rows,
-        }
+        from octop.infra.enterprise_resources.company_usage import CompanyUsageAnalysis
+
+        return CompanyUsageAnalysis(self.server).summary(user, days)
 
     async def open(self, user: User, endpoint: str, payload: dict[str, Any]) -> InferenceReply:
         if endpoint not in {"chat/completions", "responses"}:
@@ -425,23 +408,23 @@ class InferenceReply:
         try:
             await self.response.aclose()
             await self.client.aclose()
-            actual = bool(self._usage)
-            inputs = max(
-                0,
-                int(
-                    self._usage.get(
-                        "prompt_tokens", self._usage.get("input_tokens", self.input_bytes // 3)
-                    )
-                ),
+            raw_counts = (
+                self._usage.get("prompt_tokens", self._usage.get("input_tokens")),
+                self._usage.get("completion_tokens", self._usage.get("output_tokens")),
             )
-            outputs = max(
-                0,
-                int(
-                    self._usage.get(
-                        "completion_tokens",
-                        self._usage.get("output_tokens", self._output_bytes // 4),
-                    )
-                ),
+            complete = [
+                isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                for value in raw_counts
+            ]
+            actual = all(complete)
+            inputs, outputs = (
+                cast(int, value) if valid else fallback
+                for value, valid, fallback in zip(
+                    raw_counts,
+                    complete,
+                    (self.input_bytes // 3, self._output_bytes // 4),
+                    strict=True,
+                )
             )
             await asyncio.to_thread(
                 self.service.services.repos.company_model_usage_repo.record,
