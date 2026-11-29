@@ -151,7 +151,12 @@ jobs:
           src/pages/Chat/utils/sessionWorkStatus.test.ts
           src/utils/desktopChrome.test.ts
           --maxWorkers=1 --minWorkers=1
-      - run: make all PYTEST_JOBS=2
+      - name: Verify customized runtime and full source quality
+        env:
+          PYTHONPATH: src:customization/packages
+        run: |
+          uv run python -c "from pathlib import Path; from octop_harness import background; from octop_harness.middleware import tool_queue; assert all(Path(module.__file__).resolve().is_relative_to(Path('customization/packages').resolve()) for module in (background, tool_queue))"
+          make all PYTEST_JOBS=4
       - run: npm run build --prefix dashboard
       - name: Require a clean formatted source tree
         run: git diff --exit-code -- src tests dashboard
