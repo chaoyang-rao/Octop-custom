@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261129.3"
+        default: "custom-1.0.3b3-20261129.4"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261129.3' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261129.4' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -99,6 +99,7 @@ jobs:
           src/pages/Chat/hooks/chatStore.teamStream.test.ts
           src/pages/Chat/hooks/chatStore.reconnectOrdering.test.ts
           src/pages/Chat/hooks/useAutoScroll.test.ts
+          src/pages/Chat/hooks/useChatMessageQueue.test.ts
           src/pages/Chat/components/ChatInputActionsRow.test.tsx
           src/pages/Chat/components/ContextWindowRing.test.tsx
           src/pages/Chat/components/TurnTimelineRail.test.tsx
@@ -137,6 +138,7 @@ jobs:
           src/pages/Agent/Connectors/EnterpriseMcpTab.test.tsx
           src/pages/EnterpriseResources/MemberAccessAdmin.test.tsx
           src/pages/EnterpriseResources/ClientUpdateNotice.test.tsx
+          src/pages/EnterpriseResources/CompanionUpdateNotice.test.tsx
           src/pages/EnterpriseResources/ClientUpdateAdmin.test.tsx
           src/pages/DesktopPet.test.tsx
           src/pages/Agent/Connectors/ConnectorInstanceCard.test.tsx
@@ -496,7 +498,7 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 112903 / 哆啦 0.10.14。群聊成员给出一句具体摘要，详细交接留在内部；小通最终汇总前保持整轮进行中，等待较久时按真实进度提示。修复任务队列滚动，支持静默排队和可恢复限流的延迟继续；保留账号头像28px、侧栏52px及112902输入框修正。
+          Octop Custom 112904 / 哆啦 0.10.15。企业后台按主程序、哆啦分别选择版本、成员、发布和撤回；两个应用分别提示更新，确认后等待任务、协作汇总、审批和本地待发送消息结束再安装。专家消息改为右上角默认折叠的未读通知，支持悬停、点击和键盘展开，按会话收纳，适配深浅色及窄屏。保留签名校验、备份回滚、已有成员范围及旧客户端协议兼容。
 
           包含 112901 的原生启动确认和企业后台改动，保留账号、专家、会话、消息与小黑猫键鼠动作。源码修正已通过深浅色、窄屏、模型切换保留草稿与键盘焦点验证。本次为新的联合发行版；企业通知仍由管理中心按授权范围发布，不代表所有成员已安装。
 

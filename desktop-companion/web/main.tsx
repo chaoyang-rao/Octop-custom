@@ -2031,6 +2031,15 @@ function App() {
         key={ownerKey || "signed-out"}
         authenticated={status.authenticated}
         settings={showSettings}
+        conversationBusy={Object.values(rooms).some(
+          (item) =>
+            item.busy ||
+            item.stopping ||
+            item.queue.length > 0 ||
+            item.approvals.length > 0 ||
+            item.awaitingApproval ||
+            !!item.activeTurnId,
+        )}
       />
       <section
         ref={settingsRef}

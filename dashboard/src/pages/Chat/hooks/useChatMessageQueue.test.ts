@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CHAT_QUEUE_MAX_ITEMS,
   useChatMessageQueue,
+  hasQueuedChatMessages,
 } from "./useChatMessageQueue";
 
 describe("useChatMessageQueue", () => {
@@ -15,6 +16,25 @@ describe("useChatMessageQueue", () => {
   });
 
   const idleStreaming = () => false;
+
+  it("keeps idle updates blocked while a local queue exists and releases on unmount", () => {
+    const view = renderHook(() =>
+      useChatMessageQueue({
+        agentId: "a",
+        threadId: "t",
+        isStreaming: true,
+        onFlush: vi.fn(),
+        subscribeStreamEnd: () => () => undefined,
+      }),
+    );
+    expect(hasQueuedChatMessages()).toBe(false);
+    act(() => {
+      view.result.current.enqueue({ text: "Do not lose this queued message" });
+    });
+    expect(hasQueuedChatMessages()).toBe(true);
+    view.unmount();
+    expect(hasQueuedChatMessages()).toBe(false);
+  });
 
   it("enqueues FIFO and enforces the max size", () => {
     const onFlush = vi.fn();

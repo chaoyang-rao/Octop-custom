@@ -21,6 +21,7 @@ from octop.infra.client_updates.models import (
     PLATFORMS,
     ClientPackage,
     ClientRelease,
+    CompanionRelease,
     SignedRelease,
     asset_name,
     canonical,
@@ -148,34 +149,134 @@ def companion_packages() -> list[dict[str, object]]:
     ]
 
 
-def test_joint_publication_keeps_legacy_signature_and_separate_product_identity(
-    company: tuple[ClientUpdateCatalog, User, dict[str, dict[str, str]]],
-) -> None:
-    catalog, admin, trust = company
-    desktop_envelope, desktop = publish(company, companion=True)
-    assert verify_release(desktop_envelope, ORIGIN, trust) == desktop
-    legacy_payload = json.loads(base64.b64decode(desktop_envelope.payload))
-    assert "product" not in legacy_payload and "companion" not in legacy_payload
-    companion = catalog.admin(admin)["published"]["companion"]
-    envelope = SignedRelease.model_validate(companion["envelope"])
-    release = verify_release(envelope, ORIGIN, trust, product="octop-companion")
-    assert release.version == "0.10.0" and release.revision == desktop.revision
-    with pytest.raises(OctopError):
-        verify_release(envelope, ORIGIN, trust)
-    with pytest.raises(OctopError):
-        verify_release(desktop_envelope, ORIGIN, trust, product="octop-companion")
-    withdrawn = catalog.withdraw(admin, catalog.admin(admin)["etag"])
-    revoked = verify_release(
-        SignedRelease.model_validate(withdrawn["published"]["companion"]["envelope"]),
-        ORIGIN,
-        trust,
-        product="octop-companion",
+def stage_companion(catalog, version="0.10.0"):
+    raw, state = catalog._read()
+    state["companion"]["draft"] = {
+        "version": version,
+        "tag": TAG,
+        "source_commit": "b" * 40,
+        "notes": "Companion update",
+        "packages": companion_packages(),
+    }
+    assert catalog.settings.compare_and_set(
+        "enterprise.client_updates.catalog.v1", raw, canonical(state).decode()
     )
-    assert not revoked.enabled and revoked.revision == withdrawn["revision"]
-    assert withdrawn["history"][0]["companion"]["version"] == "0.10.0"
 
 
-def test_joint_import_requires_all_companion_platforms_with_digests() -> None:
+def test_products_publish_and_withdraw_independently(company, monkeypatch):
+    catalog, admin, trust = company
+    desktop_envelope, desktop = publish(company)
+    stage_companion(catalog)
+    monkeypatch.setattr(
+        "octop.infra.connectors.enterprise_catalog.EnterpriseMcpCatalog.members",
+        lambda *args: [SimpleNamespace(subject="2".zfill(64))],
+    )
+    result = catalog.publish(
+        admin, catalog.admin(admin)["etag"], ["2".zfill(64)], "octop-companion"
+    )
+    assert result["product"] == "octop-companion"
+    envelope = SignedRelease.model_validate(result["published"]["envelope"])
+    release = verify_release(envelope, ORIGIN, trust, product="octop-companion")
+    assert release.version == "0.10.0"
+    assert catalog.admin(admin)["published"]["envelope"] == desktop_envelope.model_dump()
+    assert verify_release(desktop_envelope, ORIGIN, trust) == desktop
+    assert catalog.member(admin, "octop-desktop")["companion_envelope"] is None
+    employee = replace(admin, id=2)
+    assert (
+        catalog.member(employee, "octop-companion")["companion_envelope"] == envelope.model_dump()
+    )
+    withdrawn = catalog.withdraw(admin, result["etag"], "octop-companion")
+    assert not withdrawn["published"]["release"]["enabled"]
+    assert catalog.member(employee, "octop-companion")["envelope"] == desktop_envelope.model_dump()
+    assert len(withdrawn["history"]) == 1
+    with pytest.raises(OctopError):
+        catalog.withdraw(admin, result["etag"])
+
+
+def test_legacy_joint_release_preserves_companion_bytes_scope_and_history(company):
+    catalog, admin, trust = company
+    desktop_envelope, desktop = publish(company)
+    companion = CompanionRelease(
+        **{
+            **desktop.model_dump(),
+            "version": "0.10.0",
+            "packages": companion_packages(),
+            "allowed_subjects": ["2".zfill(64)],
+        }
+    )
+    signed = catalog._sign(companion).model_dump()
+    raw, state = catalog._read()
+    state.pop("companion")
+    state["published"]["companion"] = {"release": companion.model_dump(), "envelope": signed}
+    state["history"][0]["companion"] = companion.model_dump()
+    assert catalog.settings.compare_and_set(
+        "enterprise.client_updates.catalog.v1", raw, canonical(state).decode()
+    )
+    before = catalog.settings.get("enterprise.client_updates.catalog.v1")
+    view = catalog.admin(admin, "octop-companion")
+    assert catalog.settings.get("enterprise.client_updates.catalog.v1") == before
+    assert (
+        view["published"]["envelope"] == signed
+        and view["history"][0]["release"] == companion.model_dump()
+    )
+    catalog.withdraw(admin, catalog.admin(admin)["etag"])
+    assert catalog.admin(admin, "octop-companion")["published"]["envelope"] == signed
+    assert catalog.member(admin, "octop-desktop")["companion_envelope"] is None
+    assert catalog.member(replace(admin, id=2), "octop-companion")["companion_envelope"] == signed
+    assert verify_release(
+        SignedRelease.model_validate(signed), ORIGIN, trust, product="octop-companion"
+    ).enabled
+
+
+async def test_companion_only_import_never_creates_or_publishes_desktop(company, monkeypatch):
+    catalog, admin, _ = company
+    raw = {
+        "tag_name": TAG,
+        "target_commitish": "b" * 40,
+        "assets": [
+            {
+                "name": p["filename"],
+                "size": p["size"],
+                "browser_download_url": p["url"],
+                "digest": "sha256:" + str(p["sha256"]),
+            }
+            for p in companion_packages()
+        ],
+    }
+    monkeypatch.setattr(
+        "octop.infra.client_updates.catalog.release_index", AsyncMock(return_value=[raw])
+    )
+    assert await catalog.releases(admin) == []
+    assert (await catalog.releases(admin, "octop-companion"))[0]["version"] == "0.10.0"
+    draft = await catalog.import_release(
+        admin, TAG, catalog.admin(admin)["etag"], "octop-companion"
+    )
+    assert draft["draft"]["version"] == "0.10.0"
+    assert catalog.admin(admin)["draft"] is None
+    catalog.publish(admin, draft["etag"], [], "octop-companion")
+    assert catalog.member(admin, "octop-desktop")["envelope"] is None
+    assert catalog.member(admin, "octop-desktop")["companion_envelope"] is not None
+
+
+def test_legacy_clients_receive_matching_clocks_without_changing_stored_releases(company):
+    catalog, admin, trust = company
+    original, _ = publish(company)
+    stage_companion(catalog)
+    catalog.publish(admin, catalog.admin(admin)["etag"], [], "octop-companion")
+    before = catalog.settings.get("enterprise.client_updates.catalog.v1")
+    legacy = catalog.member(admin)
+    for key, product in [("envelope", "octop-desktop"), ("companion_envelope", "octop-companion")]:
+        release = verify_release(
+            SignedRelease.model_validate(legacy[key]), ORIGIN, trust, product=product
+        )
+        assert release.revision == legacy["revision"]
+    assert catalog.settings.get("enterprise.client_updates.catalog.v1") == before
+    current = catalog.member(admin, "octop-desktop")
+    assert current["envelope"] == original.model_dump()
+    assert current["product_revision"] < current["revision"]
+
+
+def test_companion_import_requires_all_its_platforms_with_digests() -> None:
     all_packages = [p.model_dump() for p in packages()] + companion_packages()
     raw = {
         "tag_name": TAG,

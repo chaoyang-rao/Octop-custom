@@ -64,7 +64,7 @@ export default function MainLayout() {
   const isMobile = useIsMobile();
   const fixedNavRail = Boolean(useDesktopChromeStyle()) && !isMobile;
   const { layoutMode } = useLayoutMode();
-  useDashboardPushToast();
+  const expertNotifications = useDashboardPushToast();
   useNotificationPresence();
   useKeyboardOffset();
   const isMinimalLayout = layoutMode === "minimal";
@@ -321,6 +321,7 @@ export default function MainLayout() {
                 <PwaUpdatePrompt />
                 <EnterpriseResourceNotice />
                 <ClientUpdateNotice />
+                {expertNotifications}
                 <PwaAutoPrompt />
 
                 {workbenchMounted && (

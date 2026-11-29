@@ -9,31 +9,47 @@ import {
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { isDesktopShell } from "../../utils/desktopChrome";
 import { apiErrorMessage } from "../../utils/apiError";
+import { hasQueuedChatMessages } from "../Chat/hooks/useChatMessageQueue";
 
 export default function ClientUpdateNotice() {
   const { t } = useTranslation();
   const user = useCurrentUser();
+  const userId = user?.id;
   const [state, setState] = useState<ClientUpdateStatus | null>(null);
   const [open, setOpen] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const [dismissed, setDismissed] = useState<number | null>(null);
-  const autoInstall = useRef(false);
+  const [scheduled, setScheduled] = useState(false);
   const installing = useRef(false);
+  const owner = useRef(user?.id);
+  const consentOwner = useRef<number | undefined>();
+  owner.current = user?.id;
+  useEffect(() => {
+    setScheduled(false);
+    setState(null);
+    setDismissed(null);
+    setOpen(false);
+  }, [user?.id]);
   const load = useCallback(async () => {
     if (!isDesktopShell()) return;
+    const identity = owner.current;
     try {
-      setState(await clientUpdatesApi.status());
+      const next = await clientUpdatesApi.status();
+      if (identity === owner.current) setState(next);
     } catch {
       /* Polling recovers without interrupting chat. */
     }
   }, []);
   useEffect(() => {
-    if (!user) return;
+    if (!userId) return;
     void load();
-    const timer = window.setInterval(() => void load(), open ? 1000 : 30000);
+    const timer = window.setInterval(
+      () => void load(),
+      open || scheduled ? 2000 : 30000,
+    );
     return () => window.clearInterval(timer);
-  }, [user, open, load]);
+  }, [userId, open, scheduled, load]);
   useEffect(() => {
     const show = () => {
       setDismissed(null);
@@ -51,6 +67,10 @@ export default function ClientUpdateNotice() {
   const install = useCallback(
     async (id: string) => {
       if (installing.current) return;
+      if (hasQueuedChatMessages()) {
+        setScheduled(true);
+        return;
+      }
       installing.current = true;
       setWorking(true);
       setError("");
@@ -63,7 +83,7 @@ export default function ClientUpdateNotice() {
           throw err;
         }
       } catch (err) {
-        autoInstall.current = false;
+        setScheduled(false);
         installing.current = false;
         setError(apiErrorMessage(err, t("clientUpdates.failed"), t));
         setWorking(false);
@@ -73,29 +93,48 @@ export default function ClientUpdateNotice() {
     [load, t],
   );
   useEffect(() => {
-    if (!state?.job || state.job.phase !== "downloaded" || !autoInstall.current)
+    if (
+      !state?.job ||
+      !["downloaded", "waiting_idle"].includes(state.job.phase) ||
+      !scheduled
+    )
       return;
-    if (state.busy) {
-      autoInstall.current = false;
+    if (
+      consentOwner.current !== owner.current ||
+      state.busy ||
+      hasQueuedChatMessages() ||
+      !state.available
+    )
       return;
-    }
-    autoInstall.current = false;
+    setScheduled(false);
     void install(state.job.id);
-  }, [state, install]);
+  }, [state, scheduled, install]);
   async function download() {
     setWorking(true);
     setError("");
-    autoInstall.current = true;
+    consentOwner.current = owner.current;
+    setScheduled(true);
     try {
       setState(await clientUpdatesApi.download());
       setOpen(true);
     } catch (err) {
-      autoInstall.current = false;
+      setScheduled(false);
       setError(apiErrorMessage(err, t("clientUpdates.failed"), t));
     } finally {
       setWorking(false);
     }
   }
+  useEffect(() => {
+    if (
+      state &&
+      (!state.available ||
+        (state.job &&
+          ["failed", "rolled_back", "cancelled", "accepted"].includes(
+            state.job.phase,
+          )))
+    )
+      setScheduled(false);
+  }, [state]);
   if (!state?.supported) return null;
   const job = state.job;
   const applying =
@@ -152,7 +191,6 @@ export default function ClientUpdateNotice() {
         open={open}
         onCancel={() => {
           if (!applying) {
-            autoInstall.current = false;
             setOpen(false);
           }
         }}
@@ -202,34 +240,49 @@ export default function ClientUpdateNotice() {
           >
             {state.notes}
           </Typography.Paragraph>
+          {scheduled && (
+            <Alert type="info" message={t("clientUpdates.scheduledIdle")} />
+          )}
           <Space wrap>
+            {scheduled && (
+              <Button onClick={() => setScheduled(false)}>
+                {t("clientUpdates.cancelScheduled")}
+              </Button>
+            )}
             {(!job ||
               ["failed", "rolled_back", "cancelled", "accepted"].includes(
                 job.phase,
               )) && (
               <Button
                 type="primary"
-                disabled={state.busy || !state.available}
+                disabled={!state.available || scheduled}
                 loading={working}
                 onClick={() => void download()}
               >
-                {t("clientUpdates.upgrade")}
+                {t("clientUpdates.upgradeIdle")}
               </Button>
             )}
             {job && ["downloaded", "waiting_idle"].includes(job.phase) && (
               <Button
                 type="primary"
                 loading={working}
-                disabled={state.busy || !state.available}
-                onClick={() => void install(job.id)}
+                disabled={!state.available || scheduled}
+                onClick={() => {
+                  consentOwner.current = owner.current;
+                  setScheduled(true);
+                }}
               >
-                {t("clientUpdates.installRestart")}
+                {t(
+                  scheduled
+                    ? "clientUpdates.waitIdle"
+                    : "clientUpdates.upgradeIdle",
+                )}
               </Button>
             )}
             {job?.phase === "downloading" && (
               <Button
                 onClick={() => {
-                  autoInstall.current = false;
+                  setScheduled(false);
                   void clientUpdatesApi
                     .cancel(job.id)
                     .then(setState)
