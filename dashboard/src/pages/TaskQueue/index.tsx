@@ -497,7 +497,18 @@ export default function TaskQueue() {
     />
   );
   return (
-    <div style={{ padding: 16 }}>
+    <div
+      role="region"
+      aria-label={t("nav.taskQueue")}
+      tabIndex={0}
+      style={{
+        padding: 16,
+        height: "100%",
+        minHeight: 0,
+        overflowY: "auto",
+        boxSizing: "border-box",
+      }}
+    >
       <Space direction="vertical" style={{ width: "100%" }} size={16}>
         <Alert type="info" showIcon message={t("taskQueue.fifoHint")} />
         <Space wrap>

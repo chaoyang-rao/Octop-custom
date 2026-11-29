@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from octop.infra.tasks.conversations import conversation_statuses
+
 _LIFECYCLE = {
     "stopped": "stopped",
     "offline": "stopped",
@@ -71,6 +73,10 @@ async def attach_expert_work_status(
             visible[primary_id].update(visible.get(team_id, set()))
             primary_rooms.setdefault(primary_id, []).append(team_id)
 
+    collaborations = await conversation_statuses(
+        server, user_id, list({tid for tids in visible.values() for tid in tids})
+    )
+
     async def update(payload: dict[str, Any]) -> None:
         agent_id = payload["agent_id"]
         allowed = frozenset(visible[agent_id])
@@ -80,6 +86,14 @@ async def attach_expert_work_status(
         regular = (set(active_threads(agent_id)) & allowed) | {
             thread_id for thread_id in allowed if is_turn_active(thread_id)
         }
+        waiting.update(
+            tid for tid in allowed if (collaborations.get(tid) or {}).get("phase") == "waiting_user"
+        )
+        regular.update(
+            tid
+            for tid in allowed
+            if (collaborations.get(tid) or {}).get("active") and tid not in waiting
+        )
         acp = await acp_snapshot(agent_id, allowed)
         if acp is None:
             return

@@ -76,16 +76,18 @@ async def test_worker_consultation_creates_group_and_records_actual_question_and
     await e.manager._rooms.process()
     messages = room_messages(e, room)
     assert any(
-        "Please check the actual evidence" in str(item.content)
-        and item.additional_kwargs["speaker_agent_id"] == "b"
+        "我问问" in str(item.content) and item.additional_kwargs["speaker_agent_id"] == "b"
         for item in messages
     )
     assert any(
-        item.content == "Actual reply from the consulted expert"
-        and item.additional_kwargs["speaker_agent_id"] == "c"
+        "统一整理" in str(item.content) and item.additional_kwargs["speaker_agent_id"] == "c"
         for item in messages
     )
     assert not any(isinstance(item, HumanMessage) for item in messages)
+    assert all("Please check the actual evidence" not in str(item.content) for item in messages)
+    private = e.repos.thread_message_repo.range_rows(session.thread_id, 0, 100)
+    assert any("Please check the actual evidence" in item.message_json for item in private)
+    assert any("Actual reply from the consulted expert" in item.message_json for item in private)
     assert e.repos.task_coordination_repo.get(e.scope_id)["resume_seq"] == 0
     assert not e.agents.teams.jobs.is_busy(room["agent_id"], "c")
     count = len(messages)

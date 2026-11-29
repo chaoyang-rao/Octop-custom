@@ -154,6 +154,10 @@ class LangGraphProtocol(ChatProtocol):
         result: dict[str, Any] = await self._graph.ainvoke({"messages": messages}, config=config)
         return result
 
+    async def continue_call(self, config: dict[str, Any]) -> dict[str, Any]:
+        result: dict[str, Any] = await self._graph.ainvoke(None, config=config)
+        return result
+
     async def stream(
         self,
         messages: list[Any],
@@ -164,6 +168,26 @@ class LangGraphProtocol(ChatProtocol):
         async with aclosing(
             self._graph.astream(
                 {"messages": messages},
+                config=config,
+                stream_mode=["values", "updates", "messages", "custom"],
+                version="v2",
+                **kwargs,
+            )
+        ) as graph_chunks:
+            async for chunk in graph_chunks:
+                for event in self._project_chunk(chunk, splitter):
+                    yield event
+        for event in self._drain_splitter(splitter):
+            yield event
+
+    async def continue_stream(
+        self, config: dict[str, Any], **kwargs: Any
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """Continue committed pending work without appending another user message."""
+        splitter = ThinkSplitter()
+        async with aclosing(
+            self._graph.astream(
+                None,
                 config=config,
                 stream_mode=["values", "updates", "messages", "custom"],
                 version="v2",

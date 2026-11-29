@@ -66,13 +66,23 @@ export interface OctopThread extends ThreadProjectContext {
   artifact_refs?: ThreadArtifact[];
   /** True while a turn is still streaming server-side for this thread. */
   turn_active?: boolean;
+  collaboration?: CollaborationStatus | null;
   /** True when this thread is paused on a HITL approval or question. */
   awaiting_user?: boolean;
   /** Token of the latest completed reply that has not yet been viewed. */
   unread_reply_id?: string | null;
 }
 
+export interface CollaborationStatus {
+  active: boolean;
+  phase: "idle" | "working" | "summarizing" | "waiting_user";
+  completed: number;
+  total: number;
+  updated_at: number;
+}
+
 export interface OctopThreadHistory extends ThreadProjectContext {
+  collaboration?: CollaborationStatus | null;
   thread_id: string;
   messages: Array<{
     role: string;

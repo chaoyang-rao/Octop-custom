@@ -58,6 +58,7 @@ async def append_external_messages(
     messages: Sequence[BaseMessage],
     projection: ThreadMessageRepo,
     before_write: Callable[[], Awaitable[None]],
+    append_to_checkpoint: bool = True,
 ) -> None:
     """Append one complete message batch, keeping tool calls and replies together."""
     if not messages:
@@ -130,7 +131,7 @@ async def append_external_messages(
         missing = [
             item for item in messages if item.id not in existing and item.id not in stored_messages
         ]
-        if missing:
+        if missing and append_to_checkpoint:
             appended = await harness.aappend_messages(thread_id, missing)
             existing.update({_message_id(item): item for item in appended})
         canonical = []

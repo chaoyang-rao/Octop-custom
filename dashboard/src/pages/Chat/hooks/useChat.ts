@@ -808,6 +808,7 @@ async function loadThreadHistory(
     );
     syncSessionHitlPolicy(threadId, history.hitl_policy);
     chatStore.setPendingPlanPath(threadId, history.pending_plan_path);
+    chatStore.setCollaboration(threadId, history.collaboration);
   }
   const messages = injectPendingHitlMessage(
     convertHistoryMessages(
@@ -927,6 +928,7 @@ export function useChat(
     pendingPlanPath,
     liveSpeakers,
     activeTurnId,
+    collaboration,
   } = useSyncExternalStore(subscribeStore, getStoreSnapshot);
 
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -1375,6 +1377,7 @@ export function useChat(
   return {
     messages,
     isStreaming,
+    collaboration,
     thinkingStartedAt,
     runUsage,
     contextUsage,

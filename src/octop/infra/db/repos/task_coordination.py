@@ -88,6 +88,21 @@ class TaskCoordinationRepo:
             ).fetchone()
         return _record(row) if row is not None else None
 
+    def conversation_scopes(self, user_id: int, thread_ids: list[str]) -> list[dict[str, Any]]:
+        if not thread_ids:
+            return []
+        marks = ",".join("?" for _ in thread_ids)
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT s.*,r.thread_id AS room_thread_id FROM task_coordination_scopes s "
+                "JOIN threads o ON o.thread_id=s.origin_thread_id AND o.user_id=s.user_id "
+                "LEFT JOIN task_coordination_rooms r ON r.scope_id=s.scope_id "
+                f"WHERE s.user_id=? AND (s.origin_thread_id IN ({marks}) OR r.thread_id IN ({marks})) "
+                "ORDER BY s.id",
+                (user_id, *thread_ids, *thread_ids),
+            ).fetchall()
+        return [_record(row) for row in rows]
+
     def room(self, scope_id: str) -> dict[str, Any] | None:
         with self._db.connect() as conn:
             row = conn.execute(

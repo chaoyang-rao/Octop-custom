@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261129.2"
+        default: "custom-1.0.3b3-20261129.3"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261129.2' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261129.3' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -491,7 +491,7 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 112902 / 哆啦 0.10.13。聊天界面深色发送按钮改为白底黑色图标，模型选择移至右侧操作组最内侧；浅色发送按钮保持黑底白色图标。保留上下贴齐、仅左上和左下圆角的聊天区域布局。
+          Octop Custom 112903 / 哆啦 0.10.14。群聊成员给出一句具体摘要，详细交接留在内部；小通最终汇总前保持整轮进行中，等待较久时按真实进度提示。修复任务队列滚动，支持静默排队和可恢复限流的延迟继续；保留账号头像28px、侧栏52px及112902输入框修正。
 
           包含 112901 的原生启动确认和企业后台改动，保留账号、专家、会话、消息与小黑猫键鼠动作。源码修正已通过深浅色、窄屏、模型切换保留草稿与键盘焦点验证。本次为新的联合发行版；企业通知仍由管理中心按授权范围发布，不代表所有成员已安装。
 

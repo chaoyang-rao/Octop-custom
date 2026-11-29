@@ -21,9 +21,8 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import fields
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, messages_from_dict
 from octop_harness.messages import extract_call_response
 from octop_harness.teams.inbox import InboxMessage
 from octop_harness.teams.processor import ReplyEvent
@@ -36,16 +35,27 @@ from octop_harness.teams.util import (
 
 from octop.i18n import tr
 from octop.i18n.domains.stream import format_stream_error
+from octop.infra.agents.teams.dialogue import (
+    DEFERRED_KEY,
+    QUESTION_KEY,
+    ROUND_KEY,
+    TeamReports,
+    member_summary,
+    pending_members,
+    private_host_execution,
+    public_host_message,
+)
 from octop.infra.agents.teams.primary import request_user_id
 from octop.infra.agents.teams.service import _user_may_use_member, is_team_agent
 from octop.infra.agents.threads.artifact import artifact_path_allowed, extract_artifact_paths
 from octop.infra.db.repos.agents import AgentRow
 from octop.infra.errors import OctopError
 from octop.infra.gateway.media.tool_media import tool_name_base
+from octop.infra.history.external import append_external_messages
 from octop.infra.history.projection import (
-    live_message_inputs,
     message_inputs,
 )
+from octop.infra.history.service import HistoryArchive
 from octop.infra.tasks.handoff import brief, dumps, excerpt, report
 from octop.infra.utils.locale import DEFAULT_LOCALE, resolve_user_locale
 from octop.infra.utils.turn_failure import log_failed_tool_results
@@ -159,6 +169,7 @@ class TeamManager:
         self._hitl_waiters: dict[str, asyncio.Future[list[dict[str, Any]]]] = {}
         self._peer_prompts: dict[tuple[str, str], tuple[str, str]] = {}
         self._peer_calls: dict[tuple[str, str, str | None], PeerCall] = {}
+        self._reports = TeamReports()
         self._live_host_replies: set[str] = set()
         # Room text a member has already pushed and not yet persisted.
         # A refresh mid-answer has no history row; the new subscriber gets this.
@@ -173,6 +184,9 @@ class TeamManager:
         self, chunk: dict[str, Any], *, room_thread_id: str, speaker_id: str
     ) -> None:
         """Use the same member wall for an owned durable Task execution."""
+        group = self._agent_manager.get_row(self._room_agent_id(room_thread_id))
+        if is_team_agent(group) and chunk.get("type") not in {"hitl_required", "attachment"}:
+            return
         await self._push_room_frame(chunk, room_thread_id, speaker_id)
 
     async def finish_task_wall(self, room_thread_id: str, speaker_id: str) -> None:
@@ -217,6 +231,37 @@ class TeamManager:
         session_key = None
         group = self._is_group_dispatch(call)
         extra = self._member_runtime(call)
+        if not group:
+            runtime = _peer_runtime_config()
+            root_id = str(
+                runtime.get("octop_team_thread_id") or runtime.get("tool_concurrency_group") or ""
+            )
+            root = (
+                await asyncio.to_thread(self._thread_registry.get_thread, root_id)
+                if root_id
+                else None
+            )
+            host = self._agent_manager.get_row(root.agent_id) if root is not None else None
+            if root is not None and root.user_id == uid and is_team_agent(host):
+                members = await asyncio.to_thread(
+                    self._agent_manager.teams.visible_member_ids, root.agent_id
+                )
+                if call.from_agent_id in members and call.to_agent_id in members:
+                    extra = {
+                        **(extra or {}),
+                        "background_recovery": True,
+                        "tool_concurrency_group": str(
+                            runtime.get("tool_concurrency_group") or root_id
+                        ),
+                    }
+                    sentence = tr(
+                        "teams.public_member_ask",
+                        self._locale_for(uid),
+                        name=self._display_name(call.to_agent_id),
+                    )
+                    await self._persist_room_assistant(root_id, call.from_agent_id, sentence)
+                    await self._push_room_to_channels(root_id, call.from_agent_id, sentence)
+                    await self._push_room_snapshot(root_id, call.from_agent_id, sentence)
         question = ""
         dispatch_message = None
         if group:
@@ -249,12 +294,6 @@ class TeamManager:
                     call.source_session_key, call.to_agent_id
                 )
         self._track_job(call, begin=True)
-        if group and call.source_thread_id:
-            await self._notify_channel_dispatched(
-                str(call.source_thread_id),
-                call.to_agent_id,
-                uid,
-            )
         if thread_id and session_key and uid is not None:
             previous_thread = await asyncio.to_thread(self._thread_registry.get_thread, thread_id)
             parts = session_key.split(":", 3)
@@ -296,6 +335,8 @@ class TeamManager:
             if job is not None:
                 job.metadata["octop_peer_thread_id"] = thread_id
         extra = await self._peer_runtime_defaults(call, thread_id, extra)
+        if extra is not None and line.startswith("scope:"):
+            extra["tool_concurrency_group"] = line
         return _make_peer_session(
             thread_id=thread_id,
             session_key=session_key,
@@ -416,6 +457,28 @@ class TeamManager:
     ) -> str:
         child_name = self._display_name(msg.target_agent_id)
         locale = self._locale_for(_octop_user_id(msg.user_id))
+        reports = msg.metadata.get("octop_team_private_reports")
+        if isinstance(reports, list):
+            allowance = min(2400, max(320, 18000 // max(1, len(reports))))
+            packet = [
+                {
+                    **item,
+                    "task": excerpt(str(item.get("task") or ""), 1200),
+                    "result": report(str(item.get("result") or ""), limit=allowance),
+                    "error": excerpt(str(item["error"]), 512) if item.get("error") else None,
+                }
+                for item in reports
+            ]
+            return tr(
+                "teams.followup_batch",
+                locale,
+                reports=dumps(
+                    {
+                        "question": getattr(msg, "original_user_prompt", None) or "",
+                        "members": packet,
+                    }
+                ),
+            )
         if error_text:
             return tr(
                 "teams.followup_failed",
@@ -467,7 +530,17 @@ class TeamManager:
         for key in [key for key in self._peer_calls if key[2] == event.inbox_id]:
             self._peer_calls.pop(key, None)
         self._end_job_from_reply(event)
+        if event.metadata.get(DEFERRED_KEY) or getattr(event, "status", "") == "cancelled":
+            return
         room = str(event.source_thread_id or "").strip()
+        if event.metadata.get("octop_team_host_published"):
+            if room and event.reply_text:
+                await self._push_room_to_channels(
+                    room, event.source_agent_id, event.reply_text, wrapup=True
+                )
+                self._take_live_host_reply(room)
+                self._thread_registry.touch_last_active(room)
+            return
         speaker = event.source_agent_id
         text = (
             event.error_text or "Background task did not complete."
@@ -475,7 +548,11 @@ class TeamManager:
             else (event.reply_text or "(empty)")
         )
         failed = event.status == "failed"
-        if failed:
+        if event.metadata.get("octop_team_host_failed"):
+            text = tr(
+                "teams.public_summary_failed", self._locale_for(_octop_user_id(event.user_id))
+            )
+        elif failed:
             text = format_stream_error(text, self._locale_for(_octop_user_id(event.user_id)))
         if room:
             await self._push_room_to_channels(room, speaker, text, wrapup=True)
@@ -541,10 +618,20 @@ class TeamManager:
         decision_payload: dict[str, Any] | None = None
         emitted_tool_error_ids: set[str] = set()
         hold_room = self._defer_member_wall(speaker_id, member_tid, room_thread_id)
+        group_room = is_team_agent(self._agent_manager.get_row(self._room_agent_id(room_thread_id)))
+        private_execution = (hold_room and group_room) or bool(
+            extra_stamp and extra_stamp.get("team_wrapup")
+        )
         host_id = self._room_agent_id(room_thread_id) if hold_room else ""
         room_open = True
         if hold_room and self._host_turn_busy(host_id, room_thread_id):
             room_open = await self._wait_host_dispatch_idle(host_id, room_thread_id)
+        if hold_room and group_room:
+            locale = self._locale_for(request_user_id(payload))
+            greeting = tr("teams.public_member_started", locale)
+            await self._persist_room_assistant(room_thread_id, speaker_id, greeting)
+            await self._push_room_to_channels(room_thread_id, speaker_id, greeting)
+            await self._push_room_snapshot(room_thread_id, speaker_id, greeting)
         buffered: list[dict[str, Any]] = []
         resume_pending: str | None = None
 
@@ -577,6 +664,22 @@ class TeamManager:
             room_open = True
 
         async def emit(chunk: dict[str, Any]) -> None:
+            if private_execution:
+                # Full execution remains on the member's own page. Only real
+                # approvals need to interrupt the public room immediately.
+                await self._relay_chunk(
+                    chunk,
+                    room_thread_id=room_thread_id,
+                    member_thread_id=member_tid,
+                    speaker_id=speaker_id,
+                    include_room=False,
+                )
+                if str(chunk.get("type") or "") == "attachment":
+                    await self._push_room_frame(chunk, room_thread_id, speaker_id)
+                if str(chunk.get("type") or "") == "hitl_required":
+                    await self._push_room_frame(chunk, room_thread_id, speaker_id)
+                    await self._announce_member_hitl(chunk, room_thread_id, speaker_id)
+                return
             if hold_room and not room_open and self._host_turn_busy(host_id, room_thread_id):
                 await self._relay_chunk(
                     chunk,
@@ -688,6 +791,7 @@ class TeamManager:
                     room_thread_id=room_thread_id,
                     member_thread_id=member_tid,
                     speaker_id=speaker_id,
+                    include_room=not private_execution,
                 )
             finally:
                 await self._clear_live_member(room_thread_id, speaker_id)
@@ -757,29 +861,40 @@ class TeamManager:
         await self._wait_host_dispatch_idle(speaker_id, room_thread_id)
         payload = _chat_request_payload(request, speaker_id)
         payload["thread_id"] = room_thread_id
-        result = await self.stream_peer_to_room(
-            payload,
-            room_thread_id=room_thread_id,
-            speaker_id=speaker_id,
-            extra_stamp={"team_wrapup": True},
-        )
+        with private_host_execution():
+            result = await self.stream_peer_to_room(
+                payload,
+                room_thread_id=room_thread_id,
+                speaker_id=speaker_id,
+                extra_stamp={"team_wrapup": True},
+            )
         text = str(result.get("stream_text") or "").strip()
         if not text:
             for msg in reversed(result.get("messages") or []):
                 text = _assistant_text(msg)
                 if text:
                     break
-        if text:
-            decision = _decision_from_messages(result.get("messages") or [])
-            if decision is None and isinstance(result.get("decision"), dict):
-                decision = dict(result["decision"])
-            self._persist_room_assistant(
-                room_thread_id,
-                speaker_id,
-                text,
-                wrapup=True,
-                decision=decision,
-            )
+        configurable = dict(payload.get("configurable") or {})
+        harness = getattr(self._agent_manager, "harness_manager", None)
+        inbox = getattr(getattr(harness, "team", None), "inbox", None)
+        room = SimpleNamespace(
+            team_id=speaker_id,
+            thread_id=room_thread_id,
+            user_id=request_user_id(payload),
+        )
+        room.primary_id = self._primary_speaker_id(speaker_id)
+        public = public_host_message(
+            list(result.get("messages") or []),
+            room=room,
+            inbox=inbox,
+            config=configurable,
+            locale=self._locale_for(room.user_id),
+            fallback=text,
+        )
+        text = str(public.content) if public else ""
+        if public is not None:
+            public.additional_kwargs["team_wrapup"] = True
+            await self._persist_room_messages(room_thread_id, [public])
         live = bool(result.get("team_live_streamed"))
         # Some models finish wrap-up in checkpoint/values only — no token
         # frames. Push the final text so the open room still sees it.
@@ -796,7 +911,12 @@ class TeamManager:
         # the fallback path appends the same wrap-up a second time.
         if room_thread_id and text:
             self._live_host_replies.add(room_thread_id)
-        return result
+        return {
+            **result,
+            "messages": [AIMessage(content=text)] if text else [],
+            "stream_text": text,
+            "team_live_streamed": live,
+        }
 
     async def fan_in_peer_turn(
         self,
@@ -818,15 +938,16 @@ class TeamManager:
         text = _assistant_text(final) if final is not None else ""
         if is_team_agent(self._agent_manager.get_row(call.from_agent_id)):
             locale = self._locale_for(request_user_id({"user": call.user_id}))
-            if len(text) > _FOLLOWUP_RESULT_MAX_CHARS:
-                text = text[: _FOLLOWUP_RESULT_MAX_CHARS - 1] + "…"
-            if execution_thread_id:
-                link = f"/chat/{quote(speaker, safe='')}/{quote(execution_thread_id, safe='')}"
-                text = (text + "\n\n" if text else "") + tr(
-                    "tasks.returns.execution_link", locale, url=link
-                )
             if not text and not edited:
                 return
+            text = tr(
+                "teams.public_member_done",
+                locale,
+                primary=self._display_name(self._primary_speaker_id(call.from_agent_id)),
+            )
+            summary = member_summary(_assistant_text(final)) if final is not None else ""
+            if summary:
+                text = summary + " " + text
             stamped = [
                 AIMessage(
                     id=final.get("id") if isinstance(final, dict) else getattr(final, "id", None),
@@ -834,19 +955,13 @@ class TeamManager:
                     additional_kwargs={
                         "speaker_agent_id": speaker,
                         "octop_task_room": True,
-                        **({"edited_files": edited} if edited else {}),
+                        "team_dialogue_kind": "member_done",
                     },
                 )
             ]
         if self._thread_message_repo is not None:
             try:
-                self._thread_message_repo.append_if_ready(
-                    call.source_thread_id,
-                    live_message_inputs(
-                        _history_projection_messages(stamped),
-                        dedupe_missing_ids=True,
-                    ),
-                )
+                await self._persist_room_messages(call.source_thread_id or "", stamped)
             except Exception:
                 logger.warning(
                     "failed to fan-in team peer history thread=%s speaker=%s",
@@ -961,7 +1076,11 @@ class TeamManager:
     def _member_runtime(self, call: PeerCall) -> dict[str, Any] | None:
         if not self._is_group_dispatch(call):
             return None
-        extra: dict[str, Any] = {"peer_invoke_mode": "sync"}
+        extra: dict[str, Any] = {
+            "peer_invoke_mode": "sync",
+            "background_recovery": True,
+            "tool_concurrency_group": str(call.source_thread_id or ""),
+        }
         host = self._agent_manager.get_row(call.from_agent_id)
         if is_team_agent(host):
             primary_id = self._primary_speaker_id(call.from_agent_id)
@@ -1506,7 +1625,7 @@ class TeamManager:
         actual = getattr(primary, "agent_id", None)
         return actual if isinstance(actual, str) and actual else speaker_id
 
-    def _persist_room_assistant(
+    async def _persist_room_assistant(
         self,
         thread_id: str,
         speaker_id: str,
@@ -1532,18 +1651,45 @@ class TeamManager:
             id=f"team-room:{new_ulid()}:assistant",
             additional_kwargs=extra,
         )
-        try:
-            self._thread_message_repo.append_if_ready(
-                thread_id,
-                message_inputs([msg], dedupe_missing_ids=True),
+        await self._persist_room_messages(thread_id, [msg])
+
+    async def _persist_room_messages(self, thread_id: str, messages: list[Any]) -> None:
+        """Keep public bubbles in the authoritative archive, outside private graph state."""
+        repo = self._thread_message_repo
+        if repo is None:
+            return
+        self._ensure_projection(thread_id)
+        inputs = message_inputs(messages, dedupe_missing_ids=True)
+        messages = messages_from_dict([json.loads(item.message_json) for item in inputs])
+        archive = getattr(self._agent_manager, "history_archive", None)
+        agent_id = self._room_agent_id(thread_id)
+        if not isinstance(archive, HistoryArchive) or not agent_id:
+            repo.append_if_ready(thread_id, inputs)
+            return
+        gateway = self._gateway
+        channels = getattr(gateway, "channel_manager", None)
+        if gateway is None or channels is None:
+            raise RuntimeError("Group history requires session serialization")
+
+        async def operation() -> None:
+            async def authorize() -> None:
+                if self._room_agent_id(thread_id) != agent_id:
+                    raise PermissionError("Group history principal changed")
+
+            await append_external_messages(
+                archive=archive,
+                harness=self._agent_manager.get_agent(agent_id),
+                agent_id=agent_id,
+                thread_id=thread_id,
+                messages=messages,
+                projection=repo,
+                before_write=authorize,
+                append_to_checkpoint=False,
             )
-        except Exception:
-            logger.warning(
-                "failed to persist team room text thread=%s speaker=%s",
-                thread_id,
-                speaker_id,
-                exc_info=True,
-            )
+
+        await channels.run_in_session(
+            gateway.dashboard_channel_id, f"thread:{thread_id}", operation
+        )
 
     async def _push_session_channel(self, session: SessionRow, text: str) -> None:
         if self._gateway is None:
@@ -1625,7 +1771,7 @@ class TeamManager:
         body = (text or "").strip()
         if not thread_id or not body:
             return
-        self._persist_room_assistant(thread_id, speaker_id, body, wrapup=True, error=error)
+        await self._persist_room_assistant(thread_id, speaker_id, body, wrapup=True, error=error)
         await self._push_room_snapshot(
             thread_id,
             speaker_id,
@@ -2182,6 +2328,32 @@ def _patch_inbox_wrapup(
     original = getattr(inbox, "_synthesize_reply", None)
     if original is None:
         return
+    processor = getattr(inbox, "_processor", None)
+    room_processor = getattr(processor, "teams", processor)
+    reports = getattr(inbox, "_octop_team_reports", None)
+    if not isinstance(reports, TeamReports):
+        reports = getattr(room_processor, "_reports", None)
+    if not isinstance(reports, TeamReports):
+        reports = TeamReports()
+    inbox._octop_team_reports = reports
+    original_cancel = getattr(inbox, "cancel", None)
+    if callable(original_cancel) and not getattr(inbox, "_octop_cancel_bound", False):
+
+        def cancel(identity: str) -> bool:
+            message = inbox.get(identity)
+            changed = bool(original_cancel(identity))
+            if (
+                changed
+                and message is not None
+                and (not callable(is_team) or is_team(message.source_agent_id))
+            ):
+                reports.collect(message, None, "cancelled")
+                if not pending_members(inbox, message):
+                    reports.finish(message)
+            return changed
+
+        inbox.cancel = cancel
+        inbox._octop_cancel_bound = True
 
     async def _fallback(msg: Any, result_text: str | None, error_text: str | None) -> str | None:
         reply = await original(msg, result_text, error_text)
@@ -2203,6 +2375,12 @@ def _patch_inbox_wrapup(
             return await _fallback(msg, result_text, error_text)
         if callable(is_team) and not is_team(host_id):
             return await _fallback(msg, result_text, error_text)
+        reports.collect(msg, result_text, error_text)
+        if pending_members(inbox, msg):
+            msg.metadata[DEFERRED_KEY] = True
+            return ""
+        msg.metadata.pop(DEFERRED_KEY, None)
+        msg.metadata["octop_team_private_reports"] = reports.read(msg)
         processor = getattr(inbox, "_processor", None)
         compose = getattr(processor, "compose_followup", None)
         if compose is None:
@@ -2214,13 +2392,20 @@ def _patch_inbox_wrapup(
             text=prompt,
             source="inbox",
             configurable={
-                **({"octop_memory_capture_exclude": True} if error_text else {}),
+                "octop_memory_capture_exclude": True,
                 "octop_decision_followup": True,
                 "peer_invoke_mode": "async",
                 "octop_decision_finished_member": str(getattr(msg, "target_agent_id", "") or ""),
                 "octop_decision_task": str(getattr(msg, "message", "") or ""),
+                "octop_team_followup_job_id": str(msg.id),
+                ROUND_KEY: str(msg.metadata.get(ROUND_KEY) or ""),
+                QUESTION_KEY: str(getattr(msg, "original_user_prompt", None) or ""),
             },
         )
+        handoff_messages: list[BaseMessage] = [
+            HumanMessage(content=prompt, additional_kwargs={"octop_internal_handoff": True})
+        ]
+        req.messages = handoff_messages
         try:
             reply = await stream_followup(
                 req,
@@ -2229,9 +2414,24 @@ def _patch_inbox_wrapup(
             )
         except Exception:
             logger.exception("team host wrap-up stream failed host=%s room=%s", host_id, room)
-            return await _fallback(msg, result_text, error_text)
+            # Re-running the original handoff could repeat completed tool work.
+            msg.metadata["octop_team_host_failed"] = True
+            if not pending_members(inbox, msg):
+                reports.finish(msg)
+            return None
         if isinstance(reply, dict):
-            return extract_call_response(reply)
+            text = extract_call_response(reply)
+            pending = pending_members(inbox, msg)
+            if not text:
+                if pending:
+                    msg.metadata[DEFERRED_KEY] = True
+                    return ""
+                msg.metadata["octop_team_host_failed"] = True
+                return None
+            msg.metadata["octop_team_host_published"] = True
+            if not pending:
+                reports.finish(msg)
+            return text
         return ""
 
     inbox._synthesize_reply = synthesize
@@ -2241,6 +2441,15 @@ def _clean_peer_names(raw: Sequence[str] | None) -> tuple[str, ...] | None:
     if raw is None:
         return None
     return tuple(str(item).strip().lstrip("@") for item in raw if str(item).strip())
+
+
+def _peer_runtime_config() -> dict[str, Any]:
+    from langgraph.config import get_config
+
+    try:
+        return dict(get_config().get("configurable") or {})
+    except RuntimeError:
+        return {}
 
 
 def _request_peer_allowlist() -> tuple[str, ...] | None:
@@ -2441,13 +2650,18 @@ def wire_host_dispatch(
         ):
             from_agent_id = room.team_id
         if getattr(harness_team, "enabled", False) and is_team(from_agent_id):
+            runtime = _peer_runtime_config()
+            metadata = {"session_key": session_key} if session_key else {}
+            if runtime.get(ROUND_KEY):
+                metadata[ROUND_KEY] = str(runtime[ROUND_KEY])
             return harness_team.submit_peer(
                 from_agent_id=from_agent_id,
                 to_agent_id=to_agent_id,
                 message=message,
                 user_id=user_id,
                 source_thread_id=source_thread_id,
-                metadata={"session_key": session_key} if session_key else None,
+                metadata=metadata or None,
+                original_user_prompt=str(runtime.get(QUESTION_KEY) or "") or None,
             )
         if original_call is None:
             raise TypeError("harness team has no call_peer")

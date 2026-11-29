@@ -106,6 +106,9 @@ class TaskManager:
         from octop.infra.tasks.rooms import TaskRooms
 
         self._rooms = TaskRooms(self)
+        from octop.infra.tasks.conversations import TaskConversations
+
+        self._conversations = TaskConversations(self)
 
     def _error(self, key: str, *, user_id: int | None = None, status: int = 400) -> OctopError:
         locale = self._locales.get(user_id or 0, DEFAULT_LOCALE)
@@ -373,6 +376,8 @@ class TaskManager:
             except (OctopError, PermissionError, ValueError, RuntimeError, OSError):
                 logger.warning("Task group creation deferred task=%s", task_id, exc_info=True)
         await self._publish(row, notify=False)
+        if dispatch and dispatch.get("origin_thread_id"):
+            await self._conversations.refresh(user_id, [str(dispatch["origin_thread_id"])])
         return row
 
     async def _room_parent_current(self, scope: dict[str, Any]) -> bool:
@@ -618,7 +623,13 @@ class TaskManager:
         )
         if not changed:
             raise self._error("invalid_transition", user_id=user_id, status=409)
-        return {"scope_id": scope_id, "decision": decision, "recorded": True}
+        return {
+            "scope_id": scope_id,
+            "decision": decision,
+            "recorded": True,
+            "review_signature": context.active_signature,
+            "summary": summary[:6000],
+        }
 
     async def validate_scoped_action(
         self,
@@ -935,6 +946,7 @@ class TaskManager:
         await self._retry_returns()
         await self._rooms.process()
         await self._coordinator.schedule()
+        await self._conversations.refresh_inbox()
         for task_id, task in list(self._running.items()):
             if task.done() and not task.cancelled() and task.exception() is not None:
                 await asyncio.to_thread(
@@ -1133,7 +1145,11 @@ class TaskManager:
                 nonlocal failed, waiting
                 await self._rooms.relay(row, chunk)
                 kind = chunk.get("type")
-                if kind == "token":
+                if (
+                    kind == "token"
+                    and not chunk.get("team_snapshot")
+                    and chunk.get("team_final") is not False
+                ):
                     result_parts.append(str(chunk.get("content") or ""))
                 if kind == "error":
                     failed = True

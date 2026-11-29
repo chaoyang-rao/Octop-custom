@@ -36,7 +36,8 @@ async def test_automatic_task_group_gets_host_and_member_deliberation_policy(roo
         model=FakeListChatModel(responses=["unused"]), messages=[HumanMessage("整体有哪些问题？")]
     )
     host = middleware._with_briefing(request)
-    assert "先确认归属" in str(host.system_message.content)
+    assert "内部" in str(host.system_message.content)
+    assert "结果齐全" in str(host.system_message.content)
     tid = await e.gateway.thread_registry.get_or_create(
         agent_id="b", user_id=e.uid, channel_type="dashboard", channel_subject_id="task"
     )
@@ -78,7 +79,8 @@ async def test_legacy_review_is_tagged_and_survives_checkpoint_compaction(room_e
     await e.harness.aappend_messages(e.origin, response.result)
     await e.manager._rooms.process()
     room = e.repos.task_coordination_repo.room(e.scope_id)
-    assert any(item.content == original.content for item in room_messages(e, room))
+    assert not any(item.content == original.content for item in room_messages(e, room))
+    assert any(item.content == original.content for item in e.harness.messages[e.origin])
     e.harness.messages[e.origin] = [
         AIMessage(
             "Review after compaction",
@@ -88,7 +90,7 @@ async def test_legacy_review_is_tagged_and_survives_checkpoint_compaction(room_e
     ]
     e.harness.version += 1
     await TaskRooms(e.manager).process()
-    assert any(item.content == "Review after compaction" for item in room_messages(e, room))
+    assert not any(item.content == "Review after compaction" for item in room_messages(e, room))
     assert all(item.content != "old reply" for item in room_messages(e, room))
 
 
@@ -122,7 +124,7 @@ async def test_real_queue_records_member_results_then_primary_review(room_env):
 
     async def review(_agents, _gateway, scope, prompt, *, user_input):
         assert "Real recorded result from b" in prompt and "Real recorded result from c" in prompt
-        assert "先确认归属" in prompt
+        assert "内部" in prompt
         context = CoordinatorContext(
             scope_id=scope["scope_id"],
             user_id=e.uid,
@@ -158,14 +160,18 @@ async def test_real_queue_records_member_results_then_primary_review(room_env):
     assert {
         message.additional_kwargs["speaker_agent_id"]
         for message in messages
-        if str(message.content).startswith("Real recorded result")
+        if "统一整理" in str(message.content)
     } == {"b", "c"}
     assert any(
         message.content == "Actual combined review"
         and message.additional_kwargs["speaker_agent_id"] == "a"
         for message in messages
-    )
+    ), (e.repos.task_coordination_repo.get(e.scope_id), [(m.id, m.content) for m in messages])
     assert e.repos.task_coordination_repo.get(e.scope_id)["decision"] == "ready"
+    assert sum("Real recorded result" in str(message.content) for message in messages) == 2
+    assert e.repos.task_repo.get(first.task_id).result == "Real recorded result from b"
+    assert e.repos.task_repo.get(second.task_id).result == "Real recorded result from c"
+    assert sum(message.content == "Actual combined review" for message in messages) == 1
     assert len(e.created) == 1 and len(e.processor.received) == 2
 
 
@@ -322,4 +328,4 @@ async def test_group_running_status_clears_when_work_stops(room_env):
     await e.manager.action(e.uid, first.task_id, "cancel")
     await e.manager._rooms.process()
     assert not e.agents.teams.jobs.is_busy(room["agent_id"], "b")
-    assert any("取消" in str(item.content) for item in room_messages(e, room))
+    assert e.repos.task_repo.get(first.task_id).state == "cancelled"

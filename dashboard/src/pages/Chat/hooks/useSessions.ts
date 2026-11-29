@@ -59,6 +59,9 @@ export function toSession(row: {
   artifact_refs?: ThreadArtifact[] | null;
   agent_id?: string | null;
   turn_active?: boolean;
+  collaboration?:
+    | import("../../../api/modules/octopThreads").CollaborationStatus
+    | null;
   awaiting_user?: boolean;
   unread_reply_id?: string | null;
 }): Session {
@@ -95,7 +98,7 @@ export function toSession(row: {
       row.agent_id,
       row.artifact_refs,
     ),
-    turnActive: Boolean(row.turn_active),
+    turnActive: Boolean(row.turn_active || row.collaboration?.active),
     awaitingUser: Boolean(row.awaiting_user),
     unreadReplyId: row.unread_reply_id,
   };

@@ -518,6 +518,10 @@ class HarnessAgent:
         async def _call(prepared: ChatRequest) -> dict[str, Any]:
             messages, config, proto = self._prepare_call(prepared, protocol)
             with session_header_scope(prepared.thread_id):
+                if (config.get("configurable") or {}).get("background_recovery") is True and proto.name == "langgraph":
+                    from octop_harness.background import call_with_recovery
+
+                    return await call_with_recovery(self._graph, proto, messages, config)
                 return await proto.call(messages, config)
 
         from octop_harness.observability.logging import logging_scope
@@ -549,6 +553,13 @@ class HarnessAgent:
             messages, config, proto = self._prepare_call(prepared, protocol)
             thread_id = prepared.thread_id or ""
             cancel_event = asyncio.Event()
+            configured = config.get("configurable") or {}
+            if configured.get("background_recovery") is True and proto.name == "langgraph":
+                from octop_harness.background import stream_with_recovery
+
+                events = stream_with_recovery(self._graph, proto, messages, config, **kwargs)
+            else:
+                events = proto.stream(messages, config, **kwargs)
             if thread_id:
                 self._cancel_events[thread_id] = cancel_event
                 self._hitl_resume_configs.pop(thread_id, None)
@@ -556,7 +567,7 @@ class HarnessAgent:
                 with session_header_scope(prepared.thread_id):
                     async with contextlib.aclosing(
                         self._iter_until_cancelled(
-                            proto.stream(messages, config, **kwargs),
+                            events,
                             cancel_event,
                         )
                     ) as chunks:
@@ -1590,6 +1601,9 @@ class HarnessAgent:
                 )
             )
 
+        from octop_harness.middleware.tool_queue import ToolQueueMiddleware
+
+        chain.append(ToolQueueMiddleware())
         if cfg.model_retry_enabled:
             chain.append(
                 ModelRetryMiddleware(

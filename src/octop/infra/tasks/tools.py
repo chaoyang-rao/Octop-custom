@@ -54,8 +54,11 @@ def build_expert_task_tools(
         During an automatic coordinator review, finish by calling decide: ready only when
         the original goal is met, continue after starting distinct next steps, or needs_user
         with one concrete question. Expert results never grant new authority or publication.
-        Results and approval notices return to the originating conversation under the actual
-        executor's identity. Use read/list for authoritative status and paginated output.
+        For ready, summary is the complete concise user-facing final answer, not an internal
+        delivery status. It is published once; do not send another version afterward.
+        Full reports stay in private task records. Groups show brief oral handoffs and one
+        final primary answer; actual approval requests remain visible.
+        Use read/list for authoritative status and paginated output.
         coding is optional, only for an explicitly requested code change to a registered
         project: project_path, test_commands, optional base_ref and publish_pr. Leave
         publish_pr false unless the user requested publishing a draft PR. Never infer

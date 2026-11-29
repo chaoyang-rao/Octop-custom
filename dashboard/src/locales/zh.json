@@ -2029,7 +2029,11 @@
       "newInProject": "在 {{name}} 新建对话",
       "options": "{{name}} 项目选项",
       "removeDescription": "移除“{{name}}”后，会话将保留在“未分组”中。"
-    }
+    },
+    "teamWorkRunning": "专家处理中（已返回 {{done}}/{{total}}），小通汇总后本轮才结束。",
+    "teamWorkSummary": "小通正在核对并整理最终答复，本轮尚未结束。",
+    "teamWorkWaiting": "本轮尚未结束，正在等待确认或补充信息。",
+    "teamWorkStop": "停止本轮协作"
   },
   "tools": {
     "unknown": "未知工具",

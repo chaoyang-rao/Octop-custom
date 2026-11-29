@@ -375,6 +375,7 @@ function ChatPageInner() {
     messages,
     isStreaming,
     thinkingStartedAt,
+    collaboration,
     historyLoading,
     historyError,
     historyHasMore,
@@ -882,7 +883,10 @@ function ChatPageInner() {
   } = useChatMessageQueue({
     agentId: resolvedAgentId,
     threadId: activeThreadId,
-    isStreaming: isStreaming || membersStillTalking,
+    isStreaming:
+      isStreaming ||
+      membersStillTalking ||
+      Boolean(collaboration?.active && collaboration.phase !== "waiting_user"),
     onFlush: flushQueuedItem,
     shouldDeferFlush: shouldDeferQueueFlush,
   });
@@ -1195,9 +1199,14 @@ function ChatPageInner() {
   );
 
   const [forking, setForking] = useState(false);
-  const forkDisabled = forking || isStreaming || hasPendingHitlPause;
+  const forkDisabled =
+    forking ||
+    isStreaming ||
+    hasPendingHitlPause ||
+    Boolean(collaboration?.active);
   const forkDisabledHint =
-    !forking && (isStreaming || hasPendingHitlPause)
+    !forking &&
+    (isStreaming || hasPendingHitlPause || Boolean(collaboration?.active))
       ? t("chat.forkDisabledWhileBusy")
       : undefined;
   const hasAssistantReply = useMemo(
@@ -1947,6 +1956,38 @@ function ChatPageInner() {
                 onClear={() => setQuoteDraft(null)}
               />
             )}
+            {collaboration?.active && (
+              <div
+                role="status"
+                aria-live="polite"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "4px 16px",
+                  color: "var(--fn-text-secondary)",
+                }}
+              >
+                <span>
+                  {t(
+                    collaboration.phase === "waiting_user"
+                      ? "chat.teamWorkWaiting"
+                      : collaboration.phase === "summarizing"
+                      ? "chat.teamWorkSummary"
+                      : "chat.teamWorkRunning",
+                    {
+                      done: collaboration.completed,
+                      total: collaboration.total,
+                    },
+                  )}
+                </span>
+                {!isStreaming && (
+                  <Button type="text" size="small" onClick={cancelStream}>
+                    {t("chat.teamWorkStop")}
+                  </Button>
+                )}
+              </div>
+            )}
             <ChatInput
               ref={chatInputRef}
               onSend={wrappedHandleSend}
@@ -1972,7 +2013,13 @@ function ChatPageInner() {
               onCancel={cancelStream}
               onNewChat={handleNewChat}
               isStreaming={isStreaming}
-              holdSend={membersStillTalking}
+              holdSend={
+                membersStillTalking ||
+                Boolean(
+                  collaboration?.active &&
+                    collaboration.phase !== "waiting_user",
+                )
+              }
               isTeam={isTeamChat}
               disabled={
                 !agentChatReady ||

@@ -28,6 +28,7 @@ from octop.infra.errors import OctopError
 from octop.infra.gateway.steer import SteerAdmitOk, SteerAdmitReject, SteerCoordinator
 from octop.infra.gateway.steer.types import preview_text
 from octop.infra.gateway.ws import WS_CHANNEL_ID
+from octop.infra.tasks.conversations import cancel_conversation, conversation_statuses
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +139,13 @@ async def dashboard_chat_ws(
                         "active": hub.is_turn_active(thread_id),
                     },
                 )
+                collaboration = (await conversation_statuses(server, user.id, [thread_id])).get(
+                    thread_id
+                )
+                if collaboration is not None:
+                    await send_frame(
+                        {"type": "collaboration_status", "thread_id": thread_id, **collaboration}
+                    )
                 expired = gateway.steer.sweep_expired(thread_id)
                 if expired is not None:
                     await send_frame(
@@ -182,6 +190,7 @@ async def dashboard_chat_ws(
                         },
                     )
                 server.app_runtime.agent_registry.cancel_stream(agent_id, thread_id)
+                await cancel_conversation(server, user.id, thread_id)
                 continue
 
             if msg_type == "steer_remove":

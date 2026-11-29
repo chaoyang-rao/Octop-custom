@@ -714,6 +714,8 @@ class AgentManager:
             team_processor=self._team_processor,
             file_logging=False,
         )
+        if self._team_processor is not None:
+            self._harness_manager.team.set_processor(self._team_processor, max_concurrency=2)
         self._host_models.sync(providers)
         if self._harness_manager is not None:
             self._harness_manager.team.bind_peer_enrich(self._refresh_peer_entry)
@@ -2240,7 +2242,23 @@ class AgentManager:
             self._track_invocation(agent_id, thread_id),
         ):
             with primary_room_scope(room):
-                async for chunk in self.stream(primary_id, req):
+                chunks = self.stream(primary_id, req)
+                from octop.infra.agents.teams.dialogue import (
+                    is_private_host_execution,
+                    public_host_frames,
+                )
+
+                if not is_private_host_execution():
+                    chunks = public_host_frames(
+                        chunks,
+                        room=room,
+                        inbox=self._harness_manager.team.inbox if self._harness_manager else None,
+                        config=req["configurable"],
+                        locale=resolve_user_locale(
+                            user_repo=self._repos.user_repo, user_id=user_id or 0
+                        ),
+                    )
+                async for chunk in chunks:
                     yield stamp_primary_chunk(chunk, room)
 
     async def _authorize_enterprise_owner(self, agent_id: str) -> None:
@@ -2314,20 +2332,34 @@ class AgentManager:
             )
 
             thread_id = str(request.get("thread_id") or "")
-            room = PrimaryRoom(agent_id, primary.agent_id, thread_id, request_user_id(request))
+            user_id = request_user_id(request)
+            if user_id is None:
+                thread = await asyncio.to_thread(self._repos.thread_repo.get, thread_id)
+                user_id = thread.user_id if thread and thread.agent_id == agent_id else None
+            room = PrimaryRoom(agent_id, primary.agent_id, thread_id, user_id)
             peers = await asyncio.to_thread(self._teams.visible_member_ids, agent_id)
+            req = primary_request(request, room, peers)
             async with (
                 self._thread_execution_lock(agent_id, thread_id),
                 self._track_invocation(agent_id, thread_id),
             ):
                 with primary_room_scope(room):
-                    result = await self.call(
-                        primary.agent_id, primary_request(request, room, peers)
-                    )
+                    result = await self.call(primary.agent_id, req)
                     if isinstance(result.get("messages"), list):
+                        from octop.infra.agents.teams.dialogue import public_host_message
+
+                        public = public_host_message(
+                            result["messages"],
+                            room=room,
+                            inbox=self._harness_manager.team.inbox,
+                            config=req["configurable"],
+                            locale=resolve_user_locale(
+                                user_repo=self._repos.user_repo, user_id=room.user_id or 0
+                            ),
+                        )
                         result = {
                             **result,
-                            "messages": [stamp_message(msg, room) for msg in result["messages"]],
+                            "messages": [stamp_message(public, room)] if public else [],
                         }
                     return result
         async with self._track_invocation(agent_id, thread_id_from_request(request) or ""):
@@ -2376,7 +2408,23 @@ class AgentManager:
                 self._track_invocation(agent_id, thread_id),
             ):
                 with primary_room_scope(room):
-                    async for chunk in self.resume_hitl(primary.agent_id, thread_id, decisions):
+                    from octop.infra.agents.teams.dialogue import (
+                        is_private_host_execution,
+                        public_host_frames,
+                    )
+
+                    chunks = self.resume_hitl(primary.agent_id, thread_id, decisions)
+                    if not is_private_host_execution():
+                        chunks = public_host_frames(
+                            chunks,
+                            room=room,
+                            inbox=self._harness_manager.team.inbox,
+                            config={},
+                            locale=resolve_user_locale(
+                                user_repo=self._repos.user_repo, user_id=room.user_id or 0
+                            ),
+                        )
+                    async for chunk in chunks:
                         yield stamp_primary_chunk(chunk, room)
             return
         async with (
@@ -4438,6 +4486,36 @@ class AgentManager:
 
         configurable = dict(req.get("configurable") or {})
         uid = request_user_id(req)
+        tasks = getattr(self, "_task_manager", None)
+        if tasks is not None and uid is not None:
+            from octop.infra.agents.teams.primary import current_primary_room
+            from octop.infra.tasks.scope import current_coordinator_scope
+
+            room = current_primary_room()
+            owner = (
+                room.team_id
+                if room and room.primary_id == agent_id and room.thread_id == thread_id
+                else agent_id
+            )
+            binding = tasks.task_binding(owner, uid, thread_id)
+            coordination = current_coordinator_scope()
+            if binding:
+                dispatch = self._repos.task_dispatch_repo.get(binding[0]) or {}
+                configurable.update(
+                    background_recovery=True,
+                    tool_concurrency_group="scope:" + str(dispatch.get("scope_id") or binding[0]),
+                )
+            elif (
+                coordination
+                and coordination.user_id == uid
+                and coordination.origin_agent_id == owner
+                and coordination.origin_thread_id == thread_id
+            ):
+                configurable.update(
+                    background_recovery=True,
+                    tool_concurrency_group="scope:" + coordination.scope_id,
+                )
+            req["configurable"] = configurable
         if CONFIG_KEY not in configurable and uid is not None:
             overrides = self.reasoning_for_invocation(agent_id, thread_id, uid, request=req)
             if overrides:

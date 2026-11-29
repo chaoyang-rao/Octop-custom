@@ -8,6 +8,11 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
+from octop_harness.messages import message_content, message_role
+
+from octop.infra.agents.teams.dialogue import QUESTION_KEY, ROUND_KEY
+from octop.infra.utils.ulid import new_ulid
+
 
 @dataclass(frozen=True)
 class PrimaryRoom:
@@ -49,6 +54,23 @@ def primary_request(request: dict[str, Any], room: PrimaryRoom, peers: list[str]
     req = dict(request)
     req["agent_id"] = room.primary_id
     cfg = dict(req.get("configurable") or {})
+    cfg.setdefault(ROUND_KEY, new_ulid())
+    if QUESTION_KEY not in cfg:
+        incoming = req.get("messages")
+        candidates = (
+            incoming
+            if isinstance(incoming, list)
+            else [{"role": "user", "content": incoming or ""}]
+        )
+        cfg[QUESTION_KEY] = next(
+            (
+                message_content(item.get("data", item) if isinstance(item, dict) else item)
+                for item in reversed(candidates)
+                if message_role(item) in {"user", "human"}
+            ),
+            "",
+        )
+    cfg.update(background_recovery=True, tool_concurrency_group=room.thread_id)
     cfg.update(
         agent_id=room.primary_id,
         octop_team_id=room.team_id,
