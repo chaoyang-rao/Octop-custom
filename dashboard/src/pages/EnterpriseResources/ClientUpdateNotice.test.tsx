@@ -38,6 +38,14 @@ const state: ClientUpdateStatus = {
   error_code: null,
   last_check: 1,
 };
+const job = {
+  id: "a".repeat(32),
+  phase: "downloaded" as const,
+  downloaded_bytes: 4,
+  total_bytes: 4,
+  target_version: state.version!,
+  error_code: null,
+};
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(clientUpdatesApi.status).mockResolvedValue(state);
@@ -49,13 +57,13 @@ it("does not install a published update without member confirmation", async () =
   fireEvent.click(
     await screen.findByRole("button", { name: "clientUpdates.viewUpdate" }),
   );
-  await screen.findByRole("button", { name: "clientUpdates.upgrade" });
+  await screen.findByRole("button", { name: "clientUpdates.upgradeIdle" });
   expect(clientUpdatesApi.download).not.toHaveBeenCalled();
   expect(clientUpdatesApi.prepare).not.toHaveBeenCalled();
   expect(installNativeClientUpdate).not.toHaveBeenCalled();
 });
 
-it("keeps installation disabled while expert work is active", async () => {
+it("accepts an idle-update schedule without installing while expert work is active", async () => {
   vi.mocked(clientUpdatesApi.status).mockResolvedValue({
     ...state,
     busy: true,
@@ -73,8 +81,14 @@ it("keeps installation disabled while expert work is active", async () => {
     await screen.findByRole("button", { name: "clientUpdates.viewUpdate" }),
   );
   expect(
-    await screen.findByRole("button", { name: "clientUpdates.installRestart" }),
-  ).toBeDisabled();
+    await screen.findByRole("button", { name: "clientUpdates.upgradeIdle" }),
+  ).toBeEnabled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "clientUpdates.upgradeIdle" }),
+  );
+  expect(
+    await screen.findByText("clientUpdates.scheduledIdle"),
+  ).toBeInTheDocument();
   expect(clientUpdatesApi.prepare).not.toHaveBeenCalled();
 });
 
@@ -101,7 +115,7 @@ it("releases the backend reservation when the native installer refuses", async (
     await screen.findByRole("button", { name: "clientUpdates.viewUpdate" }),
   );
   fireEvent.click(
-    await screen.findByRole("button", { name: "clientUpdates.installRestart" }),
+    await screen.findByRole("button", { name: "clientUpdates.upgradeIdle" }),
   );
   await waitFor(() => expect(clientUpdatesApi.abort).toHaveBeenCalledWith(id));
   expect(clientUpdatesApi.prepare).toHaveBeenCalledWith(id);
@@ -116,6 +130,60 @@ it("can reopen the dismissed notice from settings and recheck publication", asyn
     screen.queryByRole("button", { name: "clientUpdates.viewUpdate" }),
   ).toBeNull();
   fireEvent(window, new Event("octop:show-client-update"));
-  await screen.findByRole("button", { name: "clientUpdates.upgrade" });
+  await screen.findByRole("button", { name: "clientUpdates.upgradeIdle" });
   expect(clientUpdatesApi.check).toHaveBeenCalledOnce();
+});
+
+it("continues a confirmed update when work becomes idle, including after closing the dialog", async () => {
+  let current = { ...state, busy: true, job };
+  vi.mocked(clientUpdatesApi.status).mockImplementation(async () => ({
+    ...current,
+  }));
+  vi.mocked(clientUpdatesApi.prepare).mockResolvedValue({ job_id: job.id });
+  vi.mocked(installNativeClientUpdate).mockResolvedValue();
+  render(<ClientUpdateNotice />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "clientUpdates.viewUpdate" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "clientUpdates.upgradeIdle" }),
+  );
+  expect(clientUpdatesApi.prepare).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /close/i }));
+  current = { ...current, busy: false };
+  await waitFor(
+    () =>
+      expect(installNativeClientUpdate).toHaveBeenCalledExactlyOnceWith(job.id),
+    { timeout: 3500 },
+  );
+});
+
+it("cancels the idle schedule without installing when tasks later finish", async () => {
+  vi.mocked(clientUpdatesApi.status).mockResolvedValue({
+    ...state,
+    busy: true,
+    job,
+  });
+  render(<ClientUpdateNotice />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "clientUpdates.viewUpdate" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "clientUpdates.upgradeIdle" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "clientUpdates.cancelScheduled",
+    }),
+  );
+  vi.mocked(clientUpdatesApi.check).mockResolvedValue({
+    ...state,
+    busy: false,
+    job,
+  });
+  fireEvent(window, new Event("octop:show-client-update"));
+  expect(
+    await screen.findByRole("button", { name: "clientUpdates.upgradeIdle" }),
+  ).toBeEnabled();
+  expect(clientUpdatesApi.prepare).not.toHaveBeenCalled();
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { native, type NativeEvent } from "./bridge";
 
 type Job = {
@@ -9,6 +9,7 @@ type Job = {
   error_code: string | null;
 };
 type Status = {
+  revision: number;
   supported: boolean;
   available: boolean;
   current_version: string;
@@ -30,15 +31,20 @@ const labels: Record<string, string> = {
 export function UpdateNotice({
   authenticated,
   settings,
+  conversationBusy = false,
 }: {
   authenticated: boolean;
   settings: boolean;
+  conversationBusy?: boolean;
 }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [busy, setBusy] = useState(false);
   const [installing, setInstalling] = useState("");
   const [error, setError] = useState("");
-  async function action(op: string, jobId?: string) {
+  const [scheduled, setScheduled] = useState(false);
+  const [dismissed, setDismissed] = useState("");
+  const notified = useRef(new Set<string>());
+  const action = useCallback(async (op: string, jobId?: string) => {
     setBusy(true);
     setError("");
     try {
@@ -46,16 +52,20 @@ export function UpdateNotice({
       if (op === "updateInstall") setInstalling("applying");
       else setStatus(result);
     } catch (e) {
+      setScheduled(false);
       setError(e instanceof Error ? e.message : "更新暂不可用，请重试。");
     } finally {
       setBusy(false);
     }
-  }
+  }, []);
   useEffect(() => {
     let active = true;
     if (!authenticated) {
       setStatus(null);
       setError("");
+      setScheduled(false);
+      setDismissed("");
+      notified.current.clear();
       return;
     }
     if (installing) return;
@@ -66,12 +76,42 @@ export function UpdateNotice({
         })
         .catch(() => {});
     refresh();
-    const timer = setInterval(refresh, 15000);
+    const timer = setInterval(refresh, scheduled ? 1500 : 15000);
     return () => {
       active = false;
       clearInterval(timer);
     };
-  }, [authenticated, installing]);
+  }, [authenticated, installing, scheduled]);
+  useEffect(() => {
+    if (!authenticated || !status?.supported || !status.available) return;
+    const key = `${status.revision}:${status.version}`;
+    if (notified.current.has(key)) return;
+    notified.current.add(key);
+    void native("updateNotify").catch(() => notified.current.delete(key));
+  }, [authenticated, status]);
+  useEffect(() => {
+    if (!scheduled || !status) return;
+    if (
+      !status.available ||
+      ["failed", "rolled_back", "cancelled", "accepted"].includes(
+        status.job?.phase || "",
+      )
+    ) {
+      setScheduled(false);
+      return;
+    }
+    if (
+      !busy &&
+      !installing &&
+      !conversationBusy &&
+      !status.busy &&
+      status.job &&
+      ["downloaded", "waiting_idle"].includes(status.job.phase)
+    ) {
+      setScheduled(false);
+      void action("updateInstall", status.job.id);
+    }
+  }, [scheduled, status, busy, installing, conversationBusy, action]);
   useEffect(() => {
     const listener = (event: Event) => {
       const value = (event as CustomEvent<NativeEvent>).detail;
@@ -91,7 +131,9 @@ export function UpdateNotice({
   const downloaded = phase === "downloaded" || phase === "waiting_idle";
   if (
     !settings &&
-    !status.available &&
+    (!status.available ||
+      dismissed === `${status.revision}:${status.version}`) &&
+    !scheduled &&
     !installing &&
     !downloading &&
     !downloaded
@@ -124,37 +166,60 @@ export function UpdateNotice({
         {downloaded && (
           <span>
             {status.busy
-              ? "请先完成专家任务和待处理审批，再安装更新。"
+              ? "任务完成后会在空闲时更新，账号和聊天数据会保留。"
               : "更新已下载，重启安装会保留账号和聊天数据。"}
           </span>
         )}
         {!installing && phase && labels[phase] && <span>{labels[phase]}</span>}
         {error && <span role="alert">{error}</span>}
+        {scheduled && (
+          <span>
+            已安排空闲时更新；专家任务、待发送消息和审批完成后自动继续。
+          </span>
+        )}
       </div>
       {!installing && (
         <div className="companion-update-actions">
           {status.available && !downloading && !downloaded && (
             <button
-              disabled={busy}
-              onClick={() => void action("updateDownload")}
+              disabled={busy || scheduled}
+              onClick={() => {
+                setScheduled(true);
+                void action("updateDownload");
+              }}
             >
-              下载更新
+              下载并在空闲时更新
             </button>
           )}
           {downloaded && (
             <button
-              disabled={busy || status.busy}
-              onClick={() => void action("updateInstall", status.job!.id)}
+              disabled={busy || scheduled}
+              onClick={() => setScheduled(true)}
             >
-              重启并更新
+              {scheduled ? "等待空闲" : "空闲时重启并更新"}
             </button>
           )}
           {(downloading || downloaded) && (
             <button
               disabled={busy}
-              onClick={() => void action("updateCancel", status.job!.id)}
+              onClick={() => {
+                setScheduled(false);
+                void action("updateCancel", status.job!.id);
+              }}
             >
               取消更新
+            </button>
+          )}
+          {scheduled && (
+            <button onClick={() => setScheduled(false)}>取消等待</button>
+          )}
+          {!settings && !scheduled && !downloading && !downloaded && (
+            <button
+              onClick={() =>
+                setDismissed(`${status.revision}:${status.version}`)
+              }
+            >
+              稍后提醒
             </button>
           )}
           {settings && !downloading && !downloaded && (

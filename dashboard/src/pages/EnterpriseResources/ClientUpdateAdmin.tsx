@@ -22,6 +22,7 @@ import { useTranslation } from "react-i18next";
 import {
   clientUpdatesApi,
   type ClientDeviceReport,
+  type ClientProduct,
   type ClientUpdateAdmin as AdminState,
   type ClientReleaseOption,
 } from "../../api/modules/clientUpdates";
@@ -61,7 +62,7 @@ export default function ClientUpdateAdmin() {
   const [scope, setScope] = useState<"all" | "selected">("all");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [product, setProduct] = useState("octop-desktop");
+  const [product, setProduct] = useState<ClientProduct>("octop-desktop");
   const [filter, setFilter] = useState<DeviceFilter>("all");
   const [keyword, setKeyword] = useState("");
   const [details, setDetails] = useState<ClientDeviceReport | null>(null);
@@ -83,9 +84,27 @@ export default function ClientUpdateAdmin() {
   useEffect(() => {
     let active = true;
     setBusy(true);
-    void Promise.all([clientUpdatesApi.admin(), enterpriseMcpApi.members()])
+    setState(null);
+    setReleases([]);
+    setTag(undefined);
+    setChecked(false);
+    setAudience([]);
+    setScope("all");
+    setConfirmAction(null);
+    setDetails(null);
+    setFilter("all");
+    setKeyword("");
+    setError("");
+    void Promise.all([
+      clientUpdatesApi.admin(product),
+      enterpriseMcpApi.members(),
+    ])
       .then(([next, people]) => {
         if (!active) return;
+        if (next.product !== product) {
+          setError(t("clientUpdates.serviceUpgradeRequired"));
+          return;
+        }
         setState(next);
         setMembers(people);
         const selected = next.published?.release.allowed_subjects || [];
@@ -102,16 +121,16 @@ export default function ClientUpdateAdmin() {
     return () => {
       active = false;
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [product]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const published = state?.published;
   const activeRelease = published?.release.enabled ? published : null;
-  const publishedVersion =
+  const publishedVersion = activeRelease?.release.version;
+  const productLabel = t(
     product === "octop-companion"
-      ? activeRelease?.companion?.release.enabled
-        ? activeRelease.companion.release.version
-        : undefined
-      : activeRelease?.release.version;
+      ? "clientUpdates.companionProduct"
+      : "clientUpdates.desktopProduct",
+  );
   const devices = useMemo(
     () =>
       latestDeviceReports(state?.devices || []).filter(
@@ -200,6 +219,28 @@ export default function ClientUpdateAdmin() {
       {state && !state.signing_configured && (
         <Alert type="warning" showIcon message={t("clientUpdates.noSigner")} />
       )}
+      <div className={styles.heading}>
+        <Segmented
+          name="client-update-device-product"
+          aria-label={t("clientUpdates.productFilter")}
+          disabled={busy}
+          value={product}
+          onChange={(value) => {
+            setBusy(true);
+            setProduct(value as ClientProduct);
+          }}
+          options={[
+            {
+              value: "octop-desktop",
+              label: t("clientUpdates.desktopProduct"),
+            },
+            {
+              value: "octop-companion",
+              label: t("clientUpdates.companionProduct"),
+            },
+          ]}
+        />
+      </div>
       <section
         className={styles.section}
         aria-labelledby="release-publish-title"
@@ -211,9 +252,14 @@ export default function ClientUpdateAdmin() {
             onClick={() =>
               void run(async () => {
                 const [next, people] = await Promise.all([
-                  clientUpdatesApi.admin(),
+                  clientUpdatesApi.admin(product),
                   enterpriseMcpApi.members(),
                 ]);
+                if (next.product !== product) {
+                  setState(null);
+                  setError(t("clientUpdates.serviceUpgradeRequired"));
+                  return;
+                }
                 setState(next);
                 setMembers(people);
                 if (!state) {
@@ -236,7 +282,7 @@ export default function ClientUpdateAdmin() {
                 loading={busy}
                 onClick={() =>
                   void run(async () => {
-                    const next = await clientUpdatesApi.releases();
+                    const next = await clientUpdatesApi.releases(product);
                     setReleases(next);
                     setChecked(true);
                     if (!next.some((item) => item.tag === tag))
@@ -254,12 +300,7 @@ export default function ClientUpdateAdmin() {
                 disabled={!checked || !releases.length || busy}
                 options={releases.map((item) => ({
                   value: item.tag,
-                  label: item.companion_version
-                    ? t("clientUpdates.bundleVersion", {
-                        client: item.version,
-                        companion: item.companion_version,
-                      })
-                    : item.version,
+                  label: item.version,
                 }))}
                 onChange={setTag}
               />
@@ -270,7 +311,11 @@ export default function ClientUpdateAdmin() {
                     onClick={() =>
                       void run(async () =>
                         setState(
-                          await clientUpdatesApi.import(tag!, state!.etag),
+                          await clientUpdatesApi.import(
+                            tag!,
+                            state!.etag,
+                            product,
+                          ),
                         ),
                       )
                     }
@@ -348,15 +393,8 @@ export default function ClientUpdateAdmin() {
               ) : activeRelease ? (
                 <>
                   <div className={styles.version}>
-                    {t("clientUpdates.desktopProduct")} ·{" "}
-                    {activeRelease.release.version}
+                    {productLabel} · {activeRelease.release.version}
                   </div>
-                  {activeRelease.companion && (
-                    <div className={styles.version}>
-                      {t("clientUpdates.companionProduct")} ·{" "}
-                      {activeRelease.companion.release.version}
-                    </div>
-                  )}
                   <div className={styles.muted}>
                     {formatServerDateTime(
                       activeRelease.release.published_at,
@@ -396,20 +434,8 @@ export default function ClientUpdateAdmin() {
               {state?.draft ? (
                 <>
                   <div className={styles.version}>
-                    {t("clientUpdates.desktopProduct")} · {state.draft.version}
+                    {productLabel} · {state.draft.version}
                   </div>
-                  <div className={styles.version}>
-                    {t("clientUpdates.companionProduct")} ·{" "}
-                    {state.draft.companion?.version ||
-                      t("clientUpdates.companionNotIncluded")}
-                  </div>
-                  {!state.draft.companion && (
-                    <Alert
-                      type="warning"
-                      showIcon
-                      message={t("clientUpdates.companionMissing")}
-                    />
-                  )}
                 </>
               ) : (
                 <div className={styles.muted}>
@@ -443,11 +469,7 @@ export default function ClientUpdateAdmin() {
                 disabled={!!publishBlock}
                 onClick={() => setConfirmAction("publish")}
               >
-                {t(
-                  state?.draft?.companion
-                    ? "clientUpdates.publishTogether"
-                    : "clientUpdates.publish",
-                )}
+                {t("clientUpdates.publish")}
               </Button>
             </span>
           </Tooltip>
@@ -459,24 +481,6 @@ export default function ClientUpdateAdmin() {
       >
         <div className={styles.heading}>
           <h2 id="update-devices-title">{t("clientUpdates.devicesTitle")}</h2>
-          <Segmented
-            name="client-update-device-product"
-            aria-label={t("clientUpdates.productFilter")}
-            value={product}
-            onChange={(value) => {
-              setProduct(value);
-            }}
-            options={[
-              {
-                value: "octop-desktop",
-                label: t("clientUpdates.desktopProduct"),
-              },
-              {
-                value: "octop-companion",
-                label: t("clientUpdates.companionProduct"),
-              },
-            ]}
-          />
         </div>
         <div className={styles.muted}>
           {t("clientUpdates.latestReportHint")}
@@ -675,8 +679,12 @@ export default function ClientUpdateAdmin() {
           void run(async () => {
             setState(
               confirmAction === "withdraw"
-                ? await clientUpdatesApi.withdraw(state.etag)
-                : await clientUpdatesApi.publish(state.etag, audienceValues),
+                ? await clientUpdatesApi.withdraw(state.etag, product)
+                : await clientUpdatesApi.publish(
+                    state.etag,
+                    audienceValues,
+                    product,
+                  ),
             );
             setConfirmAction(null);
           });
@@ -686,10 +694,7 @@ export default function ClientUpdateAdmin() {
           <p>{t("clientUpdates.withdrawnHint")}</p>
         ) : (
           <>
-            <p className={styles.version}>
-              {state?.draft?.version}
-              {state?.draft?.companion && ` · ${state.draft.companion.version}`}
-            </p>
+            <p className={styles.version}>{state?.draft?.version}</p>
             <p>
               {t("clientUpdates.audience")}：{audienceLabel}
             </p>

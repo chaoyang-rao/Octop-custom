@@ -164,6 +164,66 @@ async def test_poll_cannot_replace_current_download_job(node):
     assert node.manager._state(node.user.id)["job_id"] == value["id"]
 
 
+async def test_other_product_publication_does_not_revoke_an_idle_update(node):
+    from octop.infra.client_updates.catalog import ClientUpdateCatalog
+    from tests.unit.client_updates.test_protocol import stage_companion
+
+    value = await saved_download(node)
+    catalog = ClientUpdateCatalog(node.server)
+    stage_companion(catalog)
+    catalog.publish(node.user, catalog.admin(node.user)["etag"], [], "octop-companion")
+    node.client._remote.return_value = catalog.member(node.user, "octop-desktop")
+    status = await node.manager.status(node.user, refresh=True)
+    assert status["revision"] == value["revision"]
+    assert (await node.manager.prepare_install(node.user, value["id"]))["job_id"] == value["id"]
+
+
+async def test_product_clock_cannot_roll_back_under_a_newer_catalog_clock(node):
+    from octop.infra.client_updates.catalog import ClientUpdateCatalog
+
+    catalog = ClientUpdateCatalog(node.server)
+    release = node.release.model_copy(update={"revision": 3})
+    node.client._remote.return_value = {
+        "revision": 4,
+        "product_revision": 3,
+        "envelope": catalog._sign(release).model_dump(),
+    }
+    await node.manager._fetch(node.user)
+    node.client._remote.return_value = {
+        "revision": 5,
+        "product_revision": 2,
+        "envelope": catalog._sign(release.model_copy(update={"revision": 2})).model_dump(),
+    }
+    with pytest.raises(OctopError):
+        await node.manager._fetch(node.user)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+async def test_legacy_clock_migration_requires_the_same_signed_release(node, changed):
+    from octop.infra.client_updates.catalog import ClientUpdateCatalog
+
+    catalog = ClientUpdateCatalog(node.server)
+    previous = node.release.model_copy(
+        update={"revision": 8, "notes": "changed" if changed else node.release.notes}
+    )
+    node.manager._change(
+        node.user.id, {"revision": 8, "envelope": catalog._sign(previous).model_dump()}
+    )
+    node.client._remote.return_value = {
+        "revision": 9,
+        "product_revision": node.release.revision,
+        "envelope": node.envelope.model_dump(),
+    }
+    if changed:
+        with pytest.raises(OctopError):
+            await node.manager._fetch(node.user)
+    else:
+        state, release = await node.manager._fetch(node.user)
+        assert state["revision"] == 9
+        assert state["product_revision"] == node.release.revision
+        assert release == node.release
+
+
 def test_external_database_disables_automatic_replacement(node):
     node.server.services.config.database.driver = "postgresql"
     assert not ClientUpdateNode(node.server, native_platform="darwin-arm64").supported
@@ -218,6 +278,14 @@ async def test_team_host_approval_of_another_local_user_blocks_upgrade(shared_ru
 
 async def test_idle_shared_expert_does_not_block_upgrade(shared_runtime):
     assert not await shared_runtime.node.manager.busy()
+
+
+async def test_final_summary_pending_keeps_both_products_busy(shared_runtime, monkeypatch):
+    monkeypatch.setattr(
+        "octop.infra.client_updates.node.conversation_statuses",
+        AsyncMock(return_value={"member-room": {"active": True, "phase": "summarizing"}}),
+    )
+    assert await shared_runtime.node.manager.busy()
 
 
 async def test_unknown_acp_state_blocks_upgrade(shared_runtime):

@@ -218,12 +218,15 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
     private func toggleChatFromPet() { chatWindow.isVisible ? chatWindow.orderOut(nil) : showChat() }
     private func showChat() {
         authWindow?.orderOut(nil); sizingWindow?.orderOut(nil)
+        placeChat()
+        NSApp.activate(ignoringOtherApps: true); chatWindow.makeKeyAndOrderFront(nil)
+    }
+    private func placeChat() {
         if !hasPlacedChat || !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(chatWindow.frame) }) {
             let area = PetSizing.screenArea(for:pet.placementFrame,areas:NSScreen.screens.map(\.visibleFrame)) ?? NSScreen.main!.visibleFrame
             chatWindow.setFrame(CompanionWindowPlacement.chat(size:chatWindow.frame.size,pet:pet.placementFrame,area:area),display:true)
             hasPlacedChat = true
         }
-        NSApp.activate(ignoringOtherApps: true); chatWindow.makeKeyAndOrderFront(nil)
     }
     @objc private func togglePet() { if petWindow.isVisible { petWindow.orderOut(nil) } else { petWindow.orderFrontRegardless() } }
     @objc private func toggleAnimation() { pet.paused.toggle() }
@@ -381,6 +384,12 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
     private func handle(op: String, args: [String: Any]) async throws -> Any {
         if updater.installing { throw CompanionError.unavailable("正在更新哆啦，请等待程序重启。") }
         switch op {
+        case "updateNotify":
+            let status = try await updateRequest("/api/client-updates/status") as? [String: Any]
+            if status?["supported"] as? Bool == true, status?["available"] as? Bool == true, !chatWindow.isVisible {
+                placeChat(); chatWindow.orderFrontRegardless()
+            }
+            return NSNull()
         case "updateStatus": return try await updateRequest("/api/client-updates/status")
         case "updateCheck": return try await updateRequest("/api/client-updates/check", method: "POST")
         case "updateDownload": return try await updateRequest("/api/client-updates/download", method: "POST")

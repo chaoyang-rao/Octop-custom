@@ -38,10 +38,11 @@ const option = {
   notes: "Combined release",
 };
 const state: AdminState = {
+  product: "octop-desktop",
   etag: "b".repeat(64),
   revision: 1,
   signing_configured: true,
-  draft: { ...option, companion: { ...option, version: "0.10.0" } },
+  draft: option,
   published: null,
   history: [],
   devices: [],
@@ -54,12 +55,12 @@ beforeEach(() => {
   vi.mocked(clientUpdatesApi.releases).mockResolvedValue([option]);
   vi.mocked(enterpriseMcpApi.members).mockResolvedValue([]);
 });
-it("publishes the selected client and companion together with one audience and one revision check", async () => {
+it("publishes only the selected app after explicit confirmation", async () => {
   render(<ClientUpdateAdmin />);
-  expect(await screen.findByText(/0\.10\.0/)).toBeInTheDocument();
+  await screen.findByRole("button", { name: "clientUpdates.publish" });
   fireEvent.click(
     await screen.findByRole("button", {
-      name: "clientUpdates.publishTogether",
+      name: "clientUpdates.publish",
     }),
   );
   expect(clientUpdatesApi.publish).not.toHaveBeenCalled();
@@ -72,6 +73,7 @@ it("publishes the selected client and companion together with one audience and o
     expect(clientUpdatesApi.publish).toHaveBeenCalledExactlyOnceWith(
       state.etag,
       [],
+      "octop-desktop",
     ),
   );
   expect(clientUpdatesApi.import).not.toHaveBeenCalled();
@@ -79,12 +81,16 @@ it("publishes the selected client and companion together with one audience and o
 
 it("does not publish an empty selected audience as all members", async () => {
   render(<ClientUpdateAdmin />);
-  await screen.findByText(/0\.10\.0/);
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "clientUpdates.publish" }),
+    ).toBeEnabled(),
+  );
   fireEvent.click(
     screen.getByRole("radio", { name: "clientUpdates.scopeSelected" }),
   );
   expect(
-    screen.getByRole("button", { name: "clientUpdates.publishTogether" }),
+    screen.getByRole("button", { name: "clientUpdates.publish" }),
   ).toBeDisabled();
   expect(clientUpdatesApi.publish).not.toHaveBeenCalled();
 });
@@ -106,12 +112,16 @@ it("keeps a previously restricted audience and the server etag during publicatio
     { subject: "member-one", display_name: "Member One" },
   ] as never);
   render(<ClientUpdateAdmin />);
-  await screen.findByText(/0\.10\.0/);
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "clientUpdates.publish" }),
+    ).toBeEnabled(),
+  );
   expect(
     screen.getByRole("radio", { name: "clientUpdates.scopeSelected" }),
   ).toBeChecked();
   fireEvent.click(
-    screen.getByRole("button", { name: "clientUpdates.publishTogether" }),
+    screen.getByRole("button", { name: "clientUpdates.publish" }),
   );
   const dialog = await screen.findByRole("dialog");
   expect(within(dialog).getByText("Member One")).toBeInTheDocument();
@@ -119,9 +129,11 @@ it("keeps a previously restricted audience and the server etag during publicatio
     within(dialog).getByRole("button", { name: "common.confirm" }),
   );
   await waitFor(() =>
-    expect(clientUpdatesApi.publish).toHaveBeenCalledWith(state.etag, [
-      "member-one",
-    ]),
+    expect(clientUpdatesApi.publish).toHaveBeenCalledWith(
+      state.etag,
+      ["member-one"],
+      "octop-desktop",
+    ),
   );
 });
 
@@ -139,26 +151,29 @@ it("filters actual device rows by product, status and keyword and retains raw er
     last_seen_at: 100,
     error_code: "UNKNOWN_HASH_ERROR",
   };
-  vi.mocked(clientUpdatesApi.admin).mockResolvedValue({
-    ...state,
-    devices: [
-      device,
-      {
-        ...device,
-        device_id: "b",
-        display_name: "Member B",
-        device_name: "MAC-B",
-        error_code: null,
-        phase: "waiting_idle",
-      },
-      {
-        ...device,
-        product: "octop-companion",
-        device_id: "c",
-        display_name: "Member C",
-      },
-    ],
-  });
+  vi.mocked(clientUpdatesApi.admin).mockImplementation(
+    async (product = "octop-desktop") => ({
+      ...state,
+      product,
+      devices: [
+        device,
+        {
+          ...device,
+          device_id: "b",
+          display_name: "Member B",
+          device_name: "MAC-B",
+          error_code: null,
+          phase: "waiting_idle",
+        },
+        {
+          ...device,
+          product: "octop-companion",
+          device_id: "c",
+          display_name: "Member C",
+        },
+      ],
+    }),
+  );
   render(<ClientUpdateAdmin />);
   await screen.findByText("WINDOWS-A");
   expect(screen.queryByText("Member C")).toBeNull();
@@ -208,7 +223,7 @@ it("separates a withdrawn release from a publishable draft and explains the disa
     screen.getByRole("button", { name: "clientUpdates.withdraw" }),
   ).toBeDisabled();
   expect(
-    screen.getByRole("button", { name: "clientUpdates.publishTogether" }),
+    screen.getByRole("button", { name: "clientUpdates.publish" }),
   ).toBeEnabled();
 });
 
@@ -222,6 +237,21 @@ it("shows read failures without offering publishing or invented device rows", as
   expect(
     screen.getAllByText("clientUpdates.loadFailedHint").length,
   ).toBeGreaterThan(0);
+});
+
+it("does not send separate publication requests to a legacy joint-publication service", async () => {
+  vi.mocked(clientUpdatesApi.admin).mockResolvedValue({
+    ...state,
+    product: undefined,
+  } as unknown as AdminState);
+  render(<ClientUpdateAdmin />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "clientUpdates.serviceUpgradeRequired",
+  );
+  expect(
+    screen.getByRole("button", { name: "clientUpdates.publish" }),
+  ).toBeDisabled();
+  expect(clientUpdatesApi.publish).not.toHaveBeenCalled();
 });
 
 it("requires confirmation before withdrawing the active release", async () => {
@@ -251,6 +281,7 @@ it("requires confirmation before withdrawing the active release", async () => {
   await waitFor(() =>
     expect(clientUpdatesApi.withdraw).toHaveBeenCalledExactlyOnceWith(
       state.etag,
+      "octop-desktop",
     ),
   );
 });
@@ -284,16 +315,53 @@ it("reloads both state and members after initial failure and restores the restri
   expect(enterpriseMcpApi.members).toHaveBeenCalledTimes(2);
   expect(clientUpdatesApi.publish).not.toHaveBeenCalled();
 });
-it("clearly marks a legacy client-only draft instead of claiming that it includes the companion", async () => {
-  vi.mocked(clientUpdatesApi.admin).mockResolvedValue({
-    ...state,
-    draft: option,
-  });
+it("loads independent companion state and publishes only its recipients", async () => {
+  vi.mocked(clientUpdatesApi.admin).mockImplementation(async (product) =>
+    product === "octop-companion"
+      ? {
+          ...state,
+          product,
+          draft: { ...option, version: "0.10.0" },
+          published: {
+            release: {
+              ...option,
+              version: "0.9.0",
+              revision: 2,
+              published_at: 100,
+              enabled: true,
+              allowed_subjects: ["dora-member"],
+            },
+          },
+        }
+      : state,
+  );
+  vi.mocked(enterpriseMcpApi.members).mockResolvedValue([
+    { subject: "dora-member", display_name: "Dora Member" },
+  ] as never);
   render(<ClientUpdateAdmin />);
+  const product = await screen.findByRole("radio", {
+    name: "clientUpdates.companionProduct",
+  });
+  await waitFor(() => expect(product).toBeEnabled());
+  fireEvent.click(product);
+  await screen.findByText(/0\.10\.0/);
+  expect(clientUpdatesApi.admin).toHaveBeenLastCalledWith("octop-companion");
   expect(
-    await screen.findByText("clientUpdates.companionMissing"),
-  ).toBeInTheDocument();
-  expect(
-    screen.queryByRole("button", { name: "clientUpdates.publishTogether" }),
-  ).toBeNull();
+    screen.getByRole("radio", { name: "clientUpdates.scopeSelected" }),
+  ).toBeChecked();
+  fireEvent.click(
+    screen.getByRole("button", { name: "clientUpdates.publish" }),
+  );
+  fireEvent.click(
+    within(await screen.findByRole("dialog")).getByRole("button", {
+      name: "common.confirm",
+    }),
+  );
+  await waitFor(() =>
+    expect(clientUpdatesApi.publish).toHaveBeenCalledExactlyOnceWith(
+      state.etag,
+      ["dora-member"],
+      "octop-companion",
+    ),
+  );
 });

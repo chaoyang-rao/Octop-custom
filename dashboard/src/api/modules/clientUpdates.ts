@@ -1,5 +1,6 @@
 import { request } from "../request";
 
+export type ClientProduct = "octop-desktop" | "octop-companion";
 export type ClientUpdatePhase =
   | "idle"
   | "available"
@@ -65,6 +66,7 @@ export interface ClientDeviceReport {
   error_code: string | null;
 }
 export interface ClientUpdateAdmin {
+  product: ClientProduct;
   etag: string;
   revision: number;
   signing_configured: boolean;
@@ -101,22 +103,32 @@ export const clientUpdatesApi = {
       `/client-updates/jobs/${encodeURIComponent(id)}/cancel`,
       { method: "POST" },
     ),
-  admin: () => request<ClientUpdateAdmin>(adminPath),
-  releases: () => request<ClientReleaseOption[]>(`${adminPath}/releases`),
-  import: (tag: string, expected_etag: string) =>
+  admin: (product: ClientProduct = "octop-desktop") =>
+    request<ClientUpdateAdmin>(`${adminPath}?product=${product}`),
+  releases: (product: ClientProduct = "octop-desktop") =>
+    request<ClientReleaseOption[]>(`${adminPath}/releases?product=${product}`),
+  import: (
+    tag: string,
+    expected_etag: string,
+    product: ClientProduct = "octop-desktop",
+  ) =>
     request<ClientUpdateAdmin>(`${adminPath}/import`, {
       method: "POST",
-      body: JSON.stringify({ tag, expected_etag }),
+      body: JSON.stringify({ tag, expected_etag, product }),
     }),
-  publish: (expected_etag: string, allowed_subjects: string[]) =>
+  publish: (
+    expected_etag: string,
+    allowed_subjects: string[],
+    product: ClientProduct = "octop-desktop",
+  ) =>
     request<ClientUpdateAdmin>(`${adminPath}/publish`, {
       method: "POST",
-      body: JSON.stringify({ expected_etag, allowed_subjects }),
+      body: JSON.stringify({ expected_etag, allowed_subjects, product }),
     }),
-  withdraw: (expected_etag: string) =>
+  withdraw: (expected_etag: string, product: ClientProduct = "octop-desktop") =>
     request<ClientUpdateAdmin>(`${adminPath}/withdraw`, {
       method: "POST",
-      body: JSON.stringify({ expected_etag }),
+      body: JSON.stringify({ expected_etag, product }),
     }),
 };
 
