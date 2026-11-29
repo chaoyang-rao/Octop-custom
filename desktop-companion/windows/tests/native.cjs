@@ -189,7 +189,7 @@ sockets.on("connection", (socket) =>
   const pet = BrowserWindow.getAllWindows().find((w) => w !== chat);
   await until(() =>
     chat.webContents.executeJavaScript(
-      "[...document.querySelectorAll('button')].some(b=>b.textContent==='下载更新')",
+      "[...document.querySelectorAll('button')].some(b=>b.textContent==='下载并在空闲时更新')",
     ),
   );
   fs.writeFileSync(
