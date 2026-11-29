@@ -5,6 +5,11 @@ import * as chatStore from "./chatStore";
 import type { QuoteDraft } from "../../../api/modules/conversations";
 
 export const CHAT_QUEUE_MAX_ITEMS = 10;
+const queueReaders = new Set<() => boolean>();
+
+export function hasQueuedChatMessages(): boolean {
+  return [...queueReaders].some((read) => read());
+}
 
 export type QueuedChatItem = {
   quote?: QuoteDraft;
@@ -122,6 +127,14 @@ export function useChatMessageQueue({
 
   const queuesRef = useRef(queues);
   queuesRef.current = queues;
+  useEffect(() => {
+    const read = () =>
+      Object.values(queuesRef.current).some((items) => items.length > 0);
+    queueReaders.add(read);
+    return () => {
+      queueReaders.delete(read);
+    };
+  }, []);
   const onFlushRef = useRef(onFlush);
   onFlushRef.current = onFlush;
   const shouldDeferFlushRef = useRef(shouldDeferFlush);

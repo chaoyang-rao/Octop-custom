@@ -19,6 +19,7 @@ from octop.infra.client_updates.models import (
     DeviceReport,
     Phase,
     Platform,
+    Product,
     SignedRelease,
 )
 from octop.infra.client_updates.node import updates_for
@@ -83,13 +84,13 @@ class PublishedCompanion(BaseModel):
 
 
 class PublishedRelease(BaseModel):
-    release: ClientRelease
+    release: ClientRelease | CompanionRelease
     envelope: SignedRelease
     companion: PublishedCompanion | None = None
 
 
 class ReleaseHistory(BaseModel):
-    release: ClientRelease
+    release: ClientRelease | CompanionRelease
     published_by: str
     companion: CompanionRelease | None = None
 
@@ -102,6 +103,7 @@ class ClientDeviceReport(DeviceReport):
 
 
 class AdminState(BaseModel):
+    product: Product
     etag: str
     revision: int
     signing_configured: bool
@@ -113,6 +115,9 @@ class AdminState(BaseModel):
 
 class VersionCheck(StrictModel):
     expected_etag: str = Field(pattern=r"^[0-9a-f]{64}$")
+    product: Product = Field(
+        default="octop-desktop", description="Product to publish independently."
+    )
 
 
 class ImportRelease(VersionCheck):
@@ -132,6 +137,7 @@ class PublishRelease(VersionCheck):
 
 class MemberCatalog(BaseModel):
     revision: int
+    product_revision: int | None = None
     envelope: SignedRelease | None
     companion_envelope: SignedRelease | None = None
 
@@ -172,10 +178,13 @@ class ReadyTicket(BaseModel):
     summary="Read company client releases and device update status",
 )
 async def admin(
-    response: Response, user: User = Depends(current_user), server: Any = Depends(get_server)
+    response: Response,
+    product: Product = "octop-desktop",
+    user: User = Depends(current_user),
+    server: Any = Depends(get_server),
 ) -> Any:
     _no_store(response)
-    return await asyncio.to_thread(ClientUpdateCatalog(server).admin, user)
+    return await asyncio.to_thread(ClientUpdateCatalog(server).admin, user, product)
 
 
 @center_router.get(
@@ -184,10 +193,13 @@ async def admin(
     summary="Find complete releases in the custom GitHub repository",
 )
 async def releases(
-    response: Response, user: User = Depends(current_user), server: Any = Depends(get_server)
+    response: Response,
+    product: Product = "octop-desktop",
+    user: User = Depends(current_user),
+    server: Any = Depends(get_server),
 ) -> Any:
     _no_store(response)
-    return await ClientUpdateCatalog(server).releases(user)
+    return await ClientUpdateCatalog(server).releases(user, product)
 
 
 @center_router.post(
@@ -203,7 +215,9 @@ async def import_release(
     server: Any = Depends(get_server),
 ) -> Any:
     _no_store(response)
-    return await ClientUpdateCatalog(server).import_release(user, body.tag, body.expected_etag)
+    return await ClientUpdateCatalog(server).import_release(
+        user, body.tag, body.expected_etag, body.product
+    )
 
 
 @center_router.post(
@@ -220,7 +234,11 @@ async def publish(
 ) -> Any:
     _no_store(response)
     return await asyncio.to_thread(
-        ClientUpdateCatalog(server).publish, user, body.expected_etag, body.allowed_subjects
+        ClientUpdateCatalog(server).publish,
+        user,
+        body.expected_etag,
+        body.allowed_subjects,
+        body.product,
     )
 
 
@@ -236,7 +254,9 @@ async def withdraw(
     server: Any = Depends(get_server),
 ) -> Any:
     _no_store(response)
-    return await asyncio.to_thread(ClientUpdateCatalog(server).withdraw, user, body.expected_etag)
+    return await asyncio.to_thread(
+        ClientUpdateCatalog(server).withdraw, user, body.expected_etag, body.product
+    )
 
 
 @center_router.get(
@@ -245,10 +265,13 @@ async def withdraw(
     summary="Read the authenticated member's signed client release",
 )
 async def catalog(
-    response: Response, user: User = Depends(current_user), server: Any = Depends(get_server)
+    response: Response,
+    product: Product | None = None,
+    user: User = Depends(current_user),
+    server: Any = Depends(get_server),
 ) -> Any:
     _no_store(response)
-    return await asyncio.to_thread(ClientUpdateCatalog(server).member, user)
+    return await asyncio.to_thread(ClientUpdateCatalog(server).member, user, product)
 
 
 @center_router.post(

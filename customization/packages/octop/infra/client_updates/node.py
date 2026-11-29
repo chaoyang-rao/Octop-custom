@@ -31,6 +31,7 @@ from octop.infra.client_updates.models import (
     verify_release,
 )
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.tasks.conversations import conversation_statuses
 from octop.infra.users.identity import User
 
 NAMESPACE = "client-updates"
@@ -169,7 +170,9 @@ class ClientUpdateNode:
         await client.authorize(user)
         credentials = await asyncio.to_thread(client._state, user.id)
         response = await client._remote(
-            "GET", "/api/enterprise/client-updates/catalog", token=credentials["token"]
+            "GET",
+            f"/api/enterprise/client-updates/catalog?product={self.product}",
+            token=credentials["token"],
         )
         state = await asyncio.to_thread(self._state, user.id)
         revision = int(response["revision"])
@@ -180,13 +183,33 @@ class ClientUpdateNode:
         release = (
             await asyncio.to_thread(self._verify, envelope, client.authority) if envelope else None
         )
-        if release and release.revision != revision:
+        product_revision = int(response.get("product_revision") or revision)
+        if product_revision > revision or (release and release.revision != product_revision):
             raise failure(ErrorCode.CLIENT_UPDATE_INTEGRITY)
+        previous_product_revision = state.get("product_revision")
+        if previous_product_revision is not None and product_revision < previous_product_revision:
+            raise failure(ErrorCode.CLIENT_UPDATE_INTEGRITY)
+        if (
+            previous_product_revision is None
+            and release
+            and state.get("envelope")
+            and product_revision < state["revision"]
+        ):
+            previous = await asyncio.to_thread(
+                self._verify, SignedRelease.model_validate(state["envelope"]), client.authority
+            )
+            if previous.model_dump(exclude={"revision"}) != release.model_dump(
+                exclude={"revision"}
+            ):
+                raise failure(ErrorCode.CLIENT_UPDATE_INTEGRITY)
         state = await asyncio.to_thread(
             self._change,
             user.id,
             {
                 "revision": revision,
+                "product_revision": product_revision
+                if response.get("product_revision") is not None
+                else None,
                 "envelope": envelope.model_dump(mode="json") if envelope else None,
                 "last_check": int(time.time()),
                 "subject": credentials["subject"],
@@ -222,6 +245,11 @@ class ClientUpdateNode:
         for user in users:
             pairs = await asyncio.to_thread(self.server.services.thread_repo.list_for_user, user.id)
             threads.update(thread_id for _, thread_id in pairs)
+            collaboration = await conversation_statuses(
+                self.server, user.id, [thread_id for _, thread_id in pairs]
+            )
+            if any(value.get("active") for value in collaboration.values()):
+                return True
             # A shared expert and a team's host may be paused on another
             # member's thread. Read all local users, including disabled ones.
             if any(pending(agent_id=row.agent_id, user_id=user.id) for row in rows):
@@ -282,7 +310,7 @@ class ClientUpdateNode:
             "supported": self.supported,
             "platform": self.platform,
             "current_version": self.native_version or None,
-            "revision": state["revision"],
+            "revision": state.get("product_revision") or state["revision"],
             "available": available,
             "version": release.version if release else None,
             "notes": release.notes if release else "",

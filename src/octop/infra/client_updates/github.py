@@ -98,8 +98,16 @@ def package_metadata(raw: dict[str, Any]) -> tuple[str, str, str, list[ClientPac
 
 
 def companion_metadata(raw: dict[str, Any]) -> dict[str, Any] | None:
-    """A companion set belongs to the same immutable, complete client release."""
-    tag, _, commit, _, notes = package_metadata(raw)
+    """Validate a standalone companion release without requiring desktop packages."""
+    tag = str(raw.get("tag_name", ""))
+    commit = str(raw.get("target_commitish", ""))
+    notes = str(raw.get("body") or "")[:20000]
+    if (
+        raw.get("draft")
+        or not re.fullmatch(r"custom-[A-Za-z0-9.-]{1,90}", tag)
+        or not re.fullmatch(r"[0-9a-f]{40}", commit)
+    ):
+        raise failure()
     assets = {a.get("name"): a for a in raw.get("assets", []) if isinstance(a, dict)}
     names = [name for name in assets if isinstance(name, str) and name.startswith("Dora-update-")]
     if not names:

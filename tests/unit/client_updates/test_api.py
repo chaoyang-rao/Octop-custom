@@ -13,6 +13,7 @@ from octop.api.middleware import jwt_auth
 from octop.api.routers.client_updates import center_router, router
 from octop.infra.errors import OctopError
 from tests.unit.client_updates.test_protocol import company as company
+from tests.unit.client_updates.test_protocol import publish, stage_companion
 
 
 async def test_admin_http_surface_is_typed_and_contains_no_signing_secret(company):
@@ -36,6 +37,41 @@ async def test_admin_http_surface_is_typed_and_contains_no_signing_secret(compan
         assert app.openapi()["paths"]["/api/enterprise/client-updates/admin"]["get"]["responses"][
             "200"
         ]["content"]["application/json"]["schema"]["$ref"].endswith("AdminState")
+
+
+async def test_companion_admin_api_keeps_desktop_publication_unchanged(company):
+    catalog, user, _ = company
+    desktop_envelope, _ = publish(company)
+    stage_companion(catalog)
+    app = FastAPI()
+    app.include_router(center_router, prefix="/api")
+    app.dependency_overrides[current_user] = lambda: user
+    app.dependency_overrides[get_server] = lambda: catalog.server
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://test"
+    ) as client:
+        path = "/api/enterprise/client-updates/admin"
+        selected = (await client.get(path, params={"product": "octop-companion"})).json()
+        assert selected["product"] == "octop-companion"
+        assert selected["draft"]["version"] == "0.10.0"
+        result = await client.post(
+            path + "/publish",
+            json={
+                "product": "octop-companion",
+                "expected_etag": selected["etag"],
+                "allowed_subjects": [],
+            },
+        )
+        assert result.status_code == 200, result.text
+        assert result.json()["published"]["release"]["product"] == "octop-companion"
+        assert catalog.member(user, "octop-desktop")["envelope"] == desktop_envelope.model_dump()
+        result = await client.post(
+            path + "/withdraw",
+            json={"product": "octop-companion", "expected_etag": result.json()["etag"]},
+        )
+        assert result.status_code == 200
+        assert catalog.member(user, "octop-desktop")["envelope"] == desktop_envelope.model_dump()
+        assert (await client.get(path, params={"product": "unknown"})).status_code == 400
 
 
 async def test_update_approved_during_remote_authorization_rejects_late_save(company, monkeypatch):

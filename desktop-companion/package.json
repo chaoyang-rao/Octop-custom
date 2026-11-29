@@ -1,6 +1,6 @@
 {
   "name": "octop-desktop-companion",
-  "version": "0.10.14",
+  "version": "0.10.16",
   "private": true,
   "type": "module",
   "scripts": {

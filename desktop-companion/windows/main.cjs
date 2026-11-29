@@ -501,6 +501,18 @@ async function imageBytes(source) {
 async function native(op, args) {
   if (updater?.installing) throw new Error("正在更新哆啦，请等待程序重启。");
   switch (op) {
+    case "updateNotify": {
+      const status = await (await ready()).data("/api/client-updates/status");
+      if (
+        status.supported &&
+        status.available &&
+        chat &&
+        !chat.isDestroyed() &&
+        !chat.isVisible()
+      )
+        chat.showInactive();
+      return null;
+    }
     case "updateStatus":
       return (await ready()).data("/api/client-updates/status");
     case "updateCheck":
