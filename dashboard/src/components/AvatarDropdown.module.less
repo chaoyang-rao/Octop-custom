@@ -181,6 +181,31 @@
   }
 }
 
+.triggerSidebarCompact {
+  :global(html[data-octop-desktop-chrome]) & {
+    width: var(--fn-desktop-nav-target-size);
+    height: var(--fn-desktop-nav-target-size);
+    align-items: center;
+    justify-content: center;
+    border-radius: 10px;
+
+    .accountAvatar {
+      --account-avatar-size: 28px;
+      --account-avatar-font-size: 12px;
+
+      svg {
+        width: var(--fn-desktop-nav-icon-size);
+        height: var(--fn-desktop-nav-icon-size);
+      }
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--fn-color-brand);
+      outline-offset: -2px;
+    }
+  }
+}
+
 .settingsDrawer {
   :global(.ant-drawer-body) {
     overflow-y: auto;

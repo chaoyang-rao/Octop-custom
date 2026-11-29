@@ -441,7 +441,14 @@ export default function AvatarDropdown({
         placement="right"
         mouseEnterDelay={0.3}
       >
-        <span role="button" tabIndex={0} className={styles.triggerCompact}>
+        <span
+          role="button"
+          tabIndex={0}
+          className={cx(
+            styles.triggerCompact,
+            placement === "sidebar" && styles.triggerSidebarCompact,
+          )}
+        >
           {avatar}
         </span>
       </Tooltip>
