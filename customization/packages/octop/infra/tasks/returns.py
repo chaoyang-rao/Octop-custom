@@ -240,6 +240,20 @@ class TaskReturnService:
         origin, user = owned
         if origin.thread_id != expected_origin:
             return False
+        origin_agent = await asyncio.to_thread(self.repos.agent_repo.get, origin.agent_id)
+        if is_team_agent(origin_agent) and context.get("scope_id"):
+            scope = await asyncio.to_thread(
+                self.repos.task_coordination_repo.get, context["scope_id"]
+            )
+            if (
+                scope
+                and scope["user_id"] == row.user_id
+                and scope["origin_thread_id"] == origin.thread_id
+                and scope["origin_agent_id"] == origin.agent_id
+            ):
+                # The coordinator reads the complete persisted task results and
+                # publishes the final answer. A second public return is noise.
+                return await self._ack(row, context)
         sessions = await asyncio.to_thread(
             self.gateway.thread_registry.sessions_for_thread, origin.thread_id
         )

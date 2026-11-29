@@ -2029,7 +2029,11 @@
       "newInProject": "New conversation in {{name}}",
       "options": "{{name}} project options",
       "removeDescription": "After removing “{{name}}”, its conversations remain in Ungrouped."
-    }
+    },
+    "teamWorkRunning": "Experts are working ({{done}}/{{total}} returned). This round ends after the primary expert's final answer.",
+    "teamWorkSummary": "The primary expert is checking and preparing the final answer. This round is still in progress.",
+    "teamWorkWaiting": "This round is awaiting confirmation or additional information.",
+    "teamWorkStop": "Stop this collaboration"
   },
   "tools": {
     "unknown": "Unknown tool",

@@ -116,7 +116,7 @@ export function setFocusedChatSession(sessionId: string | null): void {
     }
     // Listen sockets stay open after a turn so late team replies can land.
     // Leaving the room drops that idle bind; an in-flight turn keeps resume.
-    if (!prevState?.isStreaming) {
+    if (!prevState?.isStreaming && !prevState?.collaboration?.active) {
       closeLiveSocket(prev, { intentional: true });
     }
   }
@@ -137,7 +137,7 @@ function isSessionFocused(sessionId: string): boolean {
 
 async function rebindFocusedSessionIfNeeded(sessionId: string): Promise<void> {
   const state = sessionStates.get(sessionId);
-  if (!state?.isStreaming) return;
+  if (!state?.isStreaming && !state?.collaboration?.active) return;
   if (isLiveSocketOpen(sessionId)) return;
   const liveMeta = pendingResumeBySession.get(sessionId);
   if (liveMeta) {
@@ -479,6 +479,7 @@ function settleGeneratedTitle(agentId: string, threadId: string): void {
 
 function buildSnapshot(state: SessionStreamState): SessionSnapshot {
   return {
+    collaboration: state.collaboration ?? null,
     messages: state.messages,
     isStreaming: state.isStreaming,
     thinkingStartedAt: state.thinkingStartedAt,
@@ -493,6 +494,42 @@ function buildSnapshot(state: SessionStreamState): SessionSnapshot {
     liveSpeakers: [...state.liveSpeakers].sort(),
     activeTurnId: state.activeTurnId ?? null,
   };
+}
+
+/** Collaboration outlives individual model/transport turns. */
+export function setCollaboration(
+  sessionId: string,
+  value: SessionSnapshot["collaboration"],
+): void {
+  const state = getOrCreate(sessionId);
+  if (
+    value &&
+    state.collaboration &&
+    value.updated_at < state.collaboration.updated_at
+  )
+    return;
+  const finished = state.collaboration?.active && value && !value.active;
+  state.collaboration = value ?? null;
+  notify(state);
+  if (finished && !state.isStreaming)
+    emitStreamEvent({ kind: "streamEnd", sessionId });
+}
+
+function applyCollaborationFrame(
+  data: Record<string, unknown>,
+  sessionId: string,
+): boolean {
+  if (data.type !== "collaboration_status") return false;
+  if (typeof data.active !== "boolean" || typeof data.updated_at !== "number")
+    return true;
+  setCollaboration(sessionId, {
+    active: data.active,
+    phase: data.phase as NonNullable<SessionSnapshot["collaboration"]>["phase"],
+    completed: Number(data.completed) || 0,
+    total: Number(data.total) || 0,
+    updated_at: data.updated_at,
+  });
+  return true;
 }
 
 function speakerLiveKey(speaker?: string): string {
@@ -808,7 +845,8 @@ function armStreamWatchdog(sessionId: string): void {
       sealInFlightAssistantMessages(state);
       clearStreamActivity(sessionId);
       notify(state);
-      emitStreamEvent({ kind: "streamEnd", sessionId });
+      if (!state.collaboration?.active)
+        emitStreamEvent({ kind: "streamEnd", sessionId });
     }, STREAM_STALE_WITHOUT_SOCKET_MS),
   );
 }
@@ -1099,7 +1137,10 @@ export function cancelStream(sessionId: string) {
   const hadStreaming = state.isStreaming;
   const hadStreamingMsgs = state.messages.some((m) => m.status === "streaming");
   const hadLive = state.liveSpeakers.size > 0;
-  state.abortController?.abort();
+  const hadCollaboration = Boolean(state.collaboration?.active);
+  // Keep the room socket until the server confirms that its children stopped.
+  // Closing optimistically loses that acknowledgement and can leave the sidebar busy.
+  if (!hadCollaboration) state.abortController?.abort();
   state.abortController = null;
   clearStreamingFlags(state);
   clearAllLiveSpeakers(state);
@@ -1112,7 +1153,13 @@ export function cancelStream(sessionId: string) {
       m.status === "streaming" ? { ...m, status: "done" as const } : m,
     );
   }
-  if (hadAbort || hadStreaming || hadStreamingMsgs || hadLive) {
+  if (
+    hadAbort ||
+    hadStreaming ||
+    hadStreamingMsgs ||
+    hadLive ||
+    hadCollaboration
+  ) {
     notify(state);
   }
 }
@@ -2826,7 +2873,8 @@ export async function attachThread(
       sealInFlightAssistantMessages(state);
     }
     notify(state);
-    emitStreamEvent({ kind: "streamEnd", sessionId });
+    if (!state.collaboration?.active)
+      emitStreamEvent({ kind: "streamEnd", sessionId });
     onStreamEnd?.();
   };
 
@@ -2878,6 +2926,7 @@ export async function attachThread(
         )
           return;
         if (applyThreadTitleFrame(data)) return;
+        if (applyCollaborationFrame(data, sessionId)) return;
 
         if (data.type === "turn_status") {
           if (turnStatusAction(Boolean(data.active)) === "expect_stream") {
@@ -2969,7 +3018,8 @@ export async function attachThread(
       controller.signal.removeEventListener("abort", onAbort);
       const wasIntentional = live.intentionalClose;
       const userCancelled = live.userCancelled;
-      const stillStreaming = state.isStreaming;
+      const stillStreaming =
+        state.isStreaming || Boolean(state.collaboration?.active);
       clearLiveSocket(sessionId, ws);
       settleOpen();
       // Socket replaced by a newer live for this session without user cancel —
@@ -3169,6 +3219,13 @@ async function sendTurnWebSocket(
         if (applyThreadTitleFrame(data as unknown as Record<string, unknown>)) {
           return;
         }
+        if (
+          applyCollaborationFrame(
+            data as unknown as Record<string, unknown>,
+            sessionId,
+          )
+        )
+          return;
         if ((data as { type?: string }).type === "turn_status") return;
         if (
           applySteerProtocolFrame(
@@ -3255,7 +3312,7 @@ async function sendTurnWebSocket(
 
       const shouldResume = shouldResumeStreamAfterClose({
         intentionalClose: wasIntentional,
-        isStreaming: state.isStreaming,
+        isStreaming: state.isStreaming || Boolean(state.collaboration?.active),
         threadId: resolvedThreadId,
         sessionFocused: focused,
       });
@@ -3428,7 +3485,8 @@ export async function sendTurn(
       sealInFlightAssistantMessages(state);
     }
     notify(state);
-    emitStreamEvent({ kind: "streamEnd", sessionId });
+    if (!state.collaboration?.active)
+      emitStreamEvent({ kind: "streamEnd", sessionId });
     onStreamEnd?.();
   };
 
@@ -3598,7 +3656,8 @@ export async function resumeHitl(
     state.streamBlockType = "";
     sealInFlightAssistantMessages(state);
     notify(state);
-    emitStreamEvent({ kind: "streamEnd", sessionId });
+    if (!state.collaboration?.active)
+      emitStreamEvent({ kind: "streamEnd", sessionId });
     // History reload now would replace the live member bubbles with a room
     // transcript that does not yet contain this answer.
     if (!skipRefresh) onStreamEnd?.();
@@ -3735,7 +3794,8 @@ function parkLiveSocketForHitl(
   live.listenOnly = true;
   if (data.type !== "hitl_required") return;
   notify(state);
-  emitStreamEvent({ kind: "streamEnd", sessionId });
+  if (!state.collaboration?.active)
+    emitStreamEvent({ kind: "streamEnd", sessionId });
 }
 
 /** Commit shows the user row in the transcript immediately. */

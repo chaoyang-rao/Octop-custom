@@ -415,7 +415,7 @@ async def test_stream_host_followup_marks_live_and_persists(
     assert result["team_live_streamed"] is True
     assert "thr_parent" in processor.teams._live_host_replies
     tokens = [frame for frame in frames if frame.get("type") == "token"]
-    assert [frame.get("content") for frame in tokens] == ["可以", "收工。"]
+    assert [frame.get("content") for frame in tokens] == ["可以收工。"]
     assert all(frame.get("team_wrapup") is True for frame in tokens)
     assert all(frame.get("team_snapshot") is not True for frame in frames)
     assert seen_threads == ["thr_parent"]
@@ -462,19 +462,17 @@ async def test_stream_host_followup_relays_decision_custom(
     repo.append_if_ready = MagicMock(return_value=1)
     processor.replace_thread_message_repo(repo)
 
-    await processor.teams.stream_host_followup_to_room(
+    result = await processor.teams.stream_host_followup_to_room(
         ChatRequest(messages="wrap up", thread_id="thr_parent", agent_id="host"),
         room_thread_id="thr_parent",
         speaker_id="host",
     )
     customs = [frame for frame in frames if frame.get("type") == "custom"]
-    assert len(customs) == 1
-    assert customs[0].get("team_wrapup") is True
-    assert customs[0].get("agent_id") == "host"
-    assert customs[0].get("data") == decision
+    assert customs == []
+    assert result["decision"] == decision
     persisted = repo.append_if_ready.call_args.args[1]
-    assert "octop_decision" in str(persisted)
-    assert "result" in str(persisted)
+    assert "octop_decision" not in str(persisted)
+    assert "可以收工" in str(persisted)
 
 
 @pytest.mark.asyncio
@@ -529,6 +527,7 @@ async def test_wrapup_request_marks_decision_followup() -> None:
 
     inbox = SimpleNamespace(
         _synthesize_reply=original,
+        list=lambda **_: [],
         _is_cancelled=lambda _msg: False,
         _processor=SimpleNamespace(
             compose_followup=lambda _msg, result_text, error_text: "wakeup",
@@ -536,6 +535,8 @@ async def test_wrapup_request_marks_decision_followup() -> None:
     )
     _patch_inbox_wrapup(inbox, stream_followup=stream_followup, is_team=lambda _agent_id: True)
     msg = SimpleNamespace(
+        id="job-wrapup",
+        metadata={},
         user_id=1,
         source_thread_id="room-1",
         source_agent_id="host",
@@ -669,7 +670,7 @@ async def test_stream_host_followup_pushes_wrapup_when_no_tokens(
         room_thread_id="thr_parent",
         speaker_id="host",
     )
-    assert result["team_live_streamed"] is False
+    assert result["team_live_streamed"] is True
     assert "thr_parent" in processor.teams._live_host_replies
     tokens = [frame for frame in frames if frame.get("type") == "token"]
     assert tokens
@@ -722,10 +723,14 @@ async def test_record_peer_turn_persists_room_user_question(processor_env: dict)
     ]
     assert room_calls
     room_inputs = room_calls[0].args[1]
-    assert any(
-        item.role in {"ai", "assistant"} and "建议早睡" in item.message_json for item in room_inputs
+    assert any("建议早睡" in item.message_json for item in room_inputs)
+    assert any("建议早睡" in item.message_json for item in inputs)
+    assert all(
+        json.loads(item.message_json)["data"]["additional_kwargs"].get("team_dialogue_kind")
+        == "member_done"
+        for item in room_inputs
     )
-    repo.mark_projection.assert_called_with("thr_parent~child", "ready")
+    repo.mark_projection.assert_any_call("thr_parent~child", "ready")
 
 
 @pytest.mark.asyncio
@@ -961,6 +966,8 @@ async def test_prepare_team_dispatch_tracks_job_and_forces_sync(
     if extra is not None:
         assert extra == {
             "peer_invoke_mode": "sync",
+            "background_recovery": True,
+            "tool_concurrency_group": "thr_parent",
             "team_peers": ["other"],
         }
 
@@ -1566,7 +1573,7 @@ async def test_replacing_the_room_turn_cancels_a_member_approval(processor_env: 
 
 
 @pytest.mark.asyncio
-async def test_fan_in_persists_only_the_member_answer_and_execution_link(
+async def test_fan_in_persists_only_conversational_handoff_without_private_report(
     processor_env: dict,
 ) -> None:
     from langchain_core.messages import AIMessage, HumanMessage
@@ -1590,7 +1597,15 @@ async def test_fan_in_persists_only_the_member_answer_and_execution_link(
         [
             HumanMessage(content="internal dispatch"),
             AIMessage(content="", tool_calls=[{"name": "read_file", "id": "c1", "args": {}}]),
-            AIMessage(content="please rest"),
+            AIMessage(
+                content=json.dumps(
+                    {
+                        "public_summary": "please rest",
+                        "summary": "private full report",
+                        "evidence": ["private evidence"],
+                    }
+                )
+            ),
         ],
         live_streamed=True,
         execution_thread_id="execution-thread",
@@ -1600,16 +1615,20 @@ async def test_fan_in_persists_only_the_member_answer_and_execution_link(
     assert thread_id == "thr_parent"
     roles = [item.role for item in inputs]
     assert roles[0] in {"ai", "assistant"}
-    assert any(
-        item.role in {"ai", "assistant"} and "please rest" in item.message_json for item in inputs
+    assert any("please rest" in item.message_json for item in inputs)
+    assert all(
+        "private full report" not in item.message_json
+        and "private evidence" not in item.message_json
+        for item in inputs
     )
     assert not any("read_file" in item.message_json for item in inputs)
-    assert "/chat/child/execution-thread" in inputs[0].message_json
+    assert "/chat/child/execution-thread" not in inputs[0].message_json
+    assert "member_done" in inputs[0].message_json
     assert all("internal dispatch" not in item.message_json for item in inputs)
 
 
 @pytest.mark.asyncio
-async def test_fan_in_stamps_edited_files_on_room_history(
+async def test_fan_in_does_not_publish_private_file_edit_details(
     processor_env: dict,
 ) -> None:
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -1663,16 +1682,13 @@ async def test_fan_in_stamps_edited_files_on_room_history(
     _thread_id, inputs = repo.append_if_ready.call_args.args
     roles = [item.role for item in inputs]
     assert roles == ["ai"]
-    final = next(
-        item
-        for item in inputs
-        if item.role in {"ai", "assistant"} and "wrote the plan" in item.message_json
-    )
+    final = inputs[0]
+    assert "wrote the plan" in final.message_json
     wire = json.loads(final.message_json)
     data = wire.get("data") if isinstance(wire, dict) else wire
     kwargs = (data or {}).get("additional_kwargs") or {}
     assert kwargs.get("speaker_agent_id") == "child"
-    assert kwargs.get("edited_files") == ["notes/plan.md"]
+    assert "edited_files" not in kwargs
 
 
 @pytest.mark.asyncio
@@ -1785,7 +1801,8 @@ async def test_fan_in_discards_large_tool_results_and_bounds_the_final_answer(
     assert len(inputs) == 1 and inputs[0].role == "ai"
     wire = json.loads(inputs[0].message_json)
     content = wire["data"]["content"]
-    assert len(content) == _FOLLOWUP_RESULT_MAX_CHARS and content.endswith("…")
+    assert 0 < len(content) < 160
+    assert "y" * 200 not in content
     assert huge not in inputs[0].message_json
 
 
@@ -1833,7 +1850,7 @@ async def test_fan_in_stamps_edited_files_when_final_text_missing(
     wire = json.loads(ai.message_json)
     data = wire.get("data") if isinstance(wire, dict) else wire
     kwargs = (data or {}).get("additional_kwargs") or {}
-    assert kwargs.get("edited_files") == ["notes/only.md"]
+    assert "edited_files" not in kwargs
 
 
 @pytest.mark.asyncio
@@ -1897,7 +1914,8 @@ async def test_fan_in_pushes_snapshot_when_not_live(processor_env: dict) -> None
         live_streamed=False,
     )
     tokens = [frame for frame in frames if frame.get("type") == "token"]
-    assert tokens[0].get("content") == "late join"
+    assert "late join" in str(tokens[0].get("content"))
+    assert 0 < len(str(tokens[0].get("content"))) < 160
     assert tokens[0].get("agent_id") == "child"
     assert tokens[0].get("agent") == "child"
     assert tokens[0].get("team_snapshot") is True
@@ -1958,9 +1976,8 @@ async def test_prepare_team_peer_pushes_dispatch_notice_to_im(
             job_id="job-dispatch-im",
         )
     )
-    assert len(pushed) == 1
-    assert "Researcher" in pushed[0]
-    assert ("请稍候" in pushed[0]) or ("please wait" in pushed[0].lower())
+    # Enqueueing is internal; the member speaks only when execution starts.
+    assert pushed == []
 
 
 @pytest.mark.asyncio
@@ -1991,7 +2008,8 @@ async def test_fan_in_pushes_member_speech_to_im_channel(processor_env: dict) ->
         [AIMessage(content="TAM is 12B")],
         live_streamed=True,
     )
-    assert pushed == [("feishu", "ch-feishu-1", "Researcher: TAM is 12B")]
+    assert len(pushed) == 1 and pushed[0][:2] == ("feishu", "ch-feishu-1")
+    assert pushed[0][2].startswith("Researcher:") and "TAM is 12B" in pushed[0][2]
 
 
 @pytest.mark.asyncio
@@ -2156,6 +2174,7 @@ async def test_failed_host_wrapup_is_excluded_from_memory() -> None:
 
     inbox = SimpleNamespace(
         _synthesize_reply=AsyncMock(return_value="fallback"),
+        list=lambda **_: [],
         _processor=SimpleNamespace(
             compose_followup=lambda *args, **kwargs: "System failure notification"
         ),

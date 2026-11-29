@@ -178,6 +178,9 @@ export interface ChatMessage {
 
 /** Per-session state held in the chat store's module-scoped Map. */
 export interface SessionStreamState {
+  collaboration?:
+    | import("../../../api/modules/octopThreads").CollaborationStatus
+    | null;
   /** Map key this bucket is stored under. Pending ids are rewritten on rename. */
   sessionKey?: string;
   messages: ChatMessage[];
@@ -239,6 +242,9 @@ export interface SessionStreamState {
 
 /** Read-only snapshot shape exposed via ``chatStore.getSnapshot``. */
 export interface SessionSnapshot {
+  collaboration?:
+    | import("../../../api/modules/octopThreads").CollaborationStatus
+    | null;
   messages: ChatMessage[];
   isStreaming: boolean;
   thinkingStartedAt: number | null;

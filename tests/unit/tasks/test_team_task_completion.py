@@ -67,6 +67,7 @@ async def test_member_approval_handoff_waits_for_member_and_host_wrapup(setup):
 
     async def call_host(agent_id, request):
         assert agent_id == "a"
+        assert "member result" in str(request.messages)
         host_started.set()
         await host_release.wait()
         return {"messages": [AIMessage(content="host summary")]}
@@ -149,7 +150,7 @@ async def test_member_approval_handoff_waits_for_member_and_host_wrapup(setup):
         await settled(e.manager)
         finished = e.repos.task_repo.get(task.id)
         assert finished.state == "completed"
-        assert "member result" in finished.result and "host summary" in finished.result
+        assert "member result" not in finished.result and "host summary" in finished.result
     finally:
         host_release.set()
         await e.manager.stop()

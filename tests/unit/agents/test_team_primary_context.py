@@ -186,7 +186,7 @@ async def test_model_context_is_ephemeral_and_includes_all_recent_member_authors
     assert await middleware.awrap_model_call(Request(), handler) == "response"
     transcript = "\n".join(str(m.content) for m in seen)
     assert "小通" in transcript and "成员的薪酬分析" in transcript
-    assert "先确认归属" in transcript
+    assert "内部交接" in transcript and "最终整理" in transcript
     assert "另一个用户的秘密" not in transcript and "不应导出深度思考" not in transcript
     assert Request.messages == original and len(original) == 1
     assert env.repos.thread_message_repo.head("group") == 4
@@ -297,7 +297,7 @@ def test_group_member_gets_independent_judgment_instructions(primary_env):
     )
     text = "\n".join(str(item.content) for item in prefix)
     assert (team_id, room_id) == ("room", "group")
-    assert "独立判断" in text and "不要代写其他成员" in text
+    assert "独立判断" in text and "不冒充他人" in text and "必要证据" in text
     assert "数据分析师" in text
 
 
@@ -432,6 +432,8 @@ async def test_stream_calls_the_same_real_primary_as_private_chat_and_preserves_
     original = AIMessage(content="本人回复", id="answer")
 
     class Harness:
+        team = NS(inbox=None)
+
         async def stream(self, aid, req):
             calls.append((aid, req, current_primary_room()))
             if current_primary_room():
@@ -581,6 +583,8 @@ async def test_hitl_resume_uses_the_primary_checkpoint_and_keeps_room_identity(p
         yield
 
     class Harness:
+        team = NS(inbox=None)
+
         async def resume_hitl(self, aid, tid, decisions, *, configurable=None):
             seen.append((aid, tid, decisions, current_primary_room()))
             yield {"type": "token", "content": "已按批准继续"}

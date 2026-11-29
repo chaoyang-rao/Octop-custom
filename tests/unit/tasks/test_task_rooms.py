@@ -201,7 +201,11 @@ async def test_completed_first_reply_is_backfilled_without_tools_and_with_review
     await e.manager._rooms.process()
     room = e.repos.task_coordination_repo.room(e.scope_id)
     messages = room_messages(e, room)
-    reply = next(item for item in messages if item.content == "Actual expert finding")
+    reply = next(
+        item
+        for item in messages
+        if item.additional_kwargs.get("speaker_agent_id") == "b" and "统一整理" in str(item.content)
+    )
     assert reply.additional_kwargs["speaker_agent_id"] == "b"
     assert all(isinstance(item, AIMessage) and not item.tool_calls for item in messages)
     assert all(item.content != "Actual tool evidence" for item in messages)
@@ -209,6 +213,8 @@ async def test_completed_first_reply_is_backfilled_without_tools_and_with_review
     assert execution is not None
     source = e.repos.thread_message_repo.range_rows(execution.thread_id, 0, 100)
     assert any("Actual tool evidence" in item.message_json for item in source)
+    assert execution.result == "Actual expert finding"
+    assert all(item.content != execution.result for item in messages)
     assert all(item.content != "old reply" for item in messages)
     await save_turn(
         e,
@@ -224,7 +230,7 @@ async def test_completed_first_reply_is_backfilled_without_tools_and_with_review
         ],
     )
     await e.manager._rooms.process()
-    assert any(
+    assert not any(
         item.content == "Actual primary review"
         and item.additional_kwargs["speaker_agent_id"] == "a"
         for item in room_messages(e, room)
@@ -248,6 +254,84 @@ async def test_completed_first_reply_is_backfilled_without_tools_and_with_review
     assert "Actual expert finding" in json.dumps(page)
     assert "Unrelated private reply" not in json.dumps(page)
     assert len(e.repos.task_repo.list(e.uid)) == 2
+
+
+async def test_legacy_final_is_not_reposted_after_room_worker_restart(room_env):
+    from octop.infra.agents.teams.dialogue import scope_summary_id
+    from octop.infra.tasks.rooms import _legacy_review_id
+
+    e = room_env
+    await enqueue(e)
+    await enqueue(e, "c")
+    room = e.repos.task_coordination_repo.room(e.scope_id)
+    scope = {
+        **e.repos.task_coordination_repo.get(e.scope_id),
+        "state": "idle",
+        "decision": "ready",
+        "summary": "Already delivered",
+        "last_signature": "old-done",
+    }
+    legacy = AIMessage("Already delivered", id=_legacy_review_id(scope))
+    assert await e.manager._rooms._append(scope, room["agent_id"], room["thread_id"], [legacy])
+    before = list(e.repos.thread_message_repo.range_rows(room["thread_id"], 0, 100))
+    canonical = AIMessage(
+        "Already delivered", id=scope_summary_id(e.scope_id, "old-done", "Already delivered")
+    )
+    assert await TaskRooms(e.manager)._append(
+        scope, room["agent_id"], room["thread_id"], [canonical]
+    )
+    assert e.repos.thread_message_repo.range_rows(room["thread_id"], 0, 100) == before
+    assert sum(item.content == "Already delivered" for item in room_messages(e, room)) == 1
+
+
+async def test_public_handoffs_are_streamed_once_without_waiting_for_refresh(room_env):
+    e = room_env
+    await enqueue(e)
+    await enqueue(e, "c")
+    room = e.repos.task_coordination_repo.room(e.scope_id)
+    scope = e.repos.task_coordination_repo.get(e.scope_id)
+    publisher = AsyncMock()
+    e.processor.teams._push_room_snapshot = publisher
+    message = AIMessage(
+        "I will check this.", id="oral-live", additional_kwargs={"speaker_agent_id": "b"}
+    )
+    for _ in range(2):
+        assert await e.manager._rooms._append(scope, room["agent_id"], room["thread_id"], [message])
+    publisher.assert_awaited_once_with(room["thread_id"], "b", "I will check this.", wrapup=False)
+
+
+async def test_group_bubbles_use_archive_and_leave_private_checkpoint_intact(room_env):
+    from octop.infra.agents.teams.team_manager import TeamManager
+
+    e = room_env
+    await enqueue(e)
+    await enqueue(e, "c")
+    room = e.repos.task_coordination_repo.room(e.scope_id)
+    private_before = list(e.harness.messages.get(room["thread_id"], []))
+    team = TeamManager(
+        agent_manager=e.agents,
+        thread_registry=e.gateway.thread_registry,
+        user_repo=e.repos.user_repo,
+        thread_message_repo=e.repos.thread_message_repo,
+        gateway=e.gateway,
+    )
+    await team._persist_room_assistant(room["thread_id"], "b", "I will take a look.")
+    final = AIMessage(
+        "Conclusion with two points", id="stable-final", additional_kwargs={"speaker_agent_id": "a"}
+    )
+    await team._persist_room_messages(room["thread_id"], [final])
+    await team._persist_room_messages(room["thread_id"], [final])
+    page = await read_page(
+        e.archive,
+        e.agents,
+        room["agent_id"],
+        room["thread_id"],
+        limit=100,
+        messages=e.repos.thread_message_repo,
+    )
+    assert "I will take a look." in json.dumps(page)
+    assert json.dumps(page).count("Conclusion with two points") == 1
+    assert e.harness.messages.get(room["thread_id"], []) == private_before
 
 
 async def test_checkpoint_crash_recovers_one_complete_batch(room_env):

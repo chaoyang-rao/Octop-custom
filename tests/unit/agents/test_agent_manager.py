@@ -583,6 +583,7 @@ async def test_install_team_host_dispatch_patches_inbox_synthesize(
 
     inbox = SimpleNamespace(
         _synthesize_reply=original_synth,
+        list=lambda **_: [],
         _processor=SimpleNamespace(compose_followup=lambda *_a, **_k: "请收口"),
         _is_cancelled=lambda _msg: False,
         _call_agent=AsyncMock(side_effect=AssertionError("wrap-up must stream")),
@@ -607,6 +608,8 @@ async def test_install_team_host_dispatch_patches_inbox_synthesize(
     manager._install_team_host_dispatch()
     text = await inbox._synthesize_reply(
         SimpleNamespace(
+            id="job-1",
+            metadata={},
             source_agent_id="host",
             source_thread_id="thr_parent",
             user_id=1,

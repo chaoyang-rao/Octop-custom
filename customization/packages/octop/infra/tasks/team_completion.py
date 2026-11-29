@@ -76,7 +76,11 @@ def background_completion(
     connection_id = f"task-background:{row.task_id}"
 
     async def collect(frame: dict[str, Any]) -> None:
-        if frame.get("type") == "token":
+        if (
+            frame.get("type") == "token"
+            and not frame.get("team_snapshot")
+            and frame.get("team_final") is not False
+        ):
             pieces.append(str(frame.get("content") or ""))
 
     gateway.ws_hub.register(connection_id, collect)

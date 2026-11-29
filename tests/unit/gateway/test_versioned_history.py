@@ -53,6 +53,73 @@ async def no_anchor(_anchor):
 
 
 @pytest.mark.asyncio
+async def test_public_progress_keeps_the_active_turn_open(archive):
+    archive.messages.mark_projection("t", "ready")
+    turn = archive.begin("a", "t")
+    recorder = RecordingTracker(archive, turn, [{"role": "user", "content": "question", "id": "u"}])
+    await recorder.flush()
+    progress = AIMessage(
+        "1/2 returned; still checking.", id="progress", additional_kwargs={"team_final": False}
+    )
+    assert archive.append_display_message("a", "t", message_to_dict(progress))
+    assert not archive.append_display_message("a", "t", message_to_dict(progress))
+    assert archive.store.turn("t", unfinished=True)["id"] == turn["id"]
+    assert turn["id"] in archive._owned_turns
+    recorder.observe({"type": "token", "content": "final answer"})
+    await recorder.finish(completed=True)
+    page = await archive.page("t", limit=10, cursor=None, legacy_reader=no_anchor)
+    assert [message.content for message in messages_from_dict(page["messages"])] == [
+        "question",
+        "1/2 returned; still checking.",
+        "final answer",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_display_handoff_survives_reload_without_polluting_private_checkpoint(archive):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from octop.infra.history.external import append_external_messages
+
+    archive.messages.mark_projection("t", "ready")
+    initial = archive.begin("a", "t")
+    archive.save_messages(initial, [message_to_dict(HumanMessage("question", id="user"))])
+    archive.finish(initial["id"], "completed")
+    private = [AIMessage("private full working report", id="private")]
+    harness = SimpleNamespace(
+        graph=SimpleNamespace(
+            aget_state=AsyncMock(
+                return_value=SimpleNamespace(values={"messages": private}, next=(), tasks=())
+            )
+        ),
+        aappend_messages=AsyncMock(
+            side_effect=AssertionError("Public bubbles stay out of working state")
+        ),
+    )
+    bubble = AIMessage(
+        "One final answer", id="public-final", additional_kwargs={"speaker_agent_id": "a"}
+    )
+    for _ in range(2):
+        await append_external_messages(
+            archive=archive,
+            harness=harness,
+            agent_id="a",
+            thread_id="t",
+            messages=[bubble],
+            projection=archive.messages,
+            before_write=AsyncMock(),
+            append_to_checkpoint=False,
+        )
+    page = await archive.page("t", limit=10, cursor=None, legacy_reader=no_anchor)
+    messages = messages_from_dict(page["messages"])
+    assert [item.content for item in messages] == ["question", "One final answer"]
+    assert private[0].content == "private full working report"
+    assert sum(item.id == "public-final" for item in messages) == 1
+    harness.aappend_messages.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_no_migration_single_write_and_cross_boundary_cursor(archive):
     old = [HumanMessage(content="old question", id="u0"), AIMessage(content="old answer", id="a0")]
     archive.messages.append_if_ready("t", message_inputs(old))

@@ -41,6 +41,7 @@ from octop.infra.gateway.threads import ThreadRegistry, thread_row_has_messages
 from octop.infra.history.conversations import completed_thread_replies
 from octop.infra.history.service import HistoryArchive
 from octop.infra.history.trajectory.service import TrajectoryService
+from octop.infra.tasks.conversations import conversation_statuses
 from octop.infra.users.resource_policy import (
     POLICY_WORKSPACE_ROOT_DIR,
     effective_workspace_root_dir,
@@ -292,6 +293,9 @@ async def list_threads(
         server.services.thread_message_repo,
         archive.store if archive else None,
     )
+    collaborations = await conversation_statuses(
+        server, effective_uid, [row.thread_id for row in rows]
+    )
     return [
         {
             "thread_id": r.thread_id,
@@ -312,8 +316,10 @@ async def list_threads(
             "pending_plan_path": r.pending_plan_path,
             "hitl_policy": _hitl_policy_payload(r),
             "turn_active": hub.is_turn_active(r.thread_id),
+            "collaboration": collaborations.get(r.thread_id),
             "awaiting_user": r.thread_id in awaiting_ids,
-            "turn_completed": r.thread_id in completed,
+            "turn_completed": r.thread_id in completed
+            and not (collaborations.get(r.thread_id) or {}).get("active"),
             "unread_reply_id": getattr(r, "unread_reply_id", None),
             **thread_artifacts_payload(
                 r.artifacts,
@@ -581,6 +587,7 @@ async def get_thread_history(
         user_id=effective_uid,
     )
     workspace_dir = _agent_facing_workspace_dir(server, agent_id)
+    collaboration = (await conversation_statuses(server, effective_uid, [thread_id])).get(thread_id)
     return {
         "thread_id": thread_id,
         "messages": messages,
@@ -594,6 +601,7 @@ async def get_thread_history(
         "history_status": projection_status,
         "history_retry_after_ms": 1500 if history_loading else 0,
         "turn_active": server.app_runtime.gateway.ws_hub.is_turn_active(thread_id),
+        "collaboration": collaboration,
         "hitl_pending": hitl_pending,
         **thread_artifacts_payload(
             row.artifacts,

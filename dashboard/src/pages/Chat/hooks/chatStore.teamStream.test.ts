@@ -1,15 +1,198 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getSnapshot,
   ingestHarnessChunk,
   removeSession,
   sendTurn,
   setSessionTeamRoom,
+  setCollaboration,
+  onStreamEvent,
+  cancelStream,
 } from "./chatStore";
 
 const SESSION = "test-team-stream";
 
 describe("team member live stream", () => {
+  it("finishes a cancelled background collaboration only after server confirmation", async () => {
+    class FakeWebSocket {
+      static OPEN = 1;
+      static instances: FakeWebSocket[] = [];
+      readyState = 0;
+      sent: string[] = [];
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        FakeWebSocket.instances.push(this);
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.onopen?.();
+        });
+      }
+      send(value: string) {
+        this.sent.push(value);
+      }
+      close() {
+        this.readyState = 3;
+        this.onclose?.();
+      }
+    }
+    const original = globalThis.WebSocket;
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+    const events: string[] = [];
+    const off = onStreamEvent((event) => {
+      if (event.sessionId === SESSION) events.push(event.kind);
+    });
+    try {
+      const sent = sendTurn(
+        SESSION,
+        "check",
+        "host",
+        "",
+        undefined,
+        undefined,
+        null,
+        SESSION,
+      );
+      await Promise.resolve();
+      const socket = FakeWebSocket.instances[0];
+      const emit = (frame: Record<string, unknown>) =>
+        socket.onmessage?.({
+          data: JSON.stringify({ thread_id: SESSION, ...frame }),
+        });
+      emit({
+        type: "collaboration_status",
+        active: true,
+        phase: "working",
+        completed: 0,
+        total: 2,
+        updated_at: 100,
+      });
+      emit({ type: "token", content: "I will check.", agent_id: "host" });
+      emit({ type: "done", agent_id: "host" });
+      await sent;
+      cancelStream(SESSION);
+      expect(
+        socket.sent.some((value) => JSON.parse(value).type === "cancel"),
+      ).toBe(true);
+      expect(getSnapshot(SESSION).collaboration?.active).toBe(true);
+      expect(events.filter((kind) => kind === "streamEnd")).toHaveLength(0);
+      emit({
+        type: "collaboration_status",
+        active: false,
+        phase: "idle",
+        completed: 0,
+        total: 0,
+        updated_at: 200,
+      });
+      expect(getSnapshot(SESSION).collaboration?.active).toBe(false);
+      expect(events.filter((kind) => kind === "streamEnd")).toHaveLength(1);
+    } finally {
+      off();
+      globalThis.WebSocket = original;
+    }
+  });
+  it("keeps collaboration active after the acknowledgement and ends only after final delivery", async () => {
+    class FakeWebSocket {
+      static instances: FakeWebSocket[] = [];
+      readyState = 0;
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        FakeWebSocket.instances.push(this);
+        queueMicrotask(() => {
+          this.readyState = 1;
+          this.onopen?.();
+        });
+      }
+      send() {}
+      close() {
+        this.readyState = 3;
+        this.onclose?.();
+      }
+    }
+    const original = globalThis.WebSocket;
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+    const events: string[] = [];
+    const unsubscribe = onStreamEvent((event) => {
+      if (event.sessionId === SESSION) events.push(event.kind);
+    });
+    try {
+      const sent = sendTurn(
+        SESSION,
+        "check",
+        "host",
+        "",
+        undefined,
+        undefined,
+        null,
+        SESSION,
+      );
+      await Promise.resolve();
+      let socket = FakeWebSocket.instances[0];
+      const emit = (frame: Record<string, unknown>) =>
+        socket.onmessage?.({
+          data: JSON.stringify({ thread_id: SESSION, ...frame }),
+        });
+      emit({ type: "turn.started", turn_id: "turn" });
+      emit({
+        type: "collaboration_status",
+        active: true,
+        phase: "working",
+        completed: 0,
+        total: 2,
+        updated_at: 100,
+      });
+      emit({
+        type: "token",
+        content: "I will check with the experts.",
+        agent_id: "host",
+      });
+      emit({ type: "done", agent_id: "host" });
+      emit({ type: "turn.ended", turn_id: "turn" });
+      await sent;
+      expect(getSnapshot(SESSION).isStreaming).toBe(false);
+      expect(getSnapshot(SESSION).collaboration?.active).toBe(true);
+      expect(events.filter((x) => x === "streamEnd")).toHaveLength(0);
+      socket.close();
+      await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2), {
+        timeout: 3000,
+      });
+      socket = FakeWebSocket.instances[1];
+      expect(getSnapshot(SESSION).collaboration?.active).toBe(true);
+      emit({
+        type: "token",
+        content: "One final structured answer.",
+        agent_id: "host",
+        team_wrapup: true,
+      });
+      emit({ type: "done", agent_id: "host", team_wrapup: true });
+      emit({
+        type: "collaboration_status",
+        active: false,
+        phase: "idle",
+        completed: 0,
+        total: 0,
+        updated_at: 200,
+      });
+      expect(getSnapshot(SESSION).collaboration?.active).toBe(false);
+      expect(events.filter((x) => x === "streamEnd")).toHaveLength(1);
+      setCollaboration(SESSION, {
+        active: true,
+        phase: "working",
+        completed: 0,
+        total: 2,
+        updated_at: 150,
+      });
+      expect(getSnapshot(SESSION).collaboration?.active).toBe(false);
+    } finally {
+      unsubscribe();
+      globalThis.WebSocket = original;
+    }
+  });
   afterEach(() => {
     removeSession(SESSION);
   });

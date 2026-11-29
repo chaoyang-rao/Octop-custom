@@ -129,6 +129,69 @@ class HistoryArchive:
         turn = self.store.turn(thread_id)
         return turn is not None and turn["format"] == "v2"
 
+    def append_display_message(self, agent_id: str, thread_id: str, wire: dict[str, Any]) -> bool:
+        """Append immutable public progress without finishing an active model turn."""
+        data = wire.get("data") or {}
+        identifier = data.get("id")
+        if wire.get("type") != "ai" or not identifier or data.get("tool_calls"):
+            raise ValueError("Display history requires an identified plain assistant message")
+        known = self.messages.message_roles(thread_id, [identifier])
+        if known.get(identifier) not in {None, "ai"}:
+            raise ValueError("Display message id belongs to another role")
+        if known.get(identifier) == "ai":
+            return False
+        with self._turn_lock:
+            segments = self.store.segments(thread_id)
+            if segments and segments[0]["agent_id"] != agent_id:
+                raise ValueError("History belongs to another agent")
+            if (
+                not segments
+                and self.enabled
+                and self.messages.projection_status(thread_id) == "ready"
+            ):
+                turn = self.begin(agent_id, thread_id)
+                if turn is not None:
+                    self.finish(turn["id"], "completed")
+                segments = self.store.segments(thread_id)
+            if segments and segments[-1]["format"] == "v2":
+                with self.store.transaction() as conn:
+                    document_id = f"display:{thread_id}:{identifier}"
+                    if (
+                        conn.execute(
+                            "SELECT 1 FROM documents WHERE id=?", (document_id,)
+                        ).fetchone()
+                        is None
+                    ):
+                        turn_id = uuid.uuid4().hex
+                        now = time.time()
+                        conn.execute(
+                            "INSERT INTO turns(id,segment_id,status,started_at,finished_at) VALUES (?,?,'completed',?,?)",
+                            (turn_id, segments[-1]["id"], now, now),
+                        )
+                        seq = int(
+                            conn.execute(
+                                "SELECT COALESCE(MAX(seq),0)+1 FROM documents WHERE thread_id=? AND kind='message'",
+                                (thread_id,),
+                            ).fetchone()[0]
+                        )
+                        self.store.put_document(
+                            conn,
+                            doc_id=document_id,
+                            thread_id=thread_id,
+                            turn_id=turn_id,
+                            kind="message",
+                            seq=seq,
+                            value=wire,
+                        )
+        from langchain_core.messages import messages_from_dict
+
+        from octop.infra.history.projection import message_inputs
+
+        appended = self.messages.append_if_ready(
+            thread_id, message_inputs(messages_from_dict([wire]))
+        )
+        return bool(appended) and identifier not in known
+
     def finish(self, turn_id: str, status: str, *, error: str | None = None) -> None:
         try:
             with self.store.transaction() as conn:

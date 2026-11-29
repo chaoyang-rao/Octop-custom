@@ -146,7 +146,11 @@ class HarnessAgentInboxManager:
         msg = self._messages.get(inbox_id)
         if msg is None or msg.status in _TERMINAL_STATUSES:
             return False
+        phase = msg.status
         self._set_status(msg, "cancelled")
+        task = self._tasks.get(inbox_id)
+        if phase != "queued" and task is not None and not task.done():
+            task.cancel()
         return True
 
     # ------------------------------------------------------------------
@@ -229,26 +233,39 @@ class HarnessAgentInboxManager:
                     continue
                 task = asyncio.create_task(self._run_job(msg), name=f"harness-inbox-{mid}")
                 self._tasks[mid] = task
+                task.add_done_callback(lambda finished, identity=mid: self._forget_job(identity, finished))
             except ASYNC_DEFENSIVE_OP_ERRORS:
                 logger.exception("inbox dispatch failed id=%s", mid)
             finally:
                 self._queue.task_done()
 
     async def _run_job(self, msg: InboxMessage) -> None:
-        async with self._sema():
-            try:
+        try:
+            async with self._sema():
                 await self._process(msg)
-            except ASYNC_DEFENSIVE_OP_ERRORS:
-                logger.exception("inbox message failed id=%s", msg.id)
-                if msg.status not in _TERMINAL_STATUSES:
-                    await self._finish(
-                        msg,
-                        status="failed",
-                        reply_text=None,
-                        error_text=msg.error_text or "inbox job failed",
-                    )
-            finally:
+        except asyncio.CancelledError:
+            await self._finish(msg, status="cancelled", reply_text=None, error_text=None)
+        except ASYNC_DEFENSIVE_OP_ERRORS:
+            logger.exception("inbox message failed id=%s", msg.id)
+            if msg.status not in _TERMINAL_STATUSES:
+                await self._finish(
+                    msg,
+                    status="failed",
+                    reply_text=None,
+                    error_text=msg.error_text or "inbox job failed",
+                )
+        finally:
+            if self._tasks.get(msg.id) is asyncio.current_task():
                 self._tasks.pop(msg.id, None)
+
+    def _forget_job(self, identity: str, task: asyncio.Task[None]) -> None:
+        if self._tasks.get(identity) is not task:
+            return
+        self._tasks.pop(identity, None)
+        message = self._messages.get(identity)
+        if task.cancelled() and message is not None:
+            self._set_status(message, "cancelled")
+            self._prune_terminal(identity)
 
     def _is_cancelled(self, msg: InboxMessage) -> bool:
         return msg.status == "cancelled"
@@ -291,12 +308,17 @@ class HarnessAgentInboxManager:
                         status = "failed"
                         error_text = result_text
                         result_text = None
-                except (Exception, asyncio.CancelledError) as exc:
+                except asyncio.CancelledError:
+                    self._set_status(msg, "cancelled")
+                    status = "cancelled"
+                except Exception as exc:
                     # Provider SDK errors do not share the backend I/O error base.
                     error_text = f"{type(exc).__name__}: {exc}"
                     status = "failed"
         finally:
-            self._release_lock(self._target_locks, self._target_refs, msg.target_agent_id, target_lock)
+            self._release_lock(
+                self._target_locks, self._target_refs, msg.target_agent_id, target_lock
+            )
 
         if self._is_cancelled(msg):
             await self._finish(msg, status="cancelled", reply_text=None, error_text=error_text)
@@ -307,12 +329,16 @@ class HarnessAgentInboxManager:
         try:
             async with source_lock:
                 if self._is_cancelled(msg):
-                    await self._finish(msg, status="cancelled", reply_text=None, error_text=error_text)
+                    await self._finish(
+                        msg, status="cancelled", reply_text=None, error_text=error_text
+                    )
                     return
                 self._set_status(msg, "replying")
                 reply_text = await self._synthesize_reply(msg, result_text, error_text)
                 if self._is_cancelled(msg):
-                    await self._finish(msg, status="cancelled", reply_text=reply_text, error_text=error_text)
+                    await self._finish(
+                        msg, status="cancelled", reply_text=reply_text, error_text=error_text
+                    )
                     return
                 if reply_text is None and status == "done":
                     status = "failed"

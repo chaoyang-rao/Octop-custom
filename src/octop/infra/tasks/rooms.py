@@ -19,6 +19,7 @@ from langchain_core.messages import (
 )
 
 from octop.i18n import tr
+from octop.infra.agents.teams.dialogue import member_summary, scope_summary_id
 from octop.infra.agents.teams.primary import request_user_id
 from octop.infra.agents.teams.service import TEAM_KIND, TEAM_TEMPLATE_NAME, is_team_agent
 from octop.infra.errors import OctopError
@@ -26,7 +27,6 @@ from octop.infra.gateway.process.message_keys import CHECKPOINT_TS_KEY
 from octop.infra.history.external import ExternalHistoryBusy, append_external_messages
 from octop.infra.tasks.coordinator import scope_signature
 from octop.infra.tasks.models import TERMINAL_STATES
-from octop.infra.tasks.returns import _pull_request
 from octop.infra.tasks.scope import current_coordinator_scope
 from octop.infra.users.identity import User
 from octop.infra.users.permissions import user_has_permission
@@ -40,8 +40,28 @@ def room_path(room: dict[str, Any]) -> str:
     return f"/chat/{quote(room['agent_id'], safe='')}/{quote(room['thread_id'], safe='')}"
 
 
+def _legacy_review_id(scope: dict[str, Any]) -> str:
+    event = hashlib.sha256(
+        json.dumps(
+            [
+                scope["state"],
+                scope.get("last_signature"),
+                scope.get("summary"),
+                scope.get("question"),
+                scope.get("resume_seq", 0),
+            ]
+        ).encode()
+    ).hexdigest()
+    return f"task-room:{scope['scope_id']}:review:{event}"
+
+
 def discussion_messages(
-    messages: list[BaseMessage], *, prefix: str, speaker_id: str, allowed_speakers: set[str]
+    messages: list[BaseMessage],
+    *,
+    prefix: str,
+    speaker_id: str,
+    allowed_speakers: set[str],
+    member_handoff: str | None = None,
 ) -> list[BaseMessage]:
     """Copy bounded public answers; execution details stay in the source thread."""
     result: list[BaseMessage] = []
@@ -63,16 +83,32 @@ def discussion_messages(
             )
         if not content.strip():
             continue
+        public_handoff = member_handoff is not None and not extra.get("octop_task_room_event")
+        identity = (
+            f"{prefix}:handoff:{speaker}"
+            if public_handoff
+            else str(message.id)
+            if str(message.id or "").startswith("task-summary:")
+            else f"{prefix}:{message.id or index}"
+        )
+        summary = member_summary(content) if public_handoff else ""
+        if public_handoff and not summary:
+            continue
+        result = [item for item in result if item.id != identity]
         result.append(
             AIMessage(
-                id=f"{prefix}:{message.id or index}",
-                content=content if len(content) <= 2400 else content[:2399] + "…",
+                id=identity,
+                content=summary + " " + (member_handoff or "")
+                if public_handoff
+                else content
+                if len(content) <= 2400
+                else content[:2399] + "…",
                 additional_kwargs={
                     "speaker_agent_id": speaker,
                     "octop_task_room": True,
                     **{
                         key: extra[key]
-                        for key in (CHECKPOINT_TS_KEY, "octop_task_room_event")
+                        for key in (CHECKPOINT_TS_KEY, "octop_task_room_event", "team_final")
                         if key in extra
                     },
                 },
@@ -457,9 +493,7 @@ class TaskRooms:
                 [
                     AIMessage(
                         id=f"task-room:{scope_id}:goal",
-                        content=tr(
-                            "tasks.rooms.goal", locale, goal=str(scope["goal_text"])[:12000]
-                        ),
+                        content=tr("teams.public_host_dispatch", locale),
                         additional_kwargs={
                             "speaker_agent_id": primary.agent_id,
                             "octop_task_room_event": True,
@@ -543,9 +577,12 @@ class TaskRooms:
                 )
                 if self._settled.get(scope["scope_id"]) == signature:
                     continue
+                binding = await asyncio.to_thread(self.repo.room, scope["scope_id"])
+                await self.manager._conversations.observe(scope, binding)
                 room = await self.ensure(scope["scope_id"])
                 if room:
                     complete = await self._sync(scope, room)
+                    await self.manager._conversations.observe(scope, room)
                     if (
                         complete
                         and scope["state"] in {"idle", "stopped"}
@@ -568,7 +605,7 @@ class TaskRooms:
         if scope["origin_thread_id"] != room["thread_id"]:
             goal = AIMessage(
                 id=f"task-room:{scope['scope_id']}:goal",
-                content=tr("tasks.rooms.goal", locale, goal=str(scope["goal_text"])[:12000]),
+                content=tr("teams.public_host_dispatch", locale),
                 additional_kwargs={
                     "speaker_agent_id": primary.agent_id,
                     "octop_task_room_event": True,
@@ -584,12 +621,14 @@ class TaskRooms:
                     "octop_task_room_event": True,
                 },
             )
-            complete = (
-                await self._append(
-                    scope, scope["origin_agent_id"], scope["origin_thread_id"], [notice]
+            origin = await asyncio.to_thread(self.agents.get_row, scope["origin_agent_id"])
+            if not is_team_agent(origin):
+                complete = (
+                    await self._append(
+                        scope, scope["origin_agent_id"], scope["origin_thread_id"], [notice]
+                    )
+                    and complete
                 )
-                and complete
-            )
         members = await asyncio.to_thread(self.repo.members, scope["scope_id"])
         jobs = getattr(self.agents.teams, "jobs", None)
         active_jobs = set()
@@ -622,15 +661,9 @@ class TaskRooms:
                 continue
             assignment = AIMessage(
                 id=f"task-room:{item['task_id']}:assignment",
-                content=tr(
-                    "tasks.rooms.assignment",
-                    locale,
-                    name=worker.name,
-                    title=item["title"],
-                    prompt=str(actual_task.prompt)[:1800],
-                ),
+                content=tr("teams.public_member_accept", locale),
                 additional_kwargs={
-                    "speaker_agent_id": primary.agent_id,
+                    "speaker_agent_id": executor.agent_id,
                     "octop_task_room_event": True,
                 },
             )
@@ -647,54 +680,6 @@ class TaskRooms:
                     allow_incomplete=item["state"] != "waiting",
                 )
                 complete = complete and copied
-            if item["state"] in TERMINAL_STATES or item["state"] == "waiting":
-                stage = AIMessage(
-                    id=f"task-room:{item['task_id']}:event:{item['event_id']}",
-                    content=tr(
-                        "tasks.rooms.stage",
-                        locale,
-                        name=worker.name,
-                        status=tr(
-                            f"tasks.returns.{item['state']}",
-                            locale,
-                            name=executor.name,
-                            title=item["title"],
-                        ),
-                        url=(
-                            f"/chat/{quote(worker.agent_id, safe='')}/{quote(item['thread_id'], safe='')}"
-                            if item.get("thread_id")
-                            else "/task-queue"
-                        ),
-                    ),
-                    additional_kwargs={
-                        "speaker_agent_id": executor.agent_id,
-                        "octop_task_room_event": True,
-                    },
-                )
-                if item.get("coding_spec"):
-                    stage.content = (
-                        str(stage.content)
-                        + "\n\n"
-                        + tr("tasks.returns.task_link", locale, url="/task-queue")
-                    )
-                    run = item.get("coding_run") or {}
-                    verification = run.get("verification") or []
-                    if verification:
-                        stage.content += "\n" + tr(
-                            "tasks.rooms.verification",
-                            locale,
-                            passed=sum(record.get("passed") is True for record in verification),
-                            total=len(verification),
-                        )
-                    pr = _pull_request(run.get("pr_url"))
-                    if pr:
-                        stage.content += "\n" + tr(
-                            "tasks.returns.pull_request_link", locale, url=pr
-                        )
-                complete = (
-                    await self._append(scope, room["agent_id"], room["thread_id"], [stage])
-                    and complete
-                )
         if scope["state"] != "stopped":
             for source in await asyncio.to_thread(self.repo.peer_sources, scope["scope_id"]):
                 if source["via_caller"]:
@@ -752,7 +737,15 @@ class TaskRooms:
                 ).encode()
             ).hexdigest()
             status = AIMessage(
-                id=f"task-room:{scope['scope_id']}:review:{event}",
+                id=(
+                    scope_summary_id(
+                        scope["scope_id"], str(scope.get("last_signature") or ""), scope["summary"]
+                    )
+                    if scope["state"] == "idle"
+                    and scope.get("decision") == "ready"
+                    and scope.get("summary")
+                    else f"task-room:{scope['scope_id']}:review:{event}"
+                ),
                 content=text,
                 additional_kwargs={
                     "speaker_agent_id": primary.agent_id,
@@ -810,37 +803,53 @@ class TaskRooms:
             replacements = {}
             for item in decoded:
                 if isinstance(item, HumanMessage):
-                    question = str(
-                        item.additional_kwargs.get("octop_peer_question") or item.content
-                    )
                     replacements[str(item.id)] = AIMessage(
                         id=str(item.id),
                         content=tr(
-                            "tasks.rooms.consultation",
+                            "teams.public_member_ask",
                             locale,
-                            caller=caller.name,
                             name=callee.name,
-                            question=question[:1800],
-                            url=f"/chat/{quote(callee.agent_id, safe='')}/{quote(source, safe='')}",
                         ),
                         additional_kwargs={
-                            **item.additional_kwargs,
                             "speaker_agent_id": caller.agent_id,
                             "octop_task_room_event": True,
                         },
                     )
             decoded = [replacements.get(str(item.id), item) for item in decoded]
         if primary_only:
-            decoded = [
-                item
-                for item in decoded
-                if item.additional_kwargs.get("octop_task_scope_id") == scope["scope_id"]
-            ]
+            decoded = []
+            if (
+                scope["state"] == "idle"
+                and scope.get("decision") == "ready"
+                and scope.get("summary")
+            ):
+                decoded = [
+                    AIMessage(
+                        id=scope_summary_id(
+                            scope["scope_id"],
+                            str(scope.get("last_signature") or ""),
+                            scope["summary"],
+                        ),
+                        content=scope["summary"],
+                        additional_kwargs={
+                            "speaker_agent_id": speaker,
+                            "octop_task_scope_id": scope["scope_id"],
+                            "team_final": True,
+                        },
+                    )
+                ]
+        primary = await asyncio.to_thread(self.agents.teams.require_primary, scope["user_id"])
+        locale = self.manager._locales.get(scope["user_id"], DEFAULT_LOCALE)
         messages = discussion_messages(
             decoded,
             prefix=f"task-room:{scope['scope_id']}:{source}",
             speaker_id=speaker,
             allowed_speakers=allowed,
+            member_handoff=(
+                tr("teams.public_member_handoff", locale, primary=primary.name)
+                if not primary_only
+                else None
+            ),
         )
         if messages and not await self._append(
             scope, room["agent_id"], room["thread_id"], messages
@@ -997,13 +1006,21 @@ class TaskRooms:
             principal = await asyncio.to_thread(self._target, scope, agent_id, thread_id)
         except PermissionError:
             return False
+        legacy_id = _legacy_review_id(scope)
         known = await asyncio.to_thread(
             self.repos.thread_message_repo.message_roles,
             thread_id,
-            [str(item.id) for item in messages],
+            [legacy_id, *[str(item.id) for item in messages]],
         )
+        if known.get(legacy_id) == "ai":
+            messages = [
+                item
+                for item in messages
+                if not str(item.id).startswith(f"task-summary:{scope['scope_id']}:")
+            ]
         if all(known.get(str(item.id)) == item.type for item in messages):
             return True
+        fresh = [item for item in messages if known.get(str(item.id)) != item.type]
         if self.gateway.ws_hub.is_turn_active(thread_id) or self.gateway.steer.is_hitl_paused(
             thread_id
         ):
@@ -1029,6 +1046,19 @@ class TaskRooms:
                 projection=self.repos.thread_message_repo,
                 before_write=authorize,
             )
+            if is_team_agent(await asyncio.to_thread(self.agents.get_row, agent_id)):
+                publish = getattr(
+                    getattr(self.gateway.processor, "teams", None), "_push_room_snapshot", None
+                )
+                if callable(publish):
+                    for message in fresh:
+                        if isinstance(message, AIMessage):
+                            await publish(
+                                thread_id,
+                                str(message.additional_kwargs.get("speaker_agent_id") or principal),
+                                str(message.content),
+                                wrapup=str(message.id).startswith("task-summary:"),
+                            )
             sessions = await asyncio.to_thread(
                 self.gateway.thread_registry.sessions_for_thread, thread_id
             )
