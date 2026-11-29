@@ -44,7 +44,7 @@ html[data-octop-desktop-chrome].octop-chat-open {
 
 html[data-octop-desktop-chrome][data-theme="dark"].octop-chat-open {
   --fn-desktop-chat-rail-bg: #202020;
-  --fn-desktop-chat-bg: #000;
+  --fn-desktop-chat-bg: #181818;
 }
 
 /* Wails v3 frameless drag: the element under the cursor must set this. */
