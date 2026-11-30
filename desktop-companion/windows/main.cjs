@@ -835,6 +835,7 @@ else {
     .whenReady()
     .then(async () => {
       await fsp.mkdir(home, { recursive: true });
+      log(new Date().toISOString() + " Starting Dora\n");
       engine = new Engine(resources, home, log);
       if (app.isPackaged) {
         updater = new CompanionUpdater(
@@ -911,6 +912,7 @@ else {
       placeInitial();
       await pet.loadFile(petFile);
       await chat.loadFile(chatFile);
+      log(new Date().toISOString() + " Windows loaded\n");
       showChat();
       const svg =
         '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect x="2" y="3" width="28" height="23" rx="11" fill="#168ac2"/><path d="M9 22 7 29 18 24" fill="#168ac2"/><circle cx="11" cy="14" r="2" fill="white"/><circle cx="21" cy="14" r="2" fill="white"/></svg>';
@@ -972,6 +974,7 @@ else {
       try {
         const origin = await engine.start((value) => {
           progress = value;
+          log(new Date().toISOString() + " " + (value || "Engine ready") + "\n");
           event({ type: "engineStatus", text: value });
         });
         client = new BackendClient(origin, event);
