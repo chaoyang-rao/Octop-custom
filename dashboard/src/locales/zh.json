@@ -2969,7 +2969,14 @@
     "slackAllowedChannels": "允许的频道 ID",
     "slackAllowedUsers": "允许私信的用户 ID",
     "slackAllowedUsersHelp": "留空时不接受私信。频道中仅在 @机器人时回复，每个话题保留独立会话。",
-    "slackInvalidIds": "请输入以空格或逗号分隔的 Slack 频道或用户 ID"
+    "slackInvalidIds": "请输入以空格或逗号分隔的 Slack 频道或用户 ID",
+    "feishuScanFallback": "飞书扫码无响应？可在浏览器打开同一授权页，完成创建后会自动返回结果。",
+    "feishuOpenAuthorization": "打开飞书授权页",
+    "feishuCopyAuthorization": "复制授权链接",
+    "feishuCopyFailed": "复制未成功，请点击“打开飞书授权页”继续。",
+    "feishuResultMissing": "创建流程已结束，但未收到完整凭证。请先在飞书开放平台确认应用是否已创建，再决定重试或手动填写。",
+    "feishuFlowStopped": "创建流程已停止，请重新生成二维码。",
+    "feishuPollUnavailable": "暂时无法读取创建结果，正在重试。可打开授权页继续；请检查电脑端网络。"
   },
   "tokenUsage": {
     "title": "Token 消耗统计",

@@ -46,7 +46,12 @@ def install(app: Any, server: Any) -> None:
             open_exact.extend(("/api/auth/enterprise/start", "/api/auth/enterprise/poll"))
         if cfg and cfg.enable_api_docs:
             open_exact.extend(("/api/docs", "/api/openapi.json"))
-        if path in open_exact or any(path.startswith(p) for p in _OPEN_PREFIXES):
+        # The native cache-reset page must load before the first account signs in.
+        if (
+            (request.method == "GET" and path == "/api/client-updates/bootstrap")
+            or path in open_exact
+            or any(path.startswith(p) for p in _OPEN_PREFIXES)
+        ):
             return await call_next(request)
         if server.user_manager is None or server.user_manager.count() == 0:
             return JSONResponse(

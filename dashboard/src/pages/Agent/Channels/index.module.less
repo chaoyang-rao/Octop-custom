@@ -650,6 +650,37 @@
   margin: 0;
 }
 
+.feishuQrCard {
+  max-width: 100%;
+}
+.qrFrame.feishuQrFrame {
+  box-sizing: border-box;
+  width: 274px;
+  height: auto;
+  aspect-ratio: 1;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  svg {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+}
+.feishuFallbackHint {
+  margin: 0;
+  color: var(--fn-text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+.feishuFallbackActions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 /* Steps row — horizontal pill chips */
 .qrSteps {
   display: flex;

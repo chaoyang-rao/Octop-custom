@@ -2969,7 +2969,14 @@
     "slackAllowedChannels": "Allowed channel IDs",
     "slackAllowedUsers": "Allowed DM user IDs",
     "slackAllowedUsersHelp": "Empty denies DMs. Channels require a bot mention; each thread has an independent conversation.",
-    "slackInvalidIds": "Enter Slack channel or user IDs separated by spaces or commas"
+    "slackInvalidIds": "Enter Slack channel or user IDs separated by spaces or commas",
+    "feishuScanFallback": "Scan does not open? Open the same authorization page in your browser. Results return here after confirmation.",
+    "feishuOpenAuthorization": "Open authorization page",
+    "feishuCopyAuthorization": "Copy authorization link",
+    "feishuCopyFailed": "Could not copy. Use Open authorization page to continue.",
+    "feishuResultMissing": "The flow ended without complete credentials. Check whether the app was created in the developer console before retrying or entering credentials manually.",
+    "feishuFlowStopped": "The creation flow stopped. Generate a new QR code.",
+    "feishuPollUnavailable": "Cannot read the creation result yet; retrying. You can continue on the authorization page. Check this computer’s network."
   },
   "tokenUsage": {
     "title": "Token Usage Analytics",

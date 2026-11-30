@@ -12,6 +12,29 @@ from tests.support.app import write_octop_config
 from tests.support.auth import auth_header, bootstrap_admin
 
 
+async def test_desktop_entry_before_and_after_initial_account(patched_app_client: Any) -> None:
+    client, server, home = patched_app_client
+    assert server.user_manager.count() == 0
+
+    entry = await client.get("/api/client-updates/bootstrap")
+    assert entry.status_code == 200
+    assert entry.headers["content-type"].startswith("text/html")
+    assert entry.headers["cache-control"] == "no-store"
+    assert "location.replace('/')" in entry.text
+    assert server.user_manager.count() == 0
+
+    protected = await client.post("/api/client-updates/download")
+    assert protected.status_code == 503
+    assert protected.json() == {"setup_required": True}
+
+    created = await bootstrap_admin(client, home)
+    assert created.status_code == 201
+    assert server.user_manager.count() == 1
+    entry = await client.get("/api/client-updates/bootstrap")
+    assert entry.status_code == 200
+    assert entry.headers["content-type"].startswith("text/html")
+
+
 async def test_setup_status_flips_after_bootstrap(patched_app_client: Any) -> None:
     c, _srv, home = patched_app_client
     r = await c.get("/api/setup/status")

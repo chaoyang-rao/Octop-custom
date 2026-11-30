@@ -67,12 +67,22 @@ def smoke(root: Path) -> dict[str, object]:
                 if expected_authority:
                     assert setup.get("database_bound") is True, setup
                     assert setup.get("setup_required") is False, setup
+                with opener.open(
+                    f"http://127.0.0.1:{port}/api/client-updates/bootstrap"
+                    f"?version={manifest['custom_version']}",
+                    timeout=3,
+                ) as response:
+                    assert response.status == 200
+                    assert response.headers.get_content_type() == "text/html"
+                    assert response.headers.get("Cache-Control") == "no-store"
+                    assert "location.replace('/')" in response.read().decode("utf-8")
                 return {
                     "custom_release": health["custom_release"],
                     "enterprise_login": bool(setup.get("enterprise_login")),
                     "enterprise_authority_url": expected_authority,
                     "database_bound": setup.get("database_bound"),
                     "actual_launcher_cold_start": "passed",
+                    "first_profile_bootstrap_html": "passed",
                 }
             finally:
                 process.terminate()

@@ -72,6 +72,29 @@ function clearQrAutoSave(key: string) {
   qrAutoSavedAt.delete(key);
 }
 
+function feishuAuthorizationLink(raw: string): string | undefined {
+  try {
+    const url = new URL(raw);
+    const hosts = [
+      "open.feishu.cn",
+      "accounts.feishu.cn",
+      "open.larksuite.com",
+      "accounts.larksuite.com",
+    ];
+    if (
+      url.protocol === "https:" &&
+      hosts.includes(url.hostname) &&
+      !url.username &&
+      !url.password &&
+      (!url.port || url.port === "443")
+    )
+      return url.href;
+  } catch {
+    /* Keep invalid links out of external navigation. */
+  }
+  return undefined;
+}
+
 export interface ChannelFormValues {
   kind: ChannelKey;
   name?: string;
@@ -541,6 +564,10 @@ export function ChannelDrawer({
   );
   const [configMode, setConfigMode] = useState<"quick" | "manual">("quick");
   const [qrState, setQrState] = useState<QrPhase>({ phase: "idle" });
+  const [feishuCopyState, setFeishuCopyState] = useState<
+    "idle" | "copied" | "failed"
+  >("idle");
+  const [feishuPollError, setFeishuPollError] = useState<string | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const qrSessionRef = useRef(0);
   const autoSaveTriggeredRef = useRef(false);
@@ -821,6 +848,8 @@ export function ChannelDrawer({
   // ── Feishu Flow ─────────────────────────────────────────────────────────
   const startFeishuCreator = async (platform: "feishu" | "lark" = "feishu") => {
     stopPolling();
+    setFeishuCopyState("idle");
+    setFeishuPollError(null);
     const session = qrSessionRef.current;
     setQrState({
       phase: "feishu_creating",
@@ -837,10 +866,16 @@ export function ChannelDrawer({
       });
       return;
     }
+    let polling = false;
+    let failures = 0;
     const timer = setInterval(async () => {
+      if (polling) return;
+      polling = true;
       try {
         const poll = await channelApi.feishuBotCreatorPoll(agentId);
         if (session !== qrSessionRef.current) return;
+        failures = 0;
+        setFeishuPollError(null);
         if (poll.qr_url) {
           setQrState((prev) =>
             prev.phase === "feishu_progress" || prev.phase === "feishu_done"
@@ -861,6 +896,19 @@ export function ChannelDrawer({
             botName: data.bot_name as string | undefined,
             manageUrl: data.manage_url as string | undefined,
           });
+        } else if (
+          poll.status === "finished" ||
+          poll.status === "not_started"
+        ) {
+          stopPolling();
+          setQrState({
+            phase: "error",
+            reason: t(
+              poll.status === "finished"
+                ? "channels.feishuResultMissing"
+                : "channels.feishuFlowStopped",
+            ),
+          });
         } else if (poll.status === "failed") {
           stopPolling();
           const errEvent = poll.events.find(
@@ -872,7 +920,12 @@ export function ChannelDrawer({
           });
         }
       } catch {
-        // keep polling
+        if (session !== qrSessionRef.current) return;
+        failures += 1;
+        if (failures >= 3)
+          setFeishuPollError(t("channels.feishuPollUnavailable"));
+      } finally {
+        polling = false;
       }
     }, 1500);
     pollTimerRef.current = timer;
@@ -1584,6 +1637,8 @@ export function ChannelDrawer({
 
   function renderFeishuPanel() {
     const s = qrState;
+    const authorizationLink =
+      s.phase === "feishu_qr" ? feishuAuthorizationLink(s.qrUrl) : undefined;
     const feishuPending =
       s.phase === "idle" ||
       s.phase === "loading" ||
@@ -1597,10 +1652,16 @@ export function ChannelDrawer({
             t("channels.feishuQrStep2"),
             t("channels.feishuQrStep3"),
           )}
-          <div className={styles.qrCardWrap}>
-            <div className={styles.qrFrame}>
+          <div className={cx(styles.qrCardWrap, styles.feishuQrCard)}>
+            <div className={cx(styles.qrFrame, styles.feishuQrFrame)}>
               {s.phase === "feishu_qr" ? (
-                <QRCodeSVG value={s.qrUrl} size={200} />
+                <QRCodeSVG
+                  value={s.qrUrl}
+                  size={256}
+                  marginSize={4}
+                  role="img"
+                  aria-label={t("channels.feishuQrStep2")}
+                />
               ) : (
                 <Spin />
               )}
@@ -1611,6 +1672,49 @@ export function ChannelDrawer({
               ? t("channels.feishuQrScanHint")
               : t("channels.qrLoading")}
           </p>
+          {authorizationLink && (
+            <>
+              <p className={styles.feishuFallbackHint}>
+                {t("channels.feishuScanFallback")}
+              </p>
+              <div className={styles.feishuFallbackActions}>
+                <Button
+                  href={authorizationLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {t("channels.feishuOpenAuthorization")}
+                </Button>
+                <Button
+                  onClick={async () => {
+                    const session = qrSessionRef.current;
+                    try {
+                      await navigator.clipboard.writeText(authorizationLink);
+                      if (session === qrSessionRef.current)
+                        setFeishuCopyState("copied");
+                    } catch {
+                      if (session === qrSessionRef.current)
+                        setFeishuCopyState("failed");
+                    }
+                  }}
+                >
+                  {t(
+                    feishuCopyState === "copied"
+                      ? "common.copied"
+                      : "channels.feishuCopyAuthorization",
+                  )}
+                </Button>
+              </div>
+              {feishuCopyState === "failed" && (
+                <p role="status" className={styles.feishuFallbackHint}>
+                  {t("channels.feishuCopyFailed")}
+                </p>
+              )}
+            </>
+          )}
+          {feishuPollError && (
+            <Alert type="warning" showIcon message={feishuPollError} />
+          )}
           <Button
             size="small"
             style={{

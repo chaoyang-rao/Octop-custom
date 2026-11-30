@@ -1,4 +1,10 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -39,6 +45,143 @@ async function selectKind(label: string) {
 }
 
 describe("channel QR lifecycle (#2314)", () => {
+  async function openFeishuQr(url: string) {
+    api.mockImplementation(async (path, init) => {
+      if (path.endsWith("feishu/bot-creator/start"))
+        return { status: "started", pid: 123 };
+      if (path.endsWith("feishu/bot-creator/poll"))
+        return { status: "running", events: [], qr_url: url };
+      if (init?.method === "POST") return {};
+      return [];
+    });
+    interval = vi.spyOn(globalThis, "setInterval");
+    render(<ChannelsPanel agentId="ag1" />);
+    await userEvent.click(
+      (await screen.findAllByText("channels.label_feishu"))[0],
+    );
+    await waitFor(() =>
+      expect(interval).toHaveBeenCalledWith(expect.any(Function), 1500),
+    );
+    const poll = interval.mock.calls.find(
+      ([, delay]) => delay === 1500,
+    )![0] as () => Promise<void>;
+    await act(async () => {
+      await poll();
+    });
+  }
+
+  it("offers the same official authorization URL without requiring a phone scan", async () => {
+    const url =
+      "https://open.feishu.cn/page/launcher?user_code=example-device&source=python-sdk%2Foctop";
+    await openFeishuQr(url);
+    const link = screen.getByRole("link", {
+      name: "channels.feishuOpenAuthorization",
+    });
+    expect(link).toHaveAttribute("href", url);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(
+      screen.getByRole("img", { name: "channels.feishuQrStep2" }),
+    ).toBeInTheDocument();
+    const copy = vi.fn().mockResolvedValue(undefined);
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: copy },
+    });
+    try {
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "channels.feishuCopyAuthorization",
+        }),
+      );
+      await waitFor(() => expect(copy).toHaveBeenCalledExactlyOnceWith(url));
+      expect(
+        await screen.findByRole("button", { name: "common.copied" }),
+      ).toBeInTheDocument();
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, "clipboard", descriptor);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("hides the old authorization link immediately when regenerating the QR flow", async () => {
+    await openFeishuQr(
+      "https://open.feishu.cn/page/launcher?user_code=old-example",
+    );
+    api.mockImplementation(async (path) =>
+      path.endsWith("feishu/bot-creator/start") ? new Promise(() => {}) : {},
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "channels.qrRegenerate" }),
+    );
+    expect(
+      screen.queryByRole("link", { name: "channels.feishuOpenAuthorization" }),
+    ).toBeNull();
+  });
+
+  it("reports an ended flow without credentials instead of leaving the QR visible", async () => {
+    await openFeishuQr(
+      "https://open.feishu.cn/page/launcher?user_code=example",
+    );
+    api.mockImplementation(async (path) =>
+      path.endsWith("feishu/bot-creator/poll")
+        ? { status: "finished", events: [], return_code: 0 }
+        : {},
+    );
+    const poll = interval.mock.calls.find(
+      ([, delay]) => delay === 1500,
+    )![0] as () => Promise<void>;
+    await act(async () => {
+      await poll();
+    });
+    expect(
+      screen.getByText("channels.feishuResultMissing"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("img", { name: "channels.feishuQrStep2" }),
+    ).toBeNull();
+  });
+
+  it("shows repeated poll failures without disabling the authorization alternative and recovers", async () => {
+    await openFeishuQr(
+      "https://open.feishu.cn/page/launcher?user_code=example",
+    );
+    const poll = interval.mock.calls.find(
+      ([, delay]) => delay === 1500,
+    )![0] as () => Promise<void>;
+    api.mockRejectedValue(new Error("network unavailable"));
+    for (let i = 0; i < 3; i++)
+      await act(async () => {
+        await poll();
+      });
+    expect(
+      screen.getByText("channels.feishuPollUnavailable"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "channels.feishuOpenAuthorization" }),
+    ).toBeInTheDocument();
+    api.mockResolvedValue({ status: "running", events: [] });
+    await act(async () => {
+      await poll();
+    });
+    expect(screen.queryByText("channels.feishuPollUnavailable")).toBeNull();
+  });
+
+  it.each([
+    "http://open.feishu.cn/page/launcher",
+    "https://untrusted.example/",
+    "javascript:alert(1)",
+  ])("does not expose an external authorization action for %s", async (url) => {
+    await openFeishuQr(url);
+    expect(
+      screen.queryByRole("link", { name: "channels.feishuOpenAuthorization" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: "channels.feishuCopyAuthorization",
+      }),
+    ).toBeNull();
+  });
   it("preserves per-kind drafts and allows switching back while QR generation is pending", async () => {
     await openDingtalkManual();
     await userEvent.type(screen.getByLabelText("Client ID"), "dingtalk-client");
