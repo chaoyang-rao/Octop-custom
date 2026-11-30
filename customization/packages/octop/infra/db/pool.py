@@ -82,7 +82,9 @@ class SqlitePool:
                 raise
 
     def close(self) -> None:
-        self._conn.close()
+        # sqlite3.close must not race a background query on this shared connection.
+        with self._lock:
+            self._conn.close()
 
 
 class _CompatRow(Mapping[str, Any]):

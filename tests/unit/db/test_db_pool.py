@@ -6,6 +6,7 @@ import os
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,36 @@ def test_db_pool_creates_file(tmp_path: Path):
     db_path = tmp_path / "octop.db"
     SqlitePool(db_path)
     assert db_path.exists()
+
+
+def test_close_waits_for_inflight_query(tmp_path: Path):
+    pool = SqlitePool(tmp_path / "closing.db")
+    reading = threading.Event()
+    release = threading.Event()
+    closing = threading.Event()
+
+    def read():
+        with pool.connect() as conn:
+            reading.set()
+            assert release.wait(5)
+            return conn.execute("SELECT 1").fetchone()[0]
+
+    def close():
+        closing.set()
+        pool.close()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        query = executor.submit(read)
+        assert reading.wait(5)
+        stopped = executor.submit(close)
+        try:
+            assert closing.wait(5)
+            with pytest.raises(TimeoutError):
+                stopped.result(timeout=0.1)
+        finally:
+            release.set()
+        assert query.result(timeout=5) == 1
+        stopped.result(timeout=5)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX-only mode bits")
