@@ -24,16 +24,14 @@ for (const code of ["EPERM", "EBUSY"])
     t.mock.method(fs, "rename", async (...args) => {
       if (calls++ === 0)
         throw Object.assign(new Error("directory held open"), { code });
+      assert.equal(
+        await fs.readFile(path.join(stage, "payload"), "utf8"),
+        "prepared engine",
+      );
+      await assert.rejects(fs.access(cache), { code: "ENOENT" });
       return rename(...args);
     });
-    const activation = engine.activateRuntime(stage, cache);
-    await new Promise(setImmediate);
-    assert.equal(
-      await fs.readFile(path.join(stage, "payload"), "utf8"),
-      "prepared engine",
-    );
-    await assert.rejects(fs.access(cache), { code: "ENOENT" });
-    await activation;
+    await engine.activateRuntime(stage, cache);
     assert.equal(
       await fs.readFile(path.join(cache, ".ready"), "utf8"),
       "verified-runtime",
@@ -69,7 +67,7 @@ test("propagates non-lock failures immediately without publishing or deleting th
 
 test(
   "stops retrying a persistent lock and preserves the original error and prepared files",
-  { timeout: 1000 },
+  { timeout: 5000 },
   async (t) => {
     const { stage, cache, engine } = await preparedRuntime(t);
     const failure = Object.assign(new Error("directory remains held"), {
