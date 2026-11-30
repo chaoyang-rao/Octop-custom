@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -134,6 +135,201 @@ async def enqueue(env, title="task", agent="a", thread=None):
     return await env.manager.enqueue(
         env.uid, TaskCreate(agent_id=agent, title=title, prompt=title, thread_id=thread)
     )
+
+
+async def overview_origin(env, *, team=True):
+    env.repos.agent_repo.create(
+        agent_id="overview-source",
+        user_id=env.uid,
+        name="source",
+        kind="team" if team else "expert",
+    )
+    for aid in ("c", "d", "e", "f", "dependency"):
+        env.repos.agent_repo.create(agent_id=aid, user_id=env.uid, name=aid)
+    return await env.gateway.thread_registry.get_or_create(
+        agent_id="overview-source",
+        user_id=env.uid,
+        channel_type="dashboard",
+        channel_subject_id=str(env.uid),
+    )
+
+
+def overview_prompt(goal="【业务概览】查询本周核心指标与上期变化"):
+    return json.dumps({"goal": goal, "constraints": ["只读查询，不改业务状态"]}, ensure_ascii=False)
+
+
+async def queue_overview(env, origin, agent, *, prompt=None):
+    return await env.manager.enqueue(
+        env.uid,
+        TaskCreate(
+            agent_id=agent,
+            title="overview",
+            prompt=prompt or overview_prompt(),
+            origin_thread_id=origin,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        overview_prompt(),
+        overview_prompt("【业务概览】查询本周指标，不生成报告"),
+        json.dumps(
+            {
+                "goal": "[Business overview] Summarize this week",
+                "constraints": ["Read-only queries"],
+            }
+        ),
+    ],
+)
+async def test_four_independent_team_overviews_run_and_same_expert_stays_serial(setup, prompt):
+    e = setup
+    origin = await overview_origin(e)
+    await e.channels.start()
+    e.processor.gate = asyncio.Event()
+    try:
+        tasks = [
+            await queue_overview(e, origin, aid, prompt=prompt)
+            for aid in ("a", "a", "b", "c", "d", "e")
+        ]
+        await e.manager.process_once()
+        states = [e.repos.task_repo.get(task.id).state for task in tasks]
+        assert states == ["running", "queued", "running", "running", "running", "queued"]
+
+        async def four_started():
+            while len(e.processor.received) < 4:
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(four_started(), timeout=5)
+        assert len(e.processor.received) == 4
+        await e.manager.process_once()
+        assert len(e.manager._running) == 4
+        e.processor.gate.set()
+        await settled(e.manager)
+        await e.manager.process_once()
+        await settled(e.manager)
+        assert all(e.repos.task_repo.get(task.id).state == "completed" for task in tasks)
+        assert len(e.processor.received) == 6
+    finally:
+        e.processor.gate.set()
+        await e.manager.stop()
+        await e.channels.stop()
+
+
+@pytest.mark.parametrize("kind", ["ordinary", "writing", "single-chat", "unmarked", "not-readonly"])
+async def test_ordinary_and_writing_work_keeps_two_task_admission(setup, kind):
+    e = setup
+    origin = await overview_origin(e, team=kind != "single-chat")
+    prompt = {
+        "ordinary": "Read the supplied material",
+        "writing": overview_prompt("【业务概览】修改数据库并导出文件"),
+        "unmarked": json.dumps({"goal": "Query metrics", "constraints": ["Read-only queries"]}),
+        "not-readonly": json.dumps(
+            {"goal": "【业务概览】查询指标", "constraints": ["需要时可以写入"]}
+        ),
+    }.get(kind, overview_prompt())
+    await e.channels.start()
+    e.processor.gate = asyncio.Event()
+    try:
+        tasks = [
+            await queue_overview(e, origin, aid, prompt=prompt) for aid in ("a", "b", "c", "d", "e")
+        ]
+        await e.manager.process_once()
+        assert [e.repos.task_repo.get(task.id).state for task in tasks] == [
+            "running",
+            "running",
+            "queued",
+            "queued",
+            "queued",
+        ]
+    finally:
+        e.processor.gate.set()
+        await e.manager.stop()
+        await e.channels.stop()
+
+
+async def test_later_overviews_do_not_overtake_an_older_ordinary_task(setup):
+    e = setup
+    origin = await overview_origin(e)
+    await e.channels.start()
+    e.processor.gate = asyncio.Event()
+    try:
+        first = [await queue_overview(e, origin, aid) for aid in ("a", "b")]
+        ordinary = await queue_overview(e, origin, "c", prompt="Create a report file")
+        later = await queue_overview(e, origin, "d")
+        await e.manager.process_once()
+        assert all(e.repos.task_repo.get(task.id).state == "running" for task in first)
+        assert e.repos.task_repo.get(ordinary.id).state == "queued"
+        assert e.repos.task_repo.get(later.id).state == "queued"
+        e.processor.gate.set()
+        await settled(e.manager)
+        await e.manager.process_once()
+        await settled(e.manager)
+        assert e.repos.task_repo.get(ordinary.id).state == "completed"
+        assert e.repos.task_repo.get(later.id).state == "completed"
+    finally:
+        e.processor.gate.set()
+        await e.manager.stop()
+        await e.channels.stop()
+
+
+async def test_unresolved_dependencies_stay_queued_without_blocking_ready_overviews(setup):
+    e = setup
+    origin = await overview_origin(e)
+    e.repos.task_repo.enqueue(
+        [
+            {
+                "task_id": "prerequisite",
+                "user_id": e.uid,
+                "agent_id": "dependency",
+                "title": "prerequisite",
+                "prompt": "input",
+            },
+            {
+                "task_id": "blocked",
+                "user_id": e.uid,
+                "agent_id": "f",
+                "title": "blocked",
+                "prompt": overview_prompt(),
+                "dependencies": ["prerequisite"],
+                "dispatch": {"origin_agent_id": "overview-source", "origin_thread_id": origin},
+            },
+        ]
+    )
+    await e.manager.action(e.uid, "prerequisite", "pause")
+    await e.channels.start()
+    e.processor.gate = asyncio.Event()
+    try:
+        tasks = [await queue_overview(e, origin, aid) for aid in ("a", "b", "c", "d")]
+        await e.manager.process_once()
+        assert e.repos.task_repo.get("blocked").state == "queued"
+        assert all(e.repos.task_repo.get(task.id).state == "running" for task in tasks)
+    finally:
+        e.processor.gate.set()
+        await e.manager.stop()
+        await e.channels.stop()
+
+
+async def test_coding_children_and_workflows_are_not_parallel_overviews(setup):
+    from dataclasses import replace
+
+    from octop.infra.tasks.parallelism import parallel_readonly_overview
+
+    e = setup
+    origin_id = await overview_origin(e)
+    task = await queue_overview(e, origin_id, "a")
+    row = e.repos.task_repo.get(task.id)
+    dispatch = e.repos.task_dispatch_repo.get(task.id)
+    origin = e.repos.agent_repo.get("overview-source")
+    assert parallel_readonly_overview(row, dispatch, origin)
+    assert not parallel_readonly_overview(row, {**dispatch, "coding_spec": {}}, origin)
+    assert not parallel_readonly_overview(row, {**dispatch, "parent_task_id": "parent"}, origin)
+    assert not parallel_readonly_overview(replace(row, run_id="workflow"), dispatch, origin)
+    assert not parallel_readonly_overview(
+        replace(row, dependency_ids='["input"]'), dispatch, origin
+    )
+    assert not parallel_readonly_overview(row, dispatch, replace(origin, user_id=e.other))
 
 
 @pytest.mark.asyncio

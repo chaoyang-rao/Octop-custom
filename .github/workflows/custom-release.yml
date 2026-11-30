@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261130.1"
+        default: "custom-1.0.3b3-20261130.2"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261130.1' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261130.2' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -500,7 +500,11 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 113001 / 哆啦 0.10.17。修复新安装、尚无本机账号时，原生启动页被初始化保护误拦为 setup_required JSON 的问题；仅放行公开的 GET 启动页，账号和更新操作仍受原权限保护。增加空白、未绑定数据库、已有账号及三平台实际运行包启动页检查，无需清空账号或聊天数据。同步修复飞书应用创建扫码体验：放大二维码并增加留白，提供同一官方授权页的浏览器入口及链接复制，流程异常结束和连续读取失败时给出明确提示。
+          Octop Custom 113002 / 哆啦 0.10.18。独立只读群聊概览任务最多同时执行4个，减少多专家概览排队。仅对结构化标记为业务概览、明确只读且没有依赖、父任务、编码要求或附件的团队派工启用；同一专家串行、权限、审批、依赖及FIFO检查继续生效。其他任务保留2个执行位，较晚概览不越过较早普通任务。调度分类不授予额外工具权限，也不改变业务数据口径。完整群聊提速幅度需按实际模型与业务接口耗时验证。
+
+          主程序与哆啦仍独立分发，本轮先在企业中心对账号负责人发布主程序更新；其他成员与桌宠安装状态不因此改变。
+
+          保留113001的新安装首启、飞书二维码及Windows运行时启用修复：尚无本机账号时可正常显示公开启动页，账号和更新操作仍受原权限保护；飞书二维码提供同一官方授权页的浏览器入口和异常提示。
 
           修复 Windows 桌宠解包完成后目录改名遇到 EPERM/EBUSY 导致引擎未启动的问题：对目录启用进行有界重试，保留完整校验和原子切换。首次安装验收覆盖完整准备时间，记录启动阶段和实际耗时，继续检查引擎健康、原生聊天窗口和卸载保留数据。
 

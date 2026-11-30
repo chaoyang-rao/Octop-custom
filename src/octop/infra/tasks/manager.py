@@ -40,6 +40,11 @@ from octop.infra.tasks.models import (
     TaskOptions,
     WorkflowDefinition,
 )
+from octop.infra.tasks.parallelism import (
+    DEFAULT_TASK_LIMIT,
+    OVERVIEW_TASK_LIMIT,
+    parallel_readonly_overview,
+)
 from octop.infra.tasks.resume import TaskResumeLease
 from octop.infra.tasks.retry import reset_for_retry
 from octop.infra.tasks.scheduling import calendar_document, next_occurrence
@@ -85,6 +90,7 @@ class TaskManager:
         self._agents = agent_manager
         self._loop: asyncio.Task[None] | None = None
         self._running: dict[str, asyncio.Task[None]] = {}
+        self._parallel_overviews: set[str] = set()
         self._finalizers: set[asyncio.Task[None]] = set()
         self._continuations: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._wake = asyncio.Event()
@@ -958,8 +964,10 @@ class TaskManager:
                     fields={"error_code": "interrupted", "finished_at": now_ts()},
                 )
         self._running = {key: task for key, task in self._running.items() if not task.done()}
+        self._parallel_overviews.intersection_update(self._running)
         for row in await asyncio.to_thread(self._repo.queue_heads):
-            if len(set(self._running) - self._delegated_waiters) >= 2:
+            active = set(self._running) - self._delegated_waiters
+            if len(active) >= OVERVIEW_TASK_LIMIT:
                 break
             if row.state != "queued" or self._agents.is_agent_active(row.agent_id):
                 continue
@@ -1005,12 +1013,31 @@ class TaskManager:
                 continue
             if any(dep.state != "completed" for dep in dependencies):
                 continue
+            dispatch = await asyncio.to_thread(self._repos.task_dispatch_repo.get, row.task_id)
+            origin = (
+                await asyncio.to_thread(self._repos.agent_repo.get, dispatch["origin_agent_id"])
+                if dispatch and dispatch.get("origin_agent_id")
+                else None
+            )
+            overview = parallel_readonly_overview(row, dispatch, origin)
+            limit = (
+                OVERVIEW_TASK_LIMIT
+                if overview and active <= self._parallel_overviews
+                else DEFAULT_TASK_LIMIT
+            )
+            if len(active) >= limit:
+                # Preserve FIFO: an older ordinary task is not bypassed by a
+                # later overview just because it could use the expanded lane.
+                break
             if not await asyncio.to_thread(self._repo.claim, row.task_id):
                 continue
             claimed = await asyncio.to_thread(self._repo.get, row.task_id)
             if claimed is None or claimed.state != "running":
                 continue
             await self._publish(claimed, notify=False)
+            self._parallel_overviews.discard(row.task_id)
+            if overview:
+                self._parallel_overviews.add(row.task_id)
             self._running[row.task_id] = asyncio.create_task(
                 self._execute(row.task_id), name=f"task-{row.task_id}"
             )
