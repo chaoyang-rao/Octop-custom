@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261130.2"
+        default: "custom-1.0.3b3-20261201.1"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261130.2' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261201.1' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -162,6 +162,8 @@ jobs:
           uv run python -c "from pathlib import Path; from octop_harness import background; from octop_harness.middleware import tool_queue; assert all(Path(module.__file__).resolve().is_relative_to(Path('customization/packages').resolve()) for module in (background, tool_queue))"
           make all PYTEST_JOBS=4
       - run: npm run build --prefix dashboard
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
       - name: Require a clean formatted source tree
         run: git diff --exit-code -- src tests dashboard
 
@@ -500,7 +502,11 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 113002 / 哆啦 0.10.18。独立只读群聊概览任务最多同时执行4个，减少多专家概览排队。仅对结构化标记为业务概览、明确只读且没有依赖、父任务、编码要求或附件的团队派工启用；同一专家串行、权限、审批、依赖及FIFO检查继续生效。其他任务保留2个执行位，较晚概览不越过较早普通任务。调度分类不授予额外工具权限，也不改变业务数据口径。完整群聊提速幅度需按实际模型与业务接口耗时验证。
+          Octop Custom 120101 / 哆啦 0.10.19。新增按团队配置的实时快速概览：程序使用当前成员既有授权，并行读取各系统现有摘要接口，保留统计期、对照期、快照和缺项，再由主持人集中分析。普通概览减少逐专家多轮模型调用；自定义日期、明细核对、原因分析及写入任务继续使用原专家协作。来源读取有界，撤权、成员变更和凭据变更会拒绝返回失效数据；需要逐项工具审批的客户端保留普通执行路径，不绕过审批。默认仅在已配置的团队启用，不扩大业务权限。
+
+          原型实时取数和一次总结合计约34秒，仅作为可行性参考，正式客户端耗时需按实际模型与接口核验；不宣称所有业务数据完整或已对账。
+
+          包含113002的独立只读群聊概览最多4个并发，减少多专家概览排队。仅对结构化标记为业务概览、明确只读且没有依赖、父任务、编码要求或附件的团队派工启用；同一专家串行、权限、审批、依赖及FIFO检查继续生效。其他任务保留2个执行位，较晚概览不越过较早普通任务。调度分类不授予额外工具权限，也不改变业务数据口径。完整群聊提速幅度需按实际模型与业务接口耗时验证。
 
           主程序与哆啦仍独立分发，本轮先在企业中心对账号负责人发布主程序更新；其他成员与桌宠安装状态不因此改变。
 

@@ -12,7 +12,7 @@ import logging
 import secrets
 import time
 from collections import defaultdict, deque
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from octop_gateway.models import ChannelSubject, InboundMessage, TextContent
 
@@ -60,6 +60,9 @@ from octop.infra.utils.ulid import new_ulid
 
 logger = logging.getLogger(__name__)
 
+if TYPE_CHECKING:
+    from octop.infra.connectors.team_overview import TeamOverviewReader
+
 
 def _identity(row: UserRow) -> User:
     return User(
@@ -106,6 +109,7 @@ class TaskManager:
         self._settled_children: dict[tuple[str, int], set[str]] = {}
         self._verification_tasks: dict[tuple[str, int], asyncio.Task[Any]] = {}
         self._return_offset = 0
+        self._overview_reader: TeamOverviewReader | None = None
         from octop.infra.tasks.coordinator import TaskCoordinator
 
         self._coordinator = TaskCoordinator(self)
@@ -115,6 +119,14 @@ class TaskManager:
         from octop.infra.tasks.conversations import TaskConversations
 
         self._conversations = TaskConversations(self)
+
+    def set_overview_reader(self, reader: TeamOverviewReader) -> None:
+        self._overview_reader = reader
+
+    async def read_team_overview(self, user_id: int, team_id: str, locale: str) -> dict[str, Any]:
+        if self._overview_reader is None:
+            return {"status": "unavailable", "message": tr("teams.overview.not_configured", locale)}
+        return await self._overview_reader.read(user_id, team_id, locale)
 
     def _error(self, key: str, *, user_id: int | None = None, status: int = 400) -> OctopError:
         locale = self._locales.get(user_id or 0, DEFAULT_LOCALE)
@@ -196,6 +208,7 @@ class TaskManager:
         self._repos = repos
         self._repo = repos.task_repo
         self._return_service = None
+        self._overview_reader = None
         self._delegated_waiters.clear()
         self._settled_children.clear()
         self._return_offset = 0

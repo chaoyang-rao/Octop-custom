@@ -10,6 +10,7 @@ from typing import Any
 
 from deepagents.middleware._utils import append_to_system_message
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from octop_harness.middleware.runtime import runtime_config
 
 from octop.i18n import tr
@@ -26,6 +27,22 @@ class TaskDispatchMiddleware(AgentMiddleware[Any, Any]):
 
     def _with_briefing(self, request: ModelRequest) -> ModelRequest:
         cfg = runtime_config(request).get("configurable") or {}
+        quick = (
+            _quick_overview_messages(request)
+            if current_coordinator_scope() is None
+            and cfg.get("conversation_mode") not in {"ask", "plan"}
+            else None
+        )
+        if quick is not None:
+            return request.override(
+                messages=quick,
+                tools=[],
+                tool_choice=None,
+                system_message=append_to_system_message(
+                    request.system_message,
+                    tr("teams.overview.final_briefing", str(cfg.get("locale") or DEFAULT_LOCALE)),
+                ),
+            )
         user_id = request_user_id({"configurable": cfg})
         if user_id is None:
             return request
@@ -47,6 +64,32 @@ class TaskDispatchMiddleware(AgentMiddleware[Any, Any]):
             and coordination.origin_thread_id == str(cfg.get("thread_id") or "")
         ):
             return request
+        overview_enabled = False
+        if (
+            manager is not None
+            and room is not None
+            and room.user_id == user_id
+            and room.primary_id == actor
+            and cfg.get("conversation_mode") not in {"ask", "plan"}
+        ):
+            team = manager._repos.agent_repo.get(room.team_id)
+            if (
+                team is not None
+                and team.user_id == user_id
+                and team.kind == "team"
+                and team.enabled
+            ):
+                try:
+                    overview = json.loads(team.config_json or "{}").get("quick_overview")
+                except (TypeError, ValueError):
+                    overview = None
+                overview_enabled = isinstance(overview, dict) and overview.get("enabled") is True
+        if not overview_enabled:
+            request = request.override(
+                tools=[
+                    tool for tool in request.tools if getattr(tool, "name", None) != "team_overview"
+                ]
+            )
         task = (
             manager.bound_task(owner, user_id, str(cfg.get("thread_id") or ""))
             if manager is not None
@@ -137,6 +180,10 @@ class TaskDispatchMiddleware(AgentMiddleware[Any, Any]):
                         ensure_ascii=False,
                     ).replace("<", "\\u003c")
                 )
+            if overview_enabled:
+                text += "\n\n" + tr(
+                    "teams.overview.routing", str(cfg.get("locale") or DEFAULT_LOCALE)
+                )
         return request.override(
             system_message=append_to_system_message(request.system_message, text)
         )
@@ -181,3 +228,27 @@ class TaskDispatchMiddleware(AgentMiddleware[Any, Any]):
                 for message in response.result
             ],
         )
+
+
+def _quick_overview_messages(request: ModelRequest) -> list[Any] | None:
+    """Project only this trusted, single-tool overview step; never alter history."""
+    messages = request.messages
+    if len(messages) < 3 or not isinstance(messages[-1], ToolMessage):
+        return None
+    result = messages[-1]
+    call = messages[-2]
+    if result.name != "team_overview" or not isinstance(result.content, str):
+        return None
+    if not isinstance(call, AIMessage) or len(call.tool_calls) != 1:
+        return None
+    tool = call.tool_calls[0]
+    if tool.get("name") != "team_overview" or tool.get("id") != result.tool_call_id:
+        return None
+    try:
+        payload = json.loads(result.content)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict) or payload.get("mode") != "realtime_team_overview":
+        return None
+    user = next((m for m in reversed(messages[:-2]) if isinstance(m, HumanMessage)), None)
+    return [user, call, result] if user is not None else None

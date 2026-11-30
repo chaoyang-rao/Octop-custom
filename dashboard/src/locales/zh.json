@@ -2095,7 +2095,8 @@
     "bilibili_search_anime": "搜索番剧",
     "search_arxiv": "查询 arXiv 论文",
     "conversation_history": "读取对话历史",
-    "expert_tasks": "专家任务调度"
+    "expert_tasks": "专家任务调度",
+    "team_overview": "实时快速概览"
   },
   "toolSettings": {
     "title": "工具设置",
