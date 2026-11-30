@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261129.5"
+        default: "custom-1.0.3b3-20261130.1"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261129.5' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261130.1' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -91,7 +91,9 @@ jobs:
           src/pages/Agent/Config/index.test.tsx
           src/pages/Agent/Memory/JournalList.test.tsx
           src/pages/Agent/Channels/ChannelsPanel.test.tsx
+          src/pages/Agent/Channels/ChannelsPanel.qr.test.tsx
           src/pages/Agent/Channels/components/constants.test.ts
+          src/utils/desktopExternalLinks.test.ts
           src/pages/Agent/Connectors/ConnectorCard.test.tsx
           src/pages/Chat/components/AssistantProcessSummary.test.tsx
           src/pages/Chat/components/MessageBubble.teamSpeaker.test.tsx
@@ -498,7 +500,9 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 112905 / 哆啦 0.10.16。深色聊天背景调整为 #181818，保持深于左侧专家栏 #202020 的层级，让黑色头像的轮廓可分辨。保留账号头像放大和居中对齐、深色白底黑箭头发送控件及模型选择最靠内的布局。
+          Octop Custom 113001 / 哆啦 0.10.17。修复新安装、尚无本机账号时，原生启动页被初始化保护误拦为 setup_required JSON 的问题；仅放行公开的 GET 启动页，账号和更新操作仍受原权限保护。增加空白、未绑定数据库、已有账号及三平台实际运行包启动页检查，无需清空账号或聊天数据。同步修复飞书应用创建扫码体验：放大二维码并增加留白，提供同一官方授权页的浏览器入口及链接复制，流程异常结束和连续读取失败时给出明确提示。
+
+          包含 112905 的深色聊天背景 #181818，保持深于左侧专家栏 #202020 的层级。保留账号头像放大和居中对齐、深色白底黑箭头发送控件及模型选择最靠内的布局。
 
           包含 112904 的独立产品更新与专家通知：企业后台按主程序、哆啦分别选择版本、成员、发布和撤回；两个应用分别提示更新，确认后等待任务、协作汇总、审批和本地待发送消息结束再安装。专家消息位于右上角默认折叠的未读通知，支持悬停、点击和键盘展开，按会话收纳，适配深浅色及窄屏。保留签名校验、备份回滚、已有成员范围及旧客户端协议兼容。
 
