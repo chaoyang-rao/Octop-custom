@@ -6,7 +6,7 @@ if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
 $exe = Join-Path $env:LOCALAPPDATA 'Programs\OctopCompanion\Dora.exe'
 if (!(Test-Path $exe)) { throw 'Dora executable not installed' }
 $companionHome = Join-Path $env:LOCALAPPDATA 'OctopCompanion'
-$app = Start-Process -FilePath $exe -PassThru
+$app = Start-Process -FilePath $exe -PassThru -RedirectStandardOutput (Join-Path $build '..\windows-installed-stdout.log') -RedirectStandardError (Join-Path $build '..\windows-installed-stderr.log')
 try {
   $health = $null
   for ($i=0; $i -lt 240; $i++) {
@@ -33,6 +33,36 @@ try {
   if (Test-Path $exe) { throw 'Uninstaller did not remove application files' }
   if (!(Test-Path $sentinel)) { throw 'Uninstall removed member data' }
   @{ installed = $true; independent_engine = $true; native_chat_window = $true; uninstall_preserved_data = $true; real_employee_sso_tested = $false } | ConvertTo-Json | Set-Content (Join-Path $build '..\windows-installer-check.json')
+} catch {
+  $failure = $_
+  $diagnostic = [ordered]@{
+    error = $failure.ToString()
+    app_exited = $app.HasExited
+    expected_home = $companionHome
+    port_file = Test-Path (Join-Path $companionHome 'port')
+    health = $health
+    caches = @()
+  }
+  $engineHome = Join-Path $companionHome 'Engine'
+  if (Test-Path $engineHome) {
+    $diagnostic.caches = @(Get-ChildItem $engineHome -Directory | ForEach-Object {
+      @{
+        name = $_.Name
+        ready = Test-Path (Join-Path $_.FullName '.ready')
+        files = @(Get-ChildItem $_.FullName -Recurse -File -ErrorAction SilentlyContinue).Count
+      }
+    })
+  }
+  $diagnostic | ConvertTo-Json -Depth 6 | Tee-Object -FilePath (Join-Path $build '..\windows-installer-diagnostic.json') | Write-Host
+  $runtimeLog = Join-Path $companionHome 'Logs\dora.log'
+  if (Test-Path $runtimeLog) {
+    Copy-Item $runtimeLog (Join-Path $build '..\windows-installed-dora.log')
+  }
+  Get-ChildItem (Join-Path $build '..\windows-installed-*.log') | ForEach-Object {
+    Write-Host "--- $($_.Name) ---"
+    Get-Content $_.FullName -Tail 100
+  }
+  throw $failure
 } finally {
   if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
 }
