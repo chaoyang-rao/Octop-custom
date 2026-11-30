@@ -57,6 +57,20 @@ class Engine {
     });
     return this.starting;
   }
+  async activateRuntime(stage, cache) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fs.rename(stage, cache);
+        return;
+      } catch (error) {
+        // Windows may briefly hold files open after the full runtime is extracted.
+        if (!["EPERM", "EBUSY"].includes(error.code) || attempt >= 9)
+          throw error;
+        this.log(`Runtime activation retry ${attempt + 1}: ${error.code}\n`);
+        await delay(300 * (attempt + 1));
+      }
+    }
+  }
   async boot(progress) {
     const manifest = JSON.parse(
       await fs.readFile(
@@ -87,7 +101,7 @@ class Engine {
         await extract(archive, stage, { root: meta.root });
         await fs.writeFile(path.join(stage, ".ready"), meta.sha256);
         await fs.mkdir(path.dirname(cache), { recursive: true });
-        await fs.rename(stage, cache);
+        await this.activateRuntime(stage, cache);
       } finally {
         await fs.rm(stage, { recursive: true, force: true });
       }
