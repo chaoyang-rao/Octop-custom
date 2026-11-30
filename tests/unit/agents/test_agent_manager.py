@@ -895,6 +895,7 @@ def test_build_harness_config_includes_cronjob_tools_when_cron_manager_set(
         "search_knowledge",
         "conversation_history",
         "expert_tasks",
+        "team_overview",
     }
 
 
@@ -909,6 +910,7 @@ def test_build_harness_config_includes_search_knowledge_without_cron(
         "search_knowledge",
         "conversation_history",
         "expert_tasks",
+        "team_overview",
     }
     assert any(isinstance(item, KnowledgeSearchHintMiddleware) for item in (cfg.middleware or []))
 

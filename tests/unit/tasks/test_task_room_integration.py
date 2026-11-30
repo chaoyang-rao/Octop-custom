@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -15,11 +16,95 @@ from tests.unit.tasks.test_task_manager import setup as setup
 from tests.unit.tasks.test_task_rooms import enqueue, finish, room_messages, save_turn
 from tests.unit.tasks.test_task_rooms import room_env as room_env
 
-from octop.infra.agents.middleware.task_dispatch import TaskDispatchMiddleware
+from octop.infra.agents.middleware.task_dispatch import (
+    TaskDispatchMiddleware,
+    _quick_overview_messages,
+)
 from octop.infra.errors import OctopError
 from octop.infra.tasks.models import CodingTaskSpec, TaskCreate
 from octop.infra.tasks.rooms import TaskRooms, discussion_messages
 from octop.infra.tasks.scope import CoordinatorContext, coordinator_scope
+
+
+def test_quick_overview_projects_current_evidence_without_mutating_history(monkeypatch):
+    old = HumanMessage("Old figures must stay in the archive")
+    question = HumanMessage("Recent department overview")
+    call = AIMessage("", tool_calls=[{"name": "team_overview", "args": {}, "id": "quick-1"}])
+    result = ToolMessage(
+        json.dumps({"mode": "realtime_team_overview", "sources": []}),
+        name="team_overview",
+        tool_call_id="quick-1",
+    )
+    request = ModelRequest(
+        model=FakeListChatModel(responses=["unused"]),
+        messages=[old, AIMessage("Old report"), question, call, result],
+    )
+    assert _quick_overview_messages(request) == [question, call, result]
+    assert len(request.messages) == 5 and request.messages[0] is old
+    monkeypatch.setattr(
+        "octop.infra.agents.middleware.task_dispatch.runtime_config",
+        lambda _: {"configurable": {"locale": "en"}},
+    )
+    compact = TaskDispatchMiddleware(SimpleNamespace(), lambda: None)._with_briefing(request)
+    assert compact.messages == [question, call, result] and compact.tools == []
+    assert len(request.messages) == 5
+    call.tool_calls.append({"name": "another_tool", "args": {}, "id": "other"})
+    assert _quick_overview_messages(request) is None
+
+
+@pytest.mark.parametrize(
+    "name,payload,call_id",
+    [
+        ("different_tool", {"mode": "realtime_team_overview"}, "quick-1"),
+        ("team_overview", {"status": "unavailable"}, "quick-1"),
+        ("team_overview", {"mode": "realtime_team_overview"}, "mismatch"),
+    ],
+)
+def test_quick_projection_rejects_unrelated_or_unbound_results(name, payload, call_id):
+    question = HumanMessage("Question")
+    call = AIMessage("", tool_calls=[{"name": "team_overview", "args": {}, "id": "quick-1"}])
+    result = ToolMessage(json.dumps(payload), name=name, tool_call_id=call_id)
+    request = ModelRequest(
+        model=FakeListChatModel(responses=["unused"]), messages=[question, call, result]
+    )
+    assert _quick_overview_messages(request) is None
+
+
+async def test_configured_team_host_gets_quick_routing_without_changing_other_rooms(
+    setup, monkeypatch
+):
+    from octop.infra.agents.teams.primary import PrimaryRoom, primary_room_scope
+
+    e = setup
+    e.repos.agent_repo.create(
+        agent_id="quick-team",
+        user_id=e.uid,
+        name="Quick team",
+        kind="team",
+        config_json=json.dumps({"quick_overview": {"enabled": True}}),
+    )
+    teams = SimpleNamespace(primary_expert_for_user=lambda _: e.repos.agent_repo.get("a"))
+    middleware = TaskDispatchMiddleware(teams, lambda: e.manager)
+    monkeypatch.setattr(
+        "octop.infra.agents.middleware.task_dispatch.runtime_config",
+        lambda _: {
+            "configurable": {
+                "agent_id": "a",
+                "thread_id": "room",
+                "user": str(e.uid),
+                "locale": "en",
+            }
+        },
+    )
+    request = ModelRequest(
+        model=FakeListChatModel(responses=["unused"]), messages=[HumanMessage("Recent overview")]
+    )
+    normal = middleware._with_briefing(request)
+    assert "real-time quick-overview profile" not in str(normal.system_message.content)
+    with primary_room_scope(PrimaryRoom("quick-team", "a", "room", e.uid)):
+        quick = middleware._with_briefing(request)
+    assert "call team_overview ONCE first" in str(quick.system_message.content)
+    assert request.system_message is None
 
 
 async def test_automatic_task_group_gets_host_and_member_deliberation_policy(room_env, monkeypatch):

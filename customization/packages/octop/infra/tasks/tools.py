@@ -216,7 +216,52 @@ def build_expert_task_tools(
                 {"error": tr("tasks.errors.dispatch_context", locale)}, ensure_ascii=False
             )
 
-    return [StructuredTool.from_function(coroutine=expert_tasks, name="expert_tasks")]
+    async def team_overview() -> str:
+        """Fetch this team's configured recent business overview in parallel, without expert/model loops.
+
+        Use once for a simple default recent-department overview, then summarize the returned
+        data directly. It reads existing member-authorized systems in real time and returns
+        compact metrics with each system's own period, comparison and missing-data warnings.
+        It creates no expert tasks and grants no new access. Never replace missing values with
+        old chat figures. Missing fields are a valid completed overview; do not wait for an
+        interface-development decision. For explicit custom dates, details, causal investigation,
+        full verification or writing work, use normal expert delegation instead.
+        """
+        cfg = dict(get_config().get("configurable") or {})
+        locale = str(cfg.get("locale") or DEFAULT_LOCALE)
+        manager = manager_for()
+        try:
+            user_id = request_user_id({"configurable": cfg})
+            actor = str(cfg.get("agent_id") or "")
+            room = current_primary_room()
+            if (
+                manager is None
+                or user_id is None
+                or room is None
+                or room.user_id != user_id
+                or room.primary_id != actor
+                or room.thread_id != str(cfg.get("thread_id") or "")
+                or current_coordinator_scope() is not None
+                or cfg.get("conversation_mode") in {"ask", "plan"}
+            ):
+                raise ValueError("overview_context")
+            await manager.validate_dispatch_actor(user_id, actor)
+            primary = await asyncio.to_thread(teams.primary_expert_for_user, user_id)
+            if primary is None or primary.agent_id != actor:
+                raise ValueError("overview_primary")
+            result = await manager.read_team_overview(user_id, room.team_id, locale)
+            return json.dumps(result, ensure_ascii=False)
+        except OctopError as exc:
+            return json.dumps(exc.to_envelope(locale=locale), ensure_ascii=False)
+        except ValueError:
+            return json.dumps(
+                {"error": tr("tasks.errors.dispatch_context", locale)}, ensure_ascii=False
+            )
+
+    return [
+        StructuredTool.from_function(coroutine=expert_tasks, name="expert_tasks"),
+        StructuredTool.from_function(coroutine=team_overview, name="team_overview"),
+    ]
 
 
 def _source_scope(

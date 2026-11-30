@@ -712,7 +712,8 @@
     "deepseek_search": "DeepSeek web search",
     "yuanbao_search": "Yuanbao web search",
     "call_deferred_tool": "Call on demand",
-    "expert_tasks": "Expert task delegation"
+    "expert_tasks": "Expert task delegation",
+    "team_overview": "Real-time team overview"
   },
   "plugins": {
     "arxiv_search": {
@@ -1036,7 +1037,26 @@
     "public_member_accept": "I will take this part.",
     "public_member_handoff": "I have passed the findings to {primary} to pull together.",
     "progress_working": "I have received {done}/{total} results; the remaining checks are still in progress. I will bring the findings together once ready. Please give us a little more time.",
-    "progress_summarizing": "The expert results are in. I am still checking and preparing the final answer; this round is not finished yet. Please give me a little more time."
+    "progress_summarizing": "The expert results are in. I am still checking and preparing the final answer; this round is not finished yet. Please give me a little more time.",
+    "overview": {
+      "not_configured": "This team has no enabled quick overview profile. Use normal expert collaboration.",
+      "context": "Quick overview is available only to the owner’s team host.",
+      "source_error": "The source could not return a usable overview. Missing data was not filled with zero.",
+      "access_unavailable": "Current access or source binding is unavailable. No source data is returned.",
+      "timeout": "This source exceeded the overview time budget; its fields remain unavailable.",
+      "explicit_comparison": "Compare only the explicitly queried periods. The card trend field is not used as their comparison.",
+      "source_scope": "Keep the source metric definitions; this read does not independently verify its denominator or historical snapshot completeness.",
+      "snapshot_only": "Current snapshot only; no opening snapshot was fetched. Normal device status does not prove an inspection was completed.",
+      "visible_list": "Counts refer only to the returned visible records. No total/pagination proof was provided. Current states are not period-completion or launch events.",
+      "archive_scope": "Archived team report scope; do not mix lifetime stock with the period-project set. No separate previous report was fetched.",
+      "usage_scope": "Platform-wide monthly report; monetary values are point-conversion equivalents, not actual invoices. Snapshot time is retained. Token totals were not independently obtained from this page.",
+      "guidance": "Use only these freshly fetched metrics. State each source period and limitation; never mix scopes or invent missing values/causes. Give one concise overview, then finish. Missing fields do not require user confirmation or extra queries. Custom dates, detailed checks and causal analysis remain normal expert work.",
+      "approval_required": "This client requires tool approvals. Use ordinary expert collaboration so each approval remains enforced.",
+      "routing": "This team has a real-time quick-overview profile. For a simple default recent-department overview, call team_overview ONCE first, then give one concise answer from that result only. Do not list experts, create tasks, poll old goals, fetch more data, or request a decide/needs_user continuation for this quick path. Each source supplies its own period and limitations; explicitly report missing fields and finish. Old task rooms and past figures are background only. For a specified custom date, detailed verification, causal analysis, coding or writing, keep normal expert delegation. An unavailable profile with fallback_to_experts=true may use normal collaboration; do not work around denied source access. Filtered requests, attachments, or a reference to an earlier specific scope also use ordinary collaboration.",
+      "month_incomplete": "The current calendar month is still in progress and the report may be a delayed snapshot. Do not treat it as a complete month or directly infer a full-month growth rate.",
+      "final_briefing": "This is the final analysis of one real-time quick overview. The projected request contains only the current user question and the current tool result; old task reports must not be used to fill gaps. State the source periods and missing fields. Give one short conclusion and concise lines for the sources, avoid causal speculation and additional decisions, then finish normally. No extra tools, task creation, or decide continuation is needed. The tool reads systems and does not represent independent expert reviews.",
+      "unknown_source": "Unavailable source"
+    }
   },
   "conversation_mode": {
     "plan_ready": "Plan saved at `{path}`. Reply “execute the plan” to run it, or keep editing in Plan mode.",

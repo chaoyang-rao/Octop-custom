@@ -771,6 +771,11 @@ class OctopServer:
 
         company_mcp = sync_for(self)
         registry.set_enterprise_mcp_authorizer(company_mcp.check_call)
+        from octop.infra.connectors.team_overview import TeamOverviewReader
+
+        task_manager.set_overview_reader(
+            TeamOverviewReader(services.repos, registry.teams, config, company_mcp.check_call)
+        )
         if (
             self._serve_background
             and config.enterprise_authority_url
