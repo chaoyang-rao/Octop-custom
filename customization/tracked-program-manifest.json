@@ -2,8 +2,8 @@
   "schema_version": 1,
   "upstream_tag": "v1.0.3b3",
   "upstream_commit": "4811eb45996169e86006db1b6451264ff4758223",
-  "program_files": 2633,
-  "changed_program_files": 714,
+  "program_files": 2634,
+  "changed_program_files": 715,
   "files": [
     {
       "path": "octop/__init__.py",
@@ -745,7 +745,7 @@
     },
     {
       "path": "octop/api/routers/health.py",
-      "sha256": "5a01761dce94922fb9912d0290c685f280f7280b03fc633fb30ec3ea0fad183b",
+      "sha256": "6a1461b9a696d125728d64f971c9123aa777d69fc4c6ef74ac34771019cec307",
       "upstream_program_sha256": "663f856556eb5222d6d5f5bf3e97ca96f1acb2d2584d47b6070877699a1f751b",
       "changed_from_saved_original": true
     },
@@ -12847,7 +12847,7 @@
     },
     {
       "path": "octop/infra/tasks/manager.py",
-      "sha256": "83ead1769b6c4d6244b6897ed3c1e04cddb3cb6642ba982501a5241ce9eaf7f7",
+      "sha256": "b9dbe88e5cffdd54346ea8ec7925c17cdbca55aa85f44fe3685c0f1fbeaff43a",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
@@ -12855,6 +12855,12 @@
       "path": "octop/infra/tasks/models.py",
       "sha256": "773a12510354f5484fcbc6c04123edc7a84a4e90aa7f0171f1c1a4e6bb0c270e",
       "upstream_program_sha256": null,
+      "changed_from_saved_original": true
+    },
+    {
+      "path": "octop/infra/tasks/parallelism.py",
+      "upstream_program_sha256": null,
+      "sha256": "e1f906a5fa5d729d19fb3b879feb31c0aa00467b1800a87d0f1b676188c4cb7d",
       "changed_from_saved_original": true
     },
     {
