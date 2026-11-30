@@ -745,7 +745,7 @@
     },
     {
       "path": "octop/api/routers/health.py",
-      "sha256": "b8d883d9db78668db2ab2a110793ba2337b63c6244895124e966476c1eeda25c",
+      "sha256": "17547ce700d85ec6fce9e66013aea445f6ff2f4745352fe269586b5a7cf892ec",
       "upstream_program_sha256": "663f856556eb5222d6d5f5bf3e97ca96f1acb2d2584d47b6070877699a1f751b",
       "changed_from_saved_original": true
     },
@@ -6277,7 +6277,7 @@
     },
     {
       "path": "octop/i18n/en.json",
-      "sha256": "77e49d9b9226577a501a5fac8c9b44e4363fdeb20fbf60561adb161a7c3e34db",
+      "sha256": "471353ca2e257eaddedb7d86f9523d487abe1e6ed74c122b2d171e422947bc94",
       "upstream_program_sha256": "e2d96a5cdb9d22efa59f3b73824e8510fc87490d1c5a32926c5041796895d9b1",
       "changed_from_saved_original": true
     },
@@ -6289,7 +6289,7 @@
     },
     {
       "path": "octop/i18n/zh.json",
-      "sha256": "87eb1b7a6f7d8ff84ecee8aafd0f02f4ec285bb777aed24d38b12bbe96650346",
+      "sha256": "f2af95637a63cde18ecefd0e11b9614e47e9228a20869fd0d0858e789ed2392c",
       "upstream_program_sha256": "c358a60eb6adbd6163e7dfb50f28a31cf53041f6c14d78b349e229c9d7f3566d",
       "changed_from_saved_original": true
     },
@@ -10753,7 +10753,7 @@
     },
     {
       "path": "octop/infra/connectors/overview_data.py",
-      "sha256": "fb6b80c47ab29e62954b1759a2e2ef4a1fbd46719387edbdd89ad6e37345a61d",
+      "sha256": "813444b01747025c14216c8513395b1b4f61cec2fc604a8d89ecba3effbd7a21",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
@@ -12919,7 +12919,7 @@
     },
     {
       "path": "octop/infra/tasks/tools.py",
-      "sha256": "6a1ee7a3bba1dc4ec487a21333687d6044f59ff4a7a9d5ed18aa9a395272cb72",
+      "sha256": "dacf928a4158208231a936cd4d31e6c224fdcbcfbf34433c28d03d6de2f7b9da",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },

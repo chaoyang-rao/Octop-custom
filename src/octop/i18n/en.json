@@ -1055,7 +1055,8 @@
       "routing": "This team has a real-time quick-overview profile. For a simple default recent-department overview, call team_overview ONCE first, then give one concise answer from that result only. Do not list experts, create tasks, poll old goals, fetch more data, or request a decide/needs_user continuation for this quick path. Each source supplies its own period and limitations; explicitly report missing fields and finish. Old task rooms and past figures are background only. For a specified custom date, detailed verification, causal analysis, coding or writing, keep normal expert delegation. An unavailable profile with fallback_to_experts=true may use normal collaboration; do not work around denied source access. Filtered requests, attachments, or a reference to an earlier specific scope also use ordinary collaboration.",
       "month_incomplete": "The current calendar month is still in progress and the report may be a delayed snapshot. Do not treat it as a complete month or directly infer a full-month growth rate.",
       "final_briefing": "This is the final analysis of one real-time quick overview. The projected request contains only the current user question and the current tool result; old task reports must not be used to fill gaps. State the source periods and missing fields. Give one short conclusion and concise lines for the sources, avoid causal speculation and additional decisions, then finish normally. No extra tools, task creation, or decide continuation is needed. The tool reads systems and does not represent independent expert reviews.",
-      "unknown_source": "Unavailable source"
+      "unknown_source": "Unavailable source",
+      "output_limit": "This source overview exceeds the response budget and is unavailable for this run; metrics were not truncated or replaced with zero."
     }
   },
   "conversation_mode": {

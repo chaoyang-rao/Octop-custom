@@ -28,6 +28,34 @@ OverviewKind = Literal[
 ]
 Call = Callable[[str, dict[str, Any]], Awaitable[Any]]
 _MAX_RESULT_CHARS = 1_000_000
+_OVERVIEW_TOOL_CHARS = 7800
+
+
+def overview_tool_json(payload: dict[str, Any], locale: str) -> str:
+    """Keep complete JSON below the runtime's 8,000-character tool limit."""
+
+    def encode() -> str:
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+    encoded = encode()
+    if payload.get("mode") != "realtime_team_overview":
+        return encoded
+    while len(encoded) > _OVERVIEW_TOOL_CHARS:
+        available = [s for s in payload["sources"] if s.get("status") == "available"]
+        if not available:
+            raise ValueError("Overview envelope exceeds its bounded source profile")
+        largest = max(available, key=lambda s: len(json.dumps(s, ensure_ascii=False)))
+        replacement = {
+            "agent_id": largest["agent_id"],
+            "source": largest["source"],
+            "status": "unavailable",
+            "metrics": {},
+            "warnings": [tr("teams.overview.output_limit", locale)],
+        }
+        payload["sources"][payload["sources"].index(largest)] = replacement
+        payload["status"] = "partial"
+        encoded = encode()
+    return encoded
 
 
 class OverviewSource(BaseModel):
@@ -192,7 +220,20 @@ async def collect_source(
             },
         )
         result["metrics"] = [
-            group
+            {
+                "endType": group["metrics"][0]["endType"],
+                **{
+                    field: [
+                        {
+                            key: value
+                            for key, value in metric.items()
+                            if key not in {"precision", "endType"} and (key != "reason" or value)
+                        }
+                        for metric in group.get(field, [])
+                    ]
+                    for field in ("metrics", "comparisonMetrics")
+                },
+            }
             for group in data["data"]["groups"]
             if group.get("metrics") and group["metrics"][0].get("endType") in {"b", "c"}
         ]

@@ -20,6 +20,7 @@ from octop.infra.agents.middleware.task_dispatch import (
     TaskDispatchMiddleware,
     _quick_overview_messages,
 )
+from octop.infra.connectors.overview_data import overview_tool_json
 from octop.infra.errors import OctopError
 from octop.infra.tasks.models import CodingTaskSpec, TaskCreate
 from octop.infra.tasks.rooms import TaskRooms, discussion_messages
@@ -50,6 +51,44 @@ def test_quick_overview_projects_current_evidence_without_mutating_history(monke
     assert len(request.messages) == 5
     call.tool_calls.append({"name": "another_tool", "args": {}, "id": "other"})
     assert _quick_overview_messages(request) is None
+
+
+async def test_overview_json_survives_real_tool_output_limit_and_enables_projection():
+    from octop_harness.middleware.tool_failbreak import ToolFailbreakMiddleware
+
+    payload = {
+        "mode": "realtime_team_overview",
+        "status": "ok",
+        "sources": [
+            {"agent_id": "b", "source": "B/C", "status": "available", "metrics": {"b": 40, "c": 2}},
+            {
+                "agent_id": "large",
+                "source": "Oversized",
+                "status": "available",
+                "metrics": {"notes": "x" * 12000},
+            },
+        ],
+    }
+    encoded = overview_tool_json(payload, "en")
+    question = HumanMessage("Recent department overview")
+    call = AIMessage("", tool_calls=[{"name": "team_overview", "args": {}, "id": "quick"}])
+
+    async def handler(_):
+        return ToolMessage(encoded, name="team_overview", tool_call_id="quick")
+
+    result = await ToolFailbreakMiddleware().awrap_tool_call(
+        SimpleNamespace(tool_call=call.tool_calls[0]), handler
+    )
+    assert isinstance(result, ToolMessage)
+    data = json.loads(result.content)
+    assert data["sources"][0]["metrics"] == {"b": 40, "c": 2}
+    assert data["sources"][1]["status"] == "unavailable"
+    assert data["status"] == "partial" and len(encoded) <= 7800
+    request = ModelRequest(
+        model=FakeListChatModel(responses=["unused"]),
+        messages=[HumanMessage("Old report"), question, call, result],
+    )
+    assert _quick_overview_messages(request) == [question, call, result]
 
 
 @pytest.mark.parametrize(

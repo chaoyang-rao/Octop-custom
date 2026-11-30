@@ -14,6 +14,7 @@ from langgraph.prebuilt import InjectedState
 
 from octop.i18n import tr
 from octop.infra.agents.teams.primary import current_primary_room, request_user_id
+from octop.infra.connectors.overview_data import overview_tool_json
 from octop.infra.errors import OctopError
 from octop.infra.tasks.models import CodingTaskSpec, TaskCreate, TaskOptions
 from octop.infra.tasks.scope import current_coordinator_scope
@@ -250,7 +251,7 @@ def build_expert_task_tools(
             if primary is None or primary.agent_id != actor:
                 raise ValueError("overview_primary")
             result = await manager.read_team_overview(user_id, room.team_id, locale)
-            return json.dumps(result, ensure_ascii=False)
+            return overview_tool_json(result, locale)
         except OctopError as exc:
             return json.dumps(exc.to_envelope(locale=locale), ensure_ascii=False)
         except ValueError:
