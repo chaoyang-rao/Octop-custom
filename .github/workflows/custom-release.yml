@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261201.1"
+        default: "custom-1.0.3b3-20261201.2"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261201.1' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261201.2' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -502,7 +502,7 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 120101 / 哆啦 0.10.19。新增按团队配置的实时快速概览：程序使用当前成员既有授权，并行读取各系统现有摘要接口，保留统计期、对照期、快照和缺项，再由主持人集中分析。普通概览减少逐专家多轮模型调用；自定义日期、明细核对、原因分析及写入任务继续使用原专家协作。来源读取有界，撤权、成员变更和凭据变更会拒绝返回失效数据；需要逐项工具审批的客户端保留普通执行路径，不绕过审批。默认仅在已配置的团队启用，不扩大业务权限。
+          Octop Custom 120102 / 哆啦 0.10.20。修复实时概览输出被通用长度上限截断的问题：压紧重复字段并保证返回完整JSON，保留B/C本期和上期分子分母及统计口径，让最后一次统一分析使用本轮精简上下文；超长来源明确标缺，不截坏JSON。新增按团队配置的实时快速概览：程序使用当前成员既有授权，并行读取各系统现有摘要接口，保留统计期、对照期、快照和缺项，再由主持人集中分析。普通概览减少逐专家多轮模型调用；自定义日期、明细核对、原因分析及写入任务继续使用原专家协作。来源读取有界，撤权、成员变更和凭据变更会拒绝返回失效数据；需要逐项工具审批的客户端保留普通执行路径，不绕过审批。默认仅在已配置的团队启用，不扩大业务权限。
 
           原型实时取数和一次总结合计约34秒，仅作为可行性参考，正式客户端耗时需按实际模型与接口核验；不宣称所有业务数据完整或已对账。
 
