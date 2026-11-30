@@ -10,7 +10,8 @@ $startup = [Diagnostics.Stopwatch]::StartNew()
 $app = Start-Process -FilePath $exe -PassThru
 try {
   $health = $null
-  for ($i=0; $i -lt 240; $i++) {
+  # First launch unpacks the full runtime before the engine's own health wait begins.
+  for ($i=0; $startup.Elapsed.TotalSeconds -lt 300; $i++) {
     Start-Sleep -Milliseconds 500
     if ($app.HasExited) { throw 'Installed Dora exited before readiness' }
     if ($i -eq 119) {
@@ -23,7 +24,7 @@ try {
       if ($health.companion -and $health.instance) { break }
     } catch { }
   }
-  if (!$health.companion) { throw 'Installed engine did not become ready' }
+  if (!$health.companion) { throw 'Installed engine did not become ready within five minutes' }
   $startupSeconds = [Math]::Round($startup.Elapsed.TotalSeconds, 2)
   Copy-Item (Join-Path $companionHome 'Logs\dora.log') (Join-Path $build '..\windows-installed-dora.log')
   $app.Refresh()
