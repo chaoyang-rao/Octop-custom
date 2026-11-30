@@ -15,8 +15,8 @@ try {
     Start-Sleep -Milliseconds 500
     if ($app.HasExited) { throw 'Installed Dora exited before readiness' }
     if ($i -eq 119) {
-      $files = @(Get-ChildItem (Join-Path $companionHome 'Engine') -Recurse -File -ErrorAction SilentlyContinue).Count
-      Write-Host "Startup at $($startup.Elapsed.TotalSeconds) seconds: $files engine files"
+      $phase = Get-Content (Join-Path $companionHome 'Logs\dora.log') -Tail 1 -ErrorAction SilentlyContinue
+      Write-Host "Startup at $($startup.Elapsed.TotalSeconds) seconds: $phase"
     }
     try {
       $port = [int](Get-Content (Join-Path $companionHome 'port') -Raw)
