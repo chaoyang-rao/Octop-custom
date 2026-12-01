@@ -12871,7 +12871,7 @@
     },
     {
       "path": "octop/infra/tasks/overview.py",
-      "sha256": "2a65bc692b2882e8e4ae6e776c6ad29246dbd374f69b624503eef2093460c95a",
+      "sha256": "e9ca92c84e4c293402162ce29d4c75bb072f2a47d26e6a8b9c76f5fccc23419f",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },

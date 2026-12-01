@@ -514,3 +514,59 @@ async def test_live_pending_status_is_owner_scoped_and_respects_ready(discussion
             (first["scope_id"],),
         )
     assert not await AgentManager._shared_discussion_pending(agent_manager, owner)
+
+
+@pytest.mark.parametrize("new_state", ["queued", "failed"])
+async def test_unfinished_new_reply_does_not_erase_the_peers_published_first_view(
+    discussion, new_state
+):
+    from octop.infra.tasks.models import TaskCreate
+
+    e = discussion
+    first = await e.manager.start_overview_discussion(**e.kwargs)
+    statement = "Actual first expert view. Are the supplier denominators comparable?"
+    for t in first["tasks"]:
+        e.repos.task_repo.transition(
+            t["task_id"],
+            expected={"queued"},
+            state="completed",
+            action="test-finish",
+            fields={
+                "result": json.dumps(
+                    {"public_summary": statement if t["agent_id"] == "a" else "A real other view."}
+                )
+            },
+        )
+    raw = json.dumps(
+        {"kind": "overview_reply", "question": "Please clarify the first view", "reply_to": "b"}
+    )
+    text, options = reply_task(e.manager, first["scope_id"], "a", raw, "en")
+    pending = await e.manager.enqueue(
+        e.uid,
+        TaskCreate(
+            agent_id="a",
+            title="A reply in progress",
+            prompt=text,
+            origin_thread_id=e.origin,
+            options=options,
+        ),
+        request_key="unfinished-reply",
+        coordination=e.coordination,
+    )
+    if new_state == "failed":
+        e.repos.task_repo.transition(
+            pending.task_id,
+            expected={"queued"},
+            state="failed",
+            action="test-failed",
+            fields={"result": "Model service failed."},
+        )
+    text, _ = reply_task(
+        e.manager,
+        first["scope_id"],
+        "b",
+        json.dumps({"kind": "overview_reply", "question": "Respond to A", "reply_to": "a"}),
+        "en",
+    )
+    quoted = json.loads(json.loads(text)["materials"][1])["reply_to"]
+    assert quoted["public_statement"] == statement
