@@ -107,12 +107,17 @@ def reply_task(
     members = manager._repos.task_coordination_repo.members(scope_id)
     quote: dict[str, Any] = {"role": "moderator"}
     for member in members:
+        if member["state"] != "completed":
+            continue
         actor = manager._repos.agent_repo.get(member["agent_id"])
         if actor is not None and request.get("reply_to") in {actor.agent_id, actor.name}:
+            statement = member_summary(str(member.get("result") or ""))
+            if not statement:
+                continue
             quote = {
                 "agent_id": actor.agent_id,
                 "name": actor.name,
-                "public_statement": member_summary(str(member.get("result") or "")),
+                "public_statement": statement,
             }
     question = dumps({"question": request["question"], "reply_to": quote})
     for member in reversed(members):
