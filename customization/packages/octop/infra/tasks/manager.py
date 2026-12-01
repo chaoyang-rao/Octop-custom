@@ -128,6 +128,11 @@ class TaskManager:
             return {"status": "unavailable", "message": tr("teams.overview.not_configured", locale)}
         return await self._overview_reader.read(user_id, team_id, locale)
 
+    async def start_overview_discussion(self, **kwargs: Any) -> dict[str, Any]:
+        from octop.infra.tasks.overview import start_discussion
+
+        return await start_discussion(self, **kwargs)
+
     def _error(self, key: str, *, user_id: int | None = None, status: int = 400) -> OctopError:
         locale = self._locales.get(user_id or 0, DEFAULT_LOCALE)
         return OctopError(
@@ -237,6 +242,13 @@ class TaskManager:
                     user_id,
                     body.origin_thread_id,
                 )
+                if (
+                    bound_scope
+                    and coordination.get("fresh_overview") is True
+                    and bound_scope["scope_id"] != coordination.get("scope_id")
+                    and bound_scope["state"] in {"idle", "stopped", "interrupted"}
+                ):
+                    bound_scope = None
                 if bound_scope and await self._room_parent_current(bound_scope):
                     if await asyncio.to_thread(self._scope_approval_paused, bound_scope):
                         raise self._error("coordination_source_busy", user_id=user_id, status=409)

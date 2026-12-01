@@ -152,6 +152,33 @@ def build_expert_task_tools(
                 key = hashlib.sha256(
                     json.dumps([user_id, actor, origin, turn, tool_call_id]).encode()
                 ).hexdigest()
+                options = TaskOptions()
+                discussion_scope = (
+                    context.scope_id
+                    if matched and context is not None
+                    else room_scope["scope_id"]
+                    if room_scope is not None
+                    else None
+                )
+                if discussion_scope is not None and coding is None:
+                    from octop.infra.tasks.overview import pending_first_review, reply_task
+
+                    shared = await asyncio.to_thread(
+                        reply_task, manager, discussion_scope, agent_id, prompt, locale
+                    )
+                    if shared is not None:
+                        pending = await asyncio.to_thread(
+                            pending_first_review, manager, discussion_scope
+                        )
+                        if pending is not None:
+                            result = await manager.public_task(pending, detail=False)
+                            result.update(
+                                question_for=agent_id,
+                                discussion_question_deferred=True,
+                                message=tr("teams.overview.discussion_first_round_pending", locale),
+                            )
+                            return json.dumps(result, ensure_ascii=False)
+                        prompt, options = shared
                 row = await manager.enqueue(
                     user_id,
                     TaskCreate(
@@ -162,7 +189,7 @@ def build_expert_task_tools(
                         coding=CodingTaskSpec.model_validate(coding)
                         if coding is not None
                         else None,
-                        options=TaskOptions(),
+                        options=options,
                     ),
                     request_key=key,
                     coordination=(
@@ -217,16 +244,19 @@ def build_expert_task_tools(
                 {"error": tr("tasks.errors.dispatch_context", locale)}, ensure_ascii=False
             )
 
-    async def team_overview() -> str:
-        """Fetch this team's configured recent business overview in parallel, without expert/model loops.
+    async def team_overview(
+        tool_call_id: Annotated[str, InjectedToolCallId] = "",
+        state: Annotated[dict[str, Any] | None, InjectedState] = None,
+    ) -> str:
+        """Start a real expert discussion with one shared real-time business-data fetch.
 
-        Use once for a simple default recent-department overview, then summarize the returned
-        data directly. It reads existing member-authorized systems in real time and returns
-        compact metrics with each system's own period, comparison and missing-data warnings.
-        It creates no expert tasks and grants no new access. Never replace missing values with
-        old chat figures. Missing fields are a valid completed overview; do not wait for an
-        interface-development decision. For explicit custom dates, details, causal investigation,
-        full verification or writing work, use normal expert delegation instead.
+        Use once for a default recent-department overview. It reads existing authorized
+        systems and starts each participating expert's independent short review using the
+        returned evidence, without repeating the business queries. Members speak as themselves.
+        Wait for their real reports; clarify actual disagreements and user followups before
+        the primary's final synthesis. Do not create a duplicate first round or impersonate
+        expert replies. Each source retains its own periods, comparisons and missing fields.
+        Explicit custom dates, deeper investigation and writing still use normal delegation.
         """
         cfg = dict(get_config().get("configurable") or {})
         locale = str(cfg.get("locale") or DEFAULT_LOCALE)
@@ -250,7 +280,17 @@ def build_expert_task_tools(
             primary = await asyncio.to_thread(teams.primary_expert_for_user, user_id)
             if primary is None or primary.agent_id != actor:
                 raise ValueError("overview_primary")
-            result = await manager.read_team_overview(user_id, room.team_id, locale)
+            coordination = _source_scope(user_id, room.thread_id, state)
+            if not tool_call_id or coordination is None:
+                raise ValueError("overview_turn")
+            result = await manager.start_overview_discussion(
+                user_id=user_id,
+                team_id=room.team_id,
+                primary_id=actor,
+                thread_id=room.thread_id,
+                coordination=coordination,
+                locale=locale,
+            )
             return overview_tool_json(result, locale)
         except OctopError as exc:
             return json.dumps(exc.to_envelope(locale=locale), ensure_ascii=False)

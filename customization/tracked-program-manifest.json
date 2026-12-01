@@ -745,7 +745,7 @@
     },
     {
       "path": "octop/api/routers/health.py",
-      "sha256": "17547ce700d85ec6fce9e66013aea445f6ff2f4745352fe269586b5a7cf892ec",
+      "sha256": "c97ff13177bc308750b5d3027da5fe5eb324d7334dcf118c1f99b1d6a86b7b32",
       "upstream_program_sha256": "663f856556eb5222d6d5f5bf3e97ca96f1acb2d2584d47b6070877699a1f751b",
       "changed_from_saved_original": true
     },
@@ -6277,7 +6277,7 @@
     },
     {
       "path": "octop/i18n/en.json",
-      "sha256": "471353ca2e257eaddedb7d86f9523d487abe1e6ed74c122b2d171e422947bc94",
+      "sha256": "c7aeb817be5d0c67b30f68714ab1a4e6370fd7ba02ca08dc0a3036e3d6acaaf7",
       "upstream_program_sha256": "e2d96a5cdb9d22efa59f3b73824e8510fc87490d1c5a32926c5041796895d9b1",
       "changed_from_saved_original": true
     },
@@ -6289,7 +6289,7 @@
     },
     {
       "path": "octop/i18n/zh.json",
-      "sha256": "f2af95637a63cde18ecefd0e11b9614e47e9228a20869fd0d0858e789ed2392c",
+      "sha256": "1eea41baba15a3d7851fe49d9b5aa3ac731a2a13a3b2b52b81e45f070505c718",
       "upstream_program_sha256": "c358a60eb6adbd6163e7dfb50f28a31cf53041f6c14d78b349e229c9d7f3566d",
       "changed_from_saved_original": true
     },
@@ -6451,7 +6451,7 @@
     },
     {
       "path": "octop/infra/agents/manager.py",
-      "sha256": "7a354a0b83246b546f4c81fdd1cdb3e1c7b9249193dc5be28a23b09ddb2124d6",
+      "sha256": "92ecabcca7b88609074ceb8ffb0efdb6837f2d2d74718d54dfb177bb1e4e3a24",
       "upstream_program_sha256": "1b5b79ef99271e81687de055fecd3730974b08a529182d8e58c70a492ce73fdd",
       "changed_from_saved_original": true
     },
@@ -6571,7 +6571,7 @@
     },
     {
       "path": "octop/infra/agents/middleware/task_dispatch.py",
-      "sha256": "75bcd0e59c2ab3b74bb861e4cad06e36988671ce618a6e3d2ba776bec16a88fe",
+      "sha256": "20d0b5cd15ccf92dc1a925b8da015514fe87e28f4db3f90046cffddd1b4be421",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
@@ -9823,7 +9823,7 @@
     },
     {
       "path": "octop/infra/agents/teams/dialogue.py",
-      "sha256": "ef995b07e67957c5580bc89ec4eee89a3072cd7ff62ad464dd8217380c01a61d",
+      "sha256": "338d0e94783811d5c12a5c1fd93454d88569b610e50dc4d8e771852a7fb58326",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
@@ -12859,13 +12859,19 @@
     },
     {
       "path": "octop/infra/tasks/manager.py",
-      "sha256": "001104f23f9591bfd03944f391533054e8d5b784eee7ea179d233a049f2fb329",
+      "sha256": "07d3a28c39fca7bbb9c1b288a630c17c380a00f71902ae28189048b5ca7ff0c6",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
     {
       "path": "octop/infra/tasks/models.py",
       "sha256": "773a12510354f5484fcbc6c04123edc7a84a4e90aa7f0171f1c1a4e6bb0c270e",
+      "upstream_program_sha256": null,
+      "changed_from_saved_original": true
+    },
+    {
+      "path": "octop/infra/tasks/overview.py",
+      "sha256": "2a65bc692b2882e8e4ae6e776c6ad29246dbd374f69b624503eef2093460c95a",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
@@ -12895,7 +12901,7 @@
     },
     {
       "path": "octop/infra/tasks/rooms.py",
-      "sha256": "18004e7bd96ffb3a7f5b73f15b99276dd07edf93353deb38b8e27670b61310c6",
+      "sha256": "f383e8e2551342e6a831ec8a8af4337781f30e0a39b2877f8146ef7e2f6b3baa",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
@@ -12919,7 +12925,7 @@
     },
     {
       "path": "octop/infra/tasks/tools.py",
-      "sha256": "dacf928a4158208231a936cd4d31e6c224fdcbcfbf34433c28d03d6de2f7b9da",
+      "sha256": "6b141fee30947238cb8cf4a0437f02cf66bc1f3373d20b8d99a07d3f2145676d",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
