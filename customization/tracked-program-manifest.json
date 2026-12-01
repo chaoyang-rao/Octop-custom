@@ -6277,7 +6277,7 @@
     },
     {
       "path": "octop/i18n/en.json",
-      "sha256": "a550e84be45b665958585dfc64edc4c10be381b71b555b58db2afeba25df413a",
+      "sha256": "c7aeb817be5d0c67b30f68714ab1a4e6370fd7ba02ca08dc0a3036e3d6acaaf7",
       "upstream_program_sha256": "e2d96a5cdb9d22efa59f3b73824e8510fc87490d1c5a32926c5041796895d9b1",
       "changed_from_saved_original": true
     },
@@ -6289,7 +6289,7 @@
     },
     {
       "path": "octop/i18n/zh.json",
-      "sha256": "2b1ffc7b550b9cd9bcadaf76ace6f821fd001c7ac84944bcf351f847428d2da3",
+      "sha256": "1eea41baba15a3d7851fe49d9b5aa3ac731a2a13a3b2b52b81e45f070505c718",
       "upstream_program_sha256": "c358a60eb6adbd6163e7dfb50f28a31cf53041f6c14d78b349e229c9d7f3566d",
       "changed_from_saved_original": true
     },
