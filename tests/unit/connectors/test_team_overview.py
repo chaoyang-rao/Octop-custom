@@ -221,33 +221,48 @@ async def test_disabled_owner_is_denied_before_source_queries(overview):
 
 
 async def test_quick_tool_requires_authenticated_primary_room(setup, monkeypatch):
+    from langchain_core.messages import HumanMessage
+
     from octop.infra.agents.teams.primary import PrimaryRoom, primary_room_scope
     from octop.infra.tasks.tools import build_expert_task_tools
 
     e = setup
     reader = SimpleNamespace(read=AsyncMock(return_value={"status": "ok", "sources": []}))
     e.manager.set_overview_reader(reader)
+    e.manager.start_overview_discussion = AsyncMock(return_value={"status": "pending"})
     teams = SimpleNamespace(primary_expert_for_user=lambda _: e.repos.agent_repo.get("a"))
     cfg = {"agent_id": "a", "user": str(e.uid), "thread_id": "room", "locale": "en"}
     monkeypatch.setattr("octop.infra.tasks.tools.get_config", lambda: {"configurable": cfg})
     tool = build_expert_task_tools(lambda: e.manager, e.repos, teams)[1]
     assert tool.name == "team_overview" and not tool.tool_call_schema.model_fields
-    denied = json.loads(await tool.ainvoke({}))
+
+    async def invoke():
+        response = await tool.ainvoke(
+            {
+                "type": "tool_call",
+                "id": "overview",
+                "name": "team_overview",
+                "args": {"state": {"messages": [HumanMessage("Recent overview", id="question")]}},
+            }
+        )
+        return json.loads(response.content)
+
+    denied = await invoke()
     assert "error" in denied
     with primary_room_scope(PrimaryRoom("team", "a", "room", e.uid)):
-        allowed = json.loads(await tool.ainvoke({}))
-        assert allowed["status"] == "ok"
+        allowed = await invoke()
+        assert allowed["status"] == "pending"
         for mode in ["ask", "plan"]:
             cfg["conversation_mode"] = mode
-            assert "error" in json.loads(await tool.ainvoke({}))
+            assert "error" in await invoke()
         cfg["conversation_mode"] = "craft"
         cfg["user"] = str(e.other)
-        denied = json.loads(await tool.ainvoke({}))
+        denied = await invoke()
         assert "error" in denied
-    reader.read.assert_awaited_once_with(e.uid, "team", "en")
+    e.manager.start_overview_discussion.assert_awaited_once()
+    assert e.manager.start_overview_discussion.call_args.kwargs["user_id"] == e.uid
     e.manager.replace_repos(e.repos)
     cfg["user"] = str(e.uid)
-    with primary_room_scope(PrimaryRoom("team", "a", "room", e.uid)):
-        unavailable = json.loads(await tool.ainvoke({}))
+    unavailable = await e.manager.read_team_overview(e.uid, "team", "en")
     assert unavailable["status"] == "unavailable"
-    reader.read.assert_awaited_once()
+    reader.read.assert_not_awaited()

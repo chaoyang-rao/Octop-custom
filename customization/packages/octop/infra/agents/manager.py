@@ -2202,6 +2202,24 @@ class AgentManager:
         primary = teams.primary_for_team(agent_id) if teams is not None else None
         return primary.agent_id if primary is not None else agent_id
 
+    async def _shared_discussion_pending(self, room: Any) -> bool:
+        manager = getattr(self, "_task_manager", None)
+        if manager is None or room.user_id is None:
+            return False
+        from octop.infra.tasks.overview import shared_scope
+
+        def pending() -> bool:
+            scope = manager._repos.task_coordination_repo.scope_for_room(
+                room.user_id, room.thread_id
+            )
+            return bool(
+                scope is not None
+                and scope["state"] in {"pending", "running", "needs_user"}
+                and shared_scope(manager, scope["scope_id"])
+            )
+
+        return await asyncio.to_thread(pending)
+
     async def _primary_for_room(self, agent_id: str) -> Any:
         teams = getattr(self, "_teams", None)
         if teams is None:
@@ -2254,6 +2272,7 @@ class AgentManager:
                         room=room,
                         inbox=self._harness_manager.team.inbox if self._harness_manager else None,
                         config=req["configurable"],
+                        discussion_pending=lambda: self._shared_discussion_pending(room),
                         locale=resolve_user_locale(
                             user_repo=self._repos.user_repo, user_id=user_id or 0
                         ),
@@ -2353,6 +2372,7 @@ class AgentManager:
                             room=room,
                             inbox=self._harness_manager.team.inbox,
                             config=req["configurable"],
+                            discussion_pending=await self._shared_discussion_pending(room),
                             locale=resolve_user_locale(
                                 user_repo=self._repos.user_repo, user_id=room.user_id or 0
                             ),
@@ -2420,6 +2440,7 @@ class AgentManager:
                             room=room,
                             inbox=self._harness_manager.team.inbox,
                             config={},
+                            discussion_pending=lambda: self._shared_discussion_pending(room),
                             locale=resolve_user_locale(
                                 user_repo=self._repos.user_repo, user_id=room.user_id or 0
                             ),

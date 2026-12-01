@@ -597,6 +597,8 @@ class TaskRooms:
                 )
 
     async def _sync(self, scope: dict[str, Any], room: dict[str, Any]) -> bool:
+        from octop.infra.tasks.overview import review_evidence
+
         if not room.get("agent_id") or not room.get("thread_id"):
             return False
         complete = True
@@ -667,7 +669,9 @@ class TaskRooms:
                     "octop_task_room_event": True,
                 },
             )
-            if not await self._append(scope, room["agent_id"], room["thread_id"], [assignment]):
+            if review_evidence(actual_task) is None and not await self._append(
+                scope, room["agent_id"], room["thread_id"], [assignment]
+            ):
                 return False
             if item.get("thread_id") and item["state"] not in {"running", "queued", "paused"}:
                 copied = await self._copy(

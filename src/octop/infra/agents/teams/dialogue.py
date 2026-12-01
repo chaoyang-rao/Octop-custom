@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import SimpleNamespace
@@ -40,6 +40,7 @@ def member_summary(text: str, limit: int = 120) -> str:
     except (ValueError, RecursionError):
         packet = None
     public_fields = list(re.finditer(r'(?<!\\)"public_summary"\s*:\s*', raw))
+    explicit = bool(public_fields)
     if public_fields:
         try:
             value, _ = json.JSONDecoder().raw_decode(raw[public_fields[-1].end() :])
@@ -60,7 +61,8 @@ def member_summary(text: str, limit: int = 120) -> str:
     ]
     lines = [line for line in lines if line and not line.startswith(("```", "|", "<!--"))]
     raw = " ".join(lines)
-    sentence = re.split(r"(?<=[。！？!?])\s*", raw, maxsplit=1)[0].strip()
+    sentences = re.split(r"(?<=[。！？!?])\s*", raw)
+    sentence = "".join(sentences[:3]).strip() if explicit else sentences[0].strip()
     return sentence if len(sentence) <= limit else sentence[: limit - 1].rstrip() + "…"
 
 
@@ -127,6 +129,7 @@ async def public_host_frames(
     inbox: Any,
     config: dict[str, Any],
     locale: str,
+    discussion_pending: Callable[[], Awaitable[bool]] | None = None,
 ) -> AsyncIterator[Any]:
     """Project only conversation; never publish a host's working transcript."""
     text: list[str] = []
@@ -186,6 +189,7 @@ async def public_host_frames(
         config=config,
         locale=locale,
         fallback="".join(text).strip(),
+        discussion_pending=await discussion_pending() if discussion_pending is not None else False,
     )
     if public is None:
         return
@@ -213,6 +217,7 @@ def public_host_message(
     config: dict[str, Any],
     locale: str,
     fallback: str = "",
+    discussion_pending: bool = False,
 ) -> AIMessage | None:
     current: list[Any] = []
     for message in messages:
@@ -227,6 +232,9 @@ def public_host_message(
     elif summary is not None:
         body = summary["summary"] or _answer_text(current)
         final = True
+    elif discussion_pending:
+        body = _answer_text(current) or fallback
+        final = False
     else:
         body = _answer_text(current)
         body = body or (fallback if not messages else "")
@@ -268,6 +276,7 @@ def _answer_text(messages: list[Any]) -> str:
 
 def _task_decisions(messages: list[Any]) -> tuple[bool, dict[str, str] | None]:
     calls: dict[str, dict[str, Any]] = {}
+    overviews: set[str] = set()
     created = False
     summary = None
     for message in messages:
@@ -280,8 +289,11 @@ def _task_decisions(messages: list[Any]) -> tuple[bool, dict[str, str] | None]:
         for call in field("tool_calls", []) or []:
             if call.get("name") == "expert_tasks":
                 calls[str(call.get("id") or "")] = call.get("args") or {}
-        arguments = calls.get(str(field("tool_call_id") or ""))
-        if not arguments:
+            elif call.get("name") == "team_overview":
+                overviews.add(str(call.get("id") or ""))
+        call_id = str(field("tool_call_id") or "")
+        arguments = calls.get(call_id)
+        if not arguments and call_id not in overviews:
             continue
         try:
             result = json.loads(message_content(data))
@@ -289,7 +301,22 @@ def _task_decisions(messages: list[Any]) -> tuple[bool, dict[str, str] | None]:
             continue
         if not isinstance(result, dict):
             continue
-        if arguments.get("action") in {"create", "retry"} and result.get("state") in _PENDING:
+        if call_id in overviews:
+            if (
+                result.get("mode") == "interactive_team_overview"
+                and result.get("status") == "pending"
+                and result.get("scope_id")
+                and result.get("tasks")
+            ):
+                created = True
+                summary = None
+            continue
+        assert arguments is not None
+        if (
+            arguments.get("action") in {"create", "retry"}
+            and result.get("state") in _PENDING
+            and not result.get("discussion_question_deferred")
+        ):
             created = True
             summary = None
         if arguments.get("action") == "decide" and result.get("recorded") is True:

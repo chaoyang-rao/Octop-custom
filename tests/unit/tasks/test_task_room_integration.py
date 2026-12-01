@@ -142,7 +142,8 @@ async def test_configured_team_host_gets_quick_routing_without_changing_other_ro
     assert "real-time quick-overview profile" not in str(normal.system_message.content)
     with primary_room_scope(PrimaryRoom("quick-team", "a", "room", e.uid)):
         quick = middleware._with_briefing(request)
-    assert "call team_overview ONCE first" in str(quick.system_message.content)
+    assert "call team_overview once" in str(quick.system_message.content)
+    assert "independent statement" in str(quick.system_message.content)
     assert request.system_message is None
 
 
