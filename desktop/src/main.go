@@ -357,6 +357,8 @@ func (a *App) requestQuit() {
 }
 
 func main() {
+	closeLog := initializeDesktopLogging()
+	defer closeLog()
 	if !initializeClientUpdater() {
 		return
 	}

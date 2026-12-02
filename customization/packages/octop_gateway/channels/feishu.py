@@ -21,6 +21,7 @@ from urllib.parse import quote
 import aiohttp
 
 from octop_gateway.channel import BaseChannel, ChannelConfig, MessageProcessor
+from octop_gateway.channels.feishu_meetings import FeishuMeetingRuntime
 from octop_gateway.models import (
     AudioContent,
     ChannelSubject,
@@ -120,8 +121,11 @@ class FeishuChannel(BaseChannel):
         self._ws_session_id: str | None = None
         # Bot open_id used for group @mention activation (group_context)
         self._bot_open_id: str | None = None
+        self._bot_name = ""
         # Deduplication: ordered dict acting as bounded LRU set
         self._seen_message_ids: OrderedDict[str, float] = OrderedDict()
+        self._meeting_invite_tasks: set[asyncio.Task[None]] = set()
+        self._meetings = FeishuMeetingRuntime(self)
 
     # =========================================================================
     # Lifecycle
@@ -145,6 +149,13 @@ class FeishuChannel(BaseChannel):
         self._running = False
         await self._cancel_watchdog()
         await self._stop_ws_client(force=True)
+        tasks = list(self._meeting_invite_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._meeting_invite_tasks.clear()
+        await self._meetings.stop()
         await self._close_http()
         logger.info("FeishuChannel stopped")
 
@@ -161,6 +172,7 @@ class FeishuChannel(BaseChannel):
                 logger.warning("Feishu bot info failed: %s", data.get("msg", "unknown"))
                 return None
             open_id = str((data.get("bot") or {}).get("open_id") or "").strip()
+            self._bot_name = str((data.get("bot") or {}).get("app_name") or "").strip()
             if open_id:
                 self._bot_open_id = open_id
                 logger.info("Feishu bot open_id resolved: %s", open_id[:12])
@@ -245,8 +257,11 @@ class FeishuChannel(BaseChannel):
                 self._config.verification_token or "",
             )
             .register_p2_im_message_receive_v1(self._on_message_event)
+            .register_p2_customized_event("vc.bot.meeting_invited_v1", self._on_meeting_invited_event)
+            .register_p2_customized_event("vc.bot.meeting_ended_v1", self._on_meeting_ended_event)
             .build()
         )
+        logger.info("Feishu meeting invitation handler enabled (channel=%s)", self.channel_id)
 
         # Create WebSocket client (lark_oapi.ws.Client)
         self._ws_client = lark.ws.Client(
@@ -542,6 +557,104 @@ class FeishuChannel(BaseChannel):
             # SDK callbacks must not leak exceptions into the WebSocket dispatch thread.
             logger.exception("Error handling Feishu message event")
 
+    def _on_meeting_invited_event(self, data: Any) -> None:
+        """Move an explicit meeting invitation from the SDK thread onto our loop.
+
+        A custom event handler works with both older and newer lark-oapi
+        versions; its event is the same plain dictionary on both versions.
+        """
+        if not self._running or self._main_loop is None:
+            return
+        event = getattr(data, "event", None)
+        if not isinstance(event, dict):
+            logger.warning("Feishu meeting invitation ignored: missing event")
+            return
+        event_id = str(getattr(getattr(data, "header", None), "event_id", "") or "")
+        try:
+            self._main_loop.call_soon_threadsafe(self._schedule_meeting_invitation, event, event_id)
+        except RuntimeError:
+            logger.warning("Feishu meeting invitation ignored: channel loop is closed")
+
+    def _on_meeting_ended_event(self, data: Any) -> None:
+        event = getattr(data, "event", None)
+        if self._running and self._main_loop and isinstance(event, dict):
+            meeting_id = str((event.get("meeting") or {}).get("id") or "")
+            with contextlib.suppress(RuntimeError):
+                self._main_loop.call_soon_threadsafe(self._meetings.end_for_app, meeting_id)
+
+    def _schedule_meeting_invitation(self, event: dict[str, Any], event_id: str) -> None:
+        """Validate and deduplicate on the main loop, including SDK redeliveries."""
+        if not self._running:
+            return
+        meeting = event.get("meeting")
+        inviter = event.get("inviter")
+        if not isinstance(meeting, dict) or not isinstance(inviter, dict):
+            logger.warning("Feishu meeting invitation ignored: missing meeting or inviter")
+            return
+        meeting_no = str(meeting.get("meeting_no") or "").strip()
+        inviter_id = str(inviter.get("id") or "").strip()
+        call_id = str(event.get("call_id") or "").strip()
+        invitation_id = call_id or event_id
+        if not re.fullmatch(r"[0-9]{9}", meeting_no) or not inviter_id or not invitation_id:
+            logger.warning("Feishu meeting invitation ignored: invalid meeting number, inviter or event ID")
+            return
+        self._mark_ws_activity()
+        if self._is_duplicate(f"meeting-invite:{invitation_id}"):
+            return
+        task = asyncio.create_task(
+            self._accept_meeting_invitation(meeting_no, call_id, inviter_id, meeting_id=str(meeting.get("id") or "")),
+            name=f"feishu-meeting-invite-{self.channel_id}",
+        )
+        self._meeting_invite_tasks.add(task)
+        task.add_done_callback(self._meeting_invite_tasks.discard)
+
+    async def _accept_meeting_invitation(
+        self, meeting_no: str, call_id: str, inviter_id: str, *, meeting_id: str = ""
+    ) -> None:
+        """Accept only explicit invitations using this channel's application token."""
+        payload: dict[str, Any] = {"join_type": 1, "join_identify": {"meeting_no": meeting_no}}
+        if call_id:
+            payload["call_id"] = call_id
+        try:
+            async with asyncio.timeout(30):
+                http = await self._ensure_http()
+                headers = await self._get_auth_headers()
+                async with http.post(f"{_API_BASE}/vc/v1/bots/join", headers=headers, json=payload) as resp:
+                    data = await resp.json()
+                    code = data.get("code", -1)
+                    if resp.status == 200 and code == 0:
+                        meeting = (data.get("data") or {}).get("meeting") or {}
+                        logger.info("Feishu meeting invitation accepted: meeting_id=%s", meeting.get("id", ""))
+                        self._meetings.open_session(str(meeting.get("id") or ""), inviter_id)
+                        # The request can still be waiting for the host to admit us.
+                        notice = "已接听你的会议邀请并提交入会请求。如有等候室，请主持人放行。"  # noqa: RUF001
+                    elif await self._meetings.attach_if_present(meeting_id, inviter_id):
+                        notice = "机器人已在这场会议中。将继续接收会中提问。"
+                    else:
+                        logger.error(
+                            "Feishu meeting join failed: status=%s code=%s log_id=%s",
+                            resp.status,
+                            code,
+                            resp.headers.get("x-tt-logid", ""),
+                        )
+                        notice = (
+                            f"会议入会失败 (错误码 {code}, HTTP {resp.status})。"
+                            "请管理员确认应用已开通 vc:meeting.bot.join:write 权限和会议机器人能力，"  # noqa: RUF001
+                            "并确认会议已允许智能体加入、主持人已放行。修正后可重新邀请。"
+                        )
+        except (aiohttp.ClientError, TimeoutError, RuntimeError, ValueError):
+            logger.exception("Feishu meeting join request failed")
+            notice = "会议入会请求失败，请检查网络和应用连接状态后重新邀请。"  # noqa: RUF001
+        try:
+            await self._send_message(
+                receive_id=inviter_id,
+                receive_id_type="open_id",
+                msg_type="text",
+                content=json.dumps({"text": notice}, ensure_ascii=False),
+            )
+        except (aiohttp.ClientError, TimeoutError, RuntimeError, ValueError):
+            logger.exception("Failed to notify Feishu meeting inviter")
+
     @staticmethod
     def _normalize_mentions(raw_mentions: Any) -> list[dict[str, str]]:
         """Convert Feishu SDK mention objects into plain dicts for parse_inbound."""
@@ -619,6 +732,9 @@ class FeishuChannel(BaseChannel):
             subject: Target subject; metadata carries the routing handle.
             text: Message text (supports markdown).
         """
+        if subject.metadata.get("meeting_id"):
+            await self._meetings.send_text(subject, text)
+            return
         content = json.dumps(self._build_post_content(text), ensure_ascii=False)
         await self._deliver(subject, msg_type="post", content=content)
 
@@ -671,6 +787,9 @@ class FeishuChannel(BaseChannel):
         sends image message with the resulting image_key.
         For files/audio: same flow with the file API.
         """
+        if subject.metadata.get("meeting_id"):
+            await self._send_text(subject, f"[附件：{self._get_media_label(media)}；请在小通会话中查看文件。]")  # noqa: RUF001
+            return
         try:
             if isinstance(media, ImageContent):
                 image_key = await self._upload_image_to_feishu(media)
@@ -956,6 +1075,11 @@ class FeishuChannel(BaseChannel):
     # =========================================================================
     # Inbound Parsing
     # =========================================================================
+
+    async def _process_inbound(self, message: InboundMessage, subject: ChannelSubject) -> bool:
+        if message.metadata.get("meeting_id"):
+            return await self._meetings.process(message, subject)
+        return await super()._process_inbound(message, subject)
 
     def parse_inbound(self, raw_payload: Any) -> InboundMessage:
         """Parse a Feishu native message payload into InboundMessage.

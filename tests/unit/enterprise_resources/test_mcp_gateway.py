@@ -19,6 +19,7 @@ from octop.infra.connectors.enterprise_catalog import (
     validate_snapshot,
 )
 from octop.infra.connectors.enterprise_mcp_protocol import gateway_url
+from octop.infra.crypto.fernet import encrypt_str
 from octop.infra.errors import OctopError
 from octop.infra.mobile_access.access import MobileUser, authorize_device_path
 from octop.infra.mobile_access.service import DeviceSession
@@ -298,3 +299,62 @@ async def test_gateway_http_auth_is_separate_from_grant_issuance_and_does_not_ec
     ]:
         request = Request({"type": "http", "method": "POST", "path": path, "headers": []})
         assert is_jwt_exempt_request(request) is exempt
+
+
+@pytest.mark.parametrize("mode", ["none", "bearer", "basic"])
+async def test_shuchao_uses_only_the_server_bridge_credential_and_preserves_member_isolation(
+    gateway, monkeypatch, mode
+):
+    origin = "https://company.example"
+    target = CatalogEntry(entry_id="shuchao", display_name="数巢", url=origin + "/team-mcp/shuchao")
+    gateway.service.configure(gateway.company.admin, [*gateway.targets, target])
+    state = gateway.catalog.get_admin(gateway.company.admin)
+    draft = gateway.catalog.save_draft(
+        gateway.company.admin,
+        [*gateway.entries, target.model_copy(update={"url": gateway_url(origin, "shuchao")})],
+        state.etag,
+    )
+    gateway.catalog.publish(gateway.company.admin, draft.etag)
+    secret_key = module.SHUCHAO_SECRET_KEY
+    gateway.service.secrets.set(
+        secret_key,
+        encrypt_str(gateway.service.secrets, secret_key + ".fernet", "synthetic-bridge-secret"),
+    )
+    # A restarted service must be able to decrypt without the writer's in-memory key cache.
+    gateway.service.secrets = type(gateway.service.secrets)(gateway.company.center.services.db)
+    requests = []
+
+    def bridge(request):
+        requests.append(request)
+        assert request.headers["authorization"] == "Bearer synthetic-bridge-secret"
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"tools": []}})
+
+    monkeypatch.setattr(
+        module, "public_http_transport", AsyncMock(return_value=httpx.MockTransport(bridge))
+    )
+    grant = await gateway.service.issue(gateway.company.alice, "shuchao", mode)
+    reply = await gateway.service.forward(
+        "shuchao", "POST", {"authorization": auth(grant)}, b'{"method":"tools/list"}'
+    )
+    assert reply.status == 200
+    await consume(reply)
+    gateway.helper.assert_not_called()
+    assert len(requests) == 1
+    assert "synthetic-bridge-secret" not in str(gateway.catalog.snapshot_for(gateway.company.alice))
+    assert "shuchao" not in {
+        entry.entry_id
+        for entry in gateway.catalog.snapshot_for(
+            gateway.company.alice, include_gateway=False
+        ).entries
+    }
+    with pytest.raises(OctopError):
+        gateway.service.authenticate("negative-profit", auth(grant))
+    gateway.company.center.services.user_repo.set_disabled(gateway.company.alice.id, True)
+    with pytest.raises(OctopError):
+        gateway.service.authenticate("shuchao", auth(grant))
+
+
+def test_shuchao_upstream_cannot_be_redirected_to_an_arbitrary_host(gateway):
+    target = CatalogEntry(entry_id="shuchao", display_name="数巢", url="https://wrong.example/mcp")
+    with pytest.raises(OctopError):
+        gateway.service.configure(gateway.company.admin, [*gateway.targets, target])

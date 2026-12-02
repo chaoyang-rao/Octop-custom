@@ -1,0 +1,351 @@
+"""Real-time meeting questions stay in their meeting and reuse the normal processor."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from octop_gateway.channels.feishu import FeishuChannel, FeishuConfig
+from octop_gateway.channels.feishu_meetings import FeishuMeetingRuntime
+from octop_gateway.models import ChannelSubject, FileContent, MessageEvent
+
+
+async def _noop(message):
+    yield MessageEvent.completed()
+
+
+@pytest.fixture
+async def channel():
+    ch = FeishuChannel(_noop, FeishuConfig(app_id="qa-test-app", app_secret="test"))
+    ch._running = True
+    ch._bot_open_id = "ou_bot"
+    ch._bot_name = "小通"
+    ch._send_message = AsyncMock(return_value={"code": 0})
+    ch._get_auth_headers = AsyncMock(return_value={"Authorization": "Bearer test-app-token"})
+    ch._enqueue_callback = MagicMock()
+    yield ch
+    await ch._meetings.stop()
+
+
+def _event(
+    text,
+    *,
+    mid="11111111111111111",
+    key="s1",
+    event_id=None,
+    kind="transcript",
+    user="ou_human",
+    user_type=1,
+    age=0,
+):
+    actor = {"id": user, "user_name": "Tester", "user_type": user_type}
+    stamp = str(int((time.time() - age) * 1000))
+    payload = {"meeting": {"id": int(mid), "topic": "Meeting"}}
+    if kind == "transcript":
+        payload["transcript_received_items"] = [
+            {
+                "speaker": actor,
+                "sentence_id": key,
+                "text": text,
+                "start_time_ms": stamp,
+                "end_time_ms": stamp,
+            }
+        ]
+    else:
+        payload["chat_received_items"] = [
+            {"operator": actor, "message_id": key, "content": text, "send_time": stamp}
+        ]
+    return {
+        "event_id": event_id or key + text,
+        "event_type": "transcript_received" if kind == "transcript" else "chat_received",
+        "event_time": stamp,
+        "payload": payload,
+    }
+
+
+def _session(channel, mid="11111111111111111"):
+    assert isinstance(channel._meetings, FeishuMeetingRuntime)
+    return channel._meetings.open_session(mid, "ou_inviter", poll=False)
+
+
+def _http(channel, *bodies, status=200):
+    http = MagicMock()
+    contexts = []
+    for body in bodies:
+        response = MagicMock(status=status)
+        response.json = AsyncMock(return_value=body)
+        response.headers = {"x-tt-logid": "qa-log-id"}
+        context = MagicMock()
+        context.__aenter__ = AsyncMock(return_value=response)
+        context.__aexit__ = AsyncMock(return_value=False)
+        contexts.append(context)
+    http.get.side_effect = contexts
+    http.post.side_effect = contexts
+    channel._ensure_http = AsyncMock(return_value=http)
+    return http
+
+
+@pytest.mark.asyncio
+async def test_only_addressed_questions_reach_agent_with_recent_background(channel):
+    session = _session(channel)
+    channel._meetings.consume(
+        session, [_event("本周出库量下降了"), _event("小通，分析一下原因", key="s2")]
+    )
+    channel._enqueue_callback.assert_not_called()
+    channel._meetings.flush_questions(session, now=time.monotonic() + 3)
+    message = channel._enqueue_callback.call_args.args[0]
+    assert "本周出库量下降了" in message.text
+    assert "小通，分析一下原因" in message.text
+    assert message.metadata["meeting_id"] == session.meeting_id
+    assert message.metadata["bot_mentioned"] is True
+    assert message.channel_subject.subject_id == "meeting:" + session.meeting_id
+
+
+@pytest.mark.asyncio
+async def test_transcript_revisions_debounce_and_duplicate_question_is_not_replayed(channel):
+    session = _session(channel)
+    first = _event("小通", key="s1")
+    revised = _event("小通，今天进展怎样", key="s1")
+    channel._meetings.consume(session, [first, revised, revised])
+    channel._meetings.flush_questions(session, now=time.monotonic() + 3)
+    channel._meetings.consume(session, [_event("小通，今天进展怎样？", key="s1")])
+    channel._meetings.flush_questions(session, now=time.monotonic() + 3)
+    assert channel._enqueue_callback.call_count == 1
+    assert len(session.context) == 1
+
+
+@pytest.mark.asyncio
+async def test_actual_api_iso_timestamps_activate_voice_questions(channel):
+    session = _session(channel)
+    event = _event("小通，请介绍一下", key="iso")
+    iso = datetime.now(UTC).isoformat()
+    event["event_time"] = iso
+    item = event["payload"]["transcript_received_items"][0]
+    item["start_time_ms"] = item["end_time_ms"] = iso
+    channel._meetings.consume(session, [event])
+    channel._meetings.flush_questions(session, now=time.monotonic() + 3)
+    channel._enqueue_callback.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_meeting_end_cancels_model_turn_without_cancelling_channel_worker(channel):
+    session = _session(channel)
+    entered, closed = asyncio.Event(), asyncio.Event()
+
+    async def processor(message):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+        yield MessageEvent.completed()
+
+    channel._processor = processor
+    channel._meetings.consume(session, [_event("小通，分析一下", kind="chat")])
+    message = channel._enqueue_callback.call_args.args[0]
+    worker = asyncio.create_task(channel.handle_inbound(message))
+    await entered.wait()
+    channel._meetings.end(session.meeting_id)
+    await worker
+    assert closed.is_set()
+    assert not worker.cancelled()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user,user_type", [("ou_bot", 1), ("another_bot", 2), ("another_bot", 10)])
+async def test_bot_messages_do_not_create_self_reply_loops(channel, user, user_type):
+    session = _session(channel)
+    channel._meetings.consume(
+        session, [_event("小通，请继续", kind="chat", user=user, user_type=user_type)]
+    )
+    channel._enqueue_callback.assert_not_called()
+    assert not session.context
+
+
+@pytest.mark.asyncio
+async def test_chat_question_is_immediate_and_old_questions_only_supply_context(channel):
+    session = _session(channel)
+    channel._meetings.consume(session, [_event("小通，旧的问题", key="old", kind="chat", age=3600)])
+    channel._enqueue_callback.assert_not_called()
+    channel._meetings.consume(session, [_event("/ask 总结这次会议", key="fresh", kind="chat")])
+    assert channel._enqueue_callback.call_count == 1
+    assert "旧的问题" in channel._enqueue_callback.call_args.args[0].text
+    assert channel._enqueue_callback.call_args.args[0].text.startswith("总结这次会议")
+
+
+@pytest.mark.asyncio
+async def test_meetings_have_separate_context_and_wrong_meeting_events_are_ignored(channel):
+    first = _session(channel)
+    second = _session(channel, "22222222222222222")
+    channel._meetings.consume(first, [_event("第一场的业务数据")])
+    channel._meetings.consume(first, [_event("小通，不能串会", mid=second.meeting_id, kind="chat")])
+    channel._meetings.consume(
+        second, [_event("小通，第二场问题", mid=second.meeting_id, kind="chat")]
+    )
+    message = channel._enqueue_callback.call_args.args[0]
+    assert "第一场的业务数据" not in message.text
+    assert message.channel_subject.subject_id == "meeting:" + second.meeting_id
+    assert channel._enqueue_callback.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_context_is_bounded(channel):
+    session = _session(channel)
+    channel._meetings.consume(session, [_event("x" * 3000, key=str(i)) for i in range(80)])
+    channel._meetings.consume(session, [_event("小通，概括一下", kind="chat", key="question")])
+    message = channel._enqueue_callback.call_args.args[0]
+    assert len(session.context) <= 40
+    assert len(message.text) < 15000
+
+
+@pytest.mark.asyncio
+async def test_same_bot_cannot_attach_two_channels_to_the_same_meeting(channel):
+    first = _session(channel)
+    other = FeishuChannel(_noop, FeishuConfig(app_id="qa-test-app", app_secret="test"))
+    other._running = True
+    assert other._meetings.open_session(first.meeting_id, "ou_other", poll=False) is None
+    assert not other._meetings.sessions
+    other._meetings.end_for_app(first.meeting_id)
+    assert first.closed
+
+
+@pytest.mark.asyncio
+async def test_poll_uses_next_cursor_even_at_end_of_current_page(channel):
+    session = _session(channel)
+    http = _http(
+        channel,
+        {"code": 0, "data": {"events": [], "has_more": False, "page_token": "next-cursor"}},
+        {"code": 0, "data": {"events": [], "has_more": False, "page_token": "later-cursor"}},
+    )
+    await channel._meetings.poll_once(session)
+    await channel._meetings.poll_once(session)
+    assert http.get.call_args_list[1].kwargs["params"]["page_token"] == "next-cursor"
+    assert http.get.call_args.kwargs["params"]["meeting_id"] == session.meeting_id
+    assert http.get.call_args.kwargs["headers"]["Authorization"] == "Bearer test-app-token"
+
+
+@pytest.mark.asyncio
+async def test_bot_leaving_after_admission_stops_without_waiting_for_waiting_room_grace(channel):
+    session = _session(channel)
+    _http(channel, {"code": 0, "data": {"events": []}}, {"code": 10005})
+    assert await channel._meetings.poll_once(session) is True
+    assert session.admitted
+    assert await channel._meetings.poll_once(session) is False
+    assert session.closed
+
+
+@pytest.mark.asyncio
+async def test_reinvite_can_attach_only_after_application_identity_read_succeeds(channel):
+    mid = "11111111111111111"
+    http = _http(channel, {"code": 0, "data": {"events": []}})
+    # Keep the listener parked after the authorization probe so this is offline.
+    channel._meetings._poll = AsyncMock()
+    assert await channel._meetings.attach_if_present(mid, "ou_inviter") is True
+    assert mid in channel._meetings.sessions
+    assert http.get.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_read_never_adopts_a_meeting(channel):
+    _http(channel, {"code": 10005}, status=403)
+    assert await channel._meetings.attach_if_present("11111111111111111", "ou_inviter") is False
+    assert not channel._meetings.sessions
+
+
+@pytest.mark.asyncio
+async def test_normal_agent_reply_goes_to_original_meeting_and_not_im(channel):
+    session = _session(channel)
+    received = []
+
+    async def processor(message):
+        received.append(message)
+        yield MessageEvent.thinking("private reasoning")
+        yield MessageEvent.tool_start("sensitive_tool")
+        yield MessageEvent.delta("分析结论")
+        yield MessageEvent.completed()
+
+    channel._processor = processor
+    http = _http(channel, {"code": 0, "data": {}})
+    channel._meetings.consume(session, [_event("小通，请分析", kind="chat")])
+    message = channel._enqueue_callback.call_args.args[0]
+    await channel.handle_inbound(message)
+    assert len(received) == 1
+    request = http.post.call_args
+    assert request.args[0].endswith("/vc/v1/bots/message")
+    assert request.kwargs["json"]["meeting_id"] == session.meeting_id
+    assert request.kwargs["json"]["content"] == "分析结论"
+    assert request.kwargs["json"]["msg_type"] == "text"
+    assert request.kwargs["json"]["uuid"]
+    channel._send_message.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_meeting_end_discards_pending_question_and_late_agent_reply(channel):
+    session = _session(channel)
+    channel._meetings.consume(session, [_event("小通，请分析")])
+    channel._meetings.end(session.meeting_id)
+    channel._meetings.flush_questions(session, now=time.monotonic() + 3)
+    await channel._send_text(
+        ChannelSubject(
+            subject_id="meeting:" + session.meeting_id, metadata={"meeting_id": session.meeting_id}
+        ),
+        "迟到的回答",
+    )
+    channel._enqueue_callback.assert_not_called()
+    channel._send_message.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_permission_error_stops_session_and_notifies_once(channel):
+    session = _session(channel)
+    _http(channel, {"code": 99991672, "msg": "access denied"}, status=403)
+    assert await channel._meetings.poll_once(session) is False
+    await channel._meetings.notify_failure(session, "读取", 99991672)
+    assert channel._send_message.await_count == 1
+    assert (
+        "vc:meeting.bot.join:write"
+        in json.loads(channel._send_message.call_args.kwargs["content"])["text"]
+    )
+    assert session.closed
+
+
+@pytest.mark.asyncio
+async def test_send_permission_error_never_falls_back_to_im_group(channel):
+    session = _session(channel)
+    http = _http(channel, {"code": 99991672}, status=403)
+    subject = ChannelSubject(
+        subject_id="meeting:" + session.meeting_id, metadata={"meeting_id": session.meeting_id}
+    )
+    with pytest.raises(RuntimeError):
+        await channel._send_text(subject, "回答")
+    assert http.post.call_args.args[0].endswith("/vc/v1/bots/message")
+    notice = channel._send_message.call_args.kwargs
+    assert notice["receive_id"] == "ou_inviter"
+    assert "vc:meeting.message:write" in json.loads(notice["content"])["text"]
+
+
+@pytest.mark.asyncio
+async def test_media_and_internal_hints_do_not_escape_to_normal_im(channel):
+    session = _session(channel)
+    http = _http(channel, {"code": 0})
+    subject = ChannelSubject(
+        subject_id="meeting:" + session.meeting_id, metadata={"meeting_id": session.meeting_id}
+    )
+    await channel._send_media(
+        subject, FileContent(filename="report.xlsx", local_path="report.xlsx")
+    )
+    assert http.post.call_args.args[0].endswith("/vc/v1/bots/message")
+    channel._send_message.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_stop_cancels_polling(channel):
+    session = channel._meetings.open_session("11111111111111111", "ou_inviter")
+    channel._meetings.poll_once = AsyncMock(side_effect=asyncio.CancelledError)
+    await channel._meetings.stop()
+    assert session.closed
+    assert not channel._meetings.sessions

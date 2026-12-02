@@ -8263,7 +8263,7 @@
     "companyNoInput": "企业登录免填",
     "gatewayBasic": "MCP 连接账号与密码",
     "useCompanyCredential": "使用企业身份获取本人的 MCP 连接凭据",
-    "gatewayHint": "连接方式不改变查询范围。三个 MCP 均按超级管理员在服务器为本人开放的权限调用；业务凭据留在服务器，连接账号与密码是 MCP 专用授权。",
+    "gatewayHint": "企业后台统一管理售后质量、词元、负利润及数巢连接，成员按授权使用。",
     "authorizeEntry": "授权 {{name}}",
     "personalAuthorizationHint": "使用你自己的业务账号或独立 MCP 令牌。凭据加密保存在本机，不会放入企业目录。飞书登录不替代业务系统的权限。",
     "saveAuthorization": "保存本机授权",

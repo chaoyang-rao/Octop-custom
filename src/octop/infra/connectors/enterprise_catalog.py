@@ -385,6 +385,7 @@ class EnterpriseMcpCatalog:
                 if is_gateway_entry(e, origin) and e.entry_id in targets
                 else e
                 for e in source
+                if e.entry_id != "shuchao" or not is_gateway_entry(e, origin)
             ]
         entries = [
             entry.model_copy(update={"allowed_subjects": []}, deep=True)

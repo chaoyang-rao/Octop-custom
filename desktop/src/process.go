@@ -76,6 +76,8 @@ func startOctop(root string, port int) (*exec.Cmd, error) {
 		"OCTOP_PORT":           strconv.Itoa(port),
 		"PYTHONNOUSERSITE":     "1",
 		"PYTHONPATH":           "",
+		"PYTHONUTF8":           "1",
+		"PYTHONIOENCODING":     "utf-8",
 	})
 	build := currentClientBuild()
 	if build.Protocol == 1 && strings.Contains(build.Version, ".post") {
