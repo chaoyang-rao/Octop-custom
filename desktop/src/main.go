@@ -32,6 +32,7 @@ type App struct {
 	sleep             *sleepGuard
 	cmd               *exec.Cmd
 	mu                sync.Mutex
+	startupStatus     StartupStatus
 	quitting          bool
 	clientUpdating    bool
 	setTrayMenuLocale func(Locale)
@@ -168,11 +169,34 @@ func jsonString(s string) string {
 	return string(b)
 }
 
+type StartupStatus struct {
+	Message string `json:"message"`
+	Failed  bool   `json:"failed"`
+}
+
+func (a *App) GetStartupStatus() StartupStatus {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.startupStatus
+}
+
 func (a *App) setStatus(msg string) {
+	a.publishStartupStatus(StartupStatus{Message: msg})
+}
+
+func (a *App) setStartupError(msg string) {
+	log.Printf("Desktop startup failed: %s", msg)
+	a.publishStartupStatus(StartupStatus{Message: msg, Failed: true})
+}
+
+func (a *App) publishStartupStatus(status StartupStatus) {
+	a.mu.Lock()
+	a.startupStatus = status
+	a.mu.Unlock()
 	if a.app == nil {
 		return
 	}
-	a.app.Event.Emit("desktop:status", msg)
+	a.app.Event.Emit("desktop:status", status)
 }
 
 func (a *App) boot() {
@@ -183,7 +207,7 @@ func (a *App) boot() {
 	if url := os.Getenv("OCTOP_DESKTOP_URL"); url != "" {
 		a.setStatus(desktopText(locale, copyStatusConnecting))
 		if err := waitHealth(locale, url, 60*time.Second); err != nil {
-			a.setStatus(err.Error())
+			a.setStartupError(err.Error())
 			return
 		}
 		a.showDashboard(url)
@@ -196,7 +220,7 @@ func (a *App) boot() {
 	a.mu.Unlock()
 	existing, err := prepareDesktopRuntime(locale, a.setStatus)
 	if err != nil {
-		a.setStatus(err.Error())
+		a.setStartupError(err.Error())
 		return
 	}
 	if existing != "" {
@@ -206,7 +230,7 @@ func (a *App) boot() {
 		}
 		a.setStatus(desktopText(locale, copyStatusUsingExisting))
 		if err := waitHealth(locale, existing, 30*time.Second); err != nil {
-			a.setStatus(err.Error())
+			a.setStartupError(err.Error())
 			return
 		}
 		a.showDashboard(existing)
@@ -220,11 +244,11 @@ func (a *App) boot() {
 		var bind cannotBindError
 		switch {
 		case errors.As(err, &busy):
-			a.setStatus(desktopText(locale, copyErrorNoFreePort, busy.From, busy.To))
+			a.setStartupError(desktopText(locale, copyErrorNoFreePort, busy.From, busy.To))
 		case errors.As(err, &bind):
-			a.setStatus(desktopText(locale, copyErrorCannotBind, bind.Host, bind.Port, bind.Err.Error()))
+			a.setStartupError(desktopText(locale, copyErrorCannotBind, bind.Host, bind.Port, bind.Err.Error()))
 		default:
-			a.setStatus(err.Error())
+			a.setStartupError(err.Error())
 		}
 		return
 	}
@@ -233,7 +257,7 @@ func (a *App) boot() {
 	a.cmd = cmd
 	a.mu.Unlock()
 	if err != nil {
-		a.setStatus(err.Error())
+		a.setStartupError(err.Error())
 		return
 	}
 	if err := recordCandidateBackend(cmd.Process.Pid); err != nil {
@@ -243,7 +267,7 @@ func (a *App) boot() {
 	base := dashboardURL(host, port)
 	a.setStatus(desktopText(locale, copyStatusStartingService))
 	if err := waitHealth(locale, base, 2*time.Minute); err != nil {
-		a.setStatus(err.Error())
+		a.setStartupError(err.Error())
 		return
 	}
 	if err := a.completeManagedCandidate(base); err != nil {
