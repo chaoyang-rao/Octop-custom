@@ -119,6 +119,7 @@ scripts/lh_image_install_octop_tencentos.sh
 
 # Local custom edition: retain program source, never private runtime snapshots.
 /backups/
+/output/
 /dist/
 /.cache/
 /private/
