@@ -8263,7 +8263,7 @@
     "companyNoInput": "Company sign-in, no extra input",
     "gatewayBasic": "MCP connection username and password",
     "useCompanyCredential": "Use my company identity to obtain my MCP connection credential",
-    "gatewayHint": "Connection modes do not change the query scope. The server enforces the MCP access your super-administrator enabled for you. Business credentials stay on the server; connection usernames and passwords are MCP-specific grants.",
+    "gatewayHint": "The enterprise center manages quality, workbench, negative-profit and Shuchao connections with member-scoped access.",
     "authorizeEntry": "Authorize {{name}}",
     "personalAuthorizationHint": "Use your own business account or individual MCP token. Credentials are encrypted on this computer and are not included in the company catalog. Feishu sign-in does not replace business-system permissions.",
     "saveAuthorization": "Save local authorization",

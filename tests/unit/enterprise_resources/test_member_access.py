@@ -195,6 +195,10 @@ async def test_admin_http_request_rejects_extra_secret_fields_without_echoing(ga
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://company.example"
     ) as client:
+        allowed = await client.get("/api/enterprise/access/admin")
+        assert allowed.status_code == 200
+        assert len(allowed.json()["members"]) == len(state["members"])
+        assert all(isinstance(row["disabled"], bool) for row in allowed.json()["members"])
         bad = await client.put(
             "/api/enterprise/access/admin",
             json={"expected_etag": state["etag"], "members": [], "password": "do-not-echo"},

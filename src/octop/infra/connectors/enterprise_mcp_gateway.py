@@ -26,13 +26,15 @@ from octop.infra.connectors.enterprise_catalog import (
 )
 from octop.infra.connectors.enterprise_mcp_protocol import GATEWAY_PATH, AuthMode, is_gateway_entry
 from octop.infra.connectors.enterprise_mcp_store import authorization_headers
+from octop.infra.crypto.fernet import decrypt_str
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.identity import User
 from octop.infra.users.permissions import user_has_permission
 from octop.infra.utils.ssrf_guard import public_http_transport
 
 TARGETS_KEY = "enterprise.mcp.gateway.targets.v1"
-SUPPORTED = frozenset({"aftersales-quality", "quota-workbench", "negative-profit"})
+SUPPORTED = frozenset({"aftersales-quality", "quota-workbench", "negative-profit", "shuchao"})
+SHUCHAO_SECRET_KEY = "enterprise.mcp.gateway.shuchao.bridge"
 _GRANT_PREFIX = "enterprise.mcp.gateway.grant."
 _TTL = 30 * 86400
 
@@ -88,13 +90,18 @@ class EnterpriseMcpGateway:
                 "aftersales-quality": "bearer",
                 "quota-workbench": "basic",
                 "negative-profit": "none",
+                "shuchao": "none",
             }
             if entry.entry_id not in SUPPORTED or entry.auth_kind != expected[entry.entry_id]:
                 raise _denied()
             if GATEWAY_PATH in entry.url:
                 raise _denied()
             if entry.entry_id != "negative-profit":
-                path = "aftersales" if entry.entry_id == "aftersales-quality" else "workbench"
+                path = {
+                    "aftersales-quality": "aftersales",
+                    "quota-workbench": "workbench",
+                    "shuchao": "shuchao",
+                }[entry.entry_id]
                 if entry.url != origin + "/team-mcp/" + path:
                     raise _denied()
         self.settings.set(TARGETS_KEY, json.dumps([e.model_dump(mode="json") for e in entries]))
@@ -140,7 +147,7 @@ class EnterpriseMcpGateway:
 
     async def choices(self, user: User, entry_id: str) -> dict[str, Any]:
         await asyncio.to_thread(self._visible, user, entry_id)
-        if entry_id == "negative-profit":
+        if entry_id in {"negative-profit", "shuchao"}:
             return {"identity_name": user.label, "accounts": []}
         result = await BusinessAccountAuth(self.server)._helper(user, entry_id, "list")
         return {
@@ -169,7 +176,7 @@ class EnterpriseMcpGateway:
         managed = await asyncio.to_thread(lambda: access_for(self.server).configured)
         if managed:
             account_id = ""
-        if entry_id != "negative-profit" and not managed:
+        if entry_id not in {"negative-profit", "shuchao"} and not managed:
             choices = (await self.choices(user, entry_id))["accounts"]
             if not account_id and len(choices) == 1:
                 account_id = choices[0]["account_id"]
@@ -256,6 +263,17 @@ class EnterpriseMcpGateway:
     async def _upstream_headers(
         self, user: User, target: CatalogEntry, record: dict[str, Any]
     ) -> dict[str, str]:
+        if target.entry_id == "shuchao":
+
+            def bridge_header() -> dict[str, str]:
+                blob = self.secrets.get(SHUCHAO_SECRET_KEY)
+                if blob is None:
+                    raise OctopError.localized(ErrorCode.ENTERPRISE_UNAVAILABLE)
+                token = decrypt_str(self.secrets, SHUCHAO_SECRET_KEY + ".fernet", blob)
+                return {"Authorization": "Bearer " + token}
+
+            return await asyncio.to_thread(bridge_header)
+
         from octop.infra.enterprise_resources.member_access import access_for
 
         access = access_for(self.server)

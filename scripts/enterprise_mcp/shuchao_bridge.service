@@ -1,0 +1,26 @@
+[Unit]
+Description=Octop shared read-only Shuchao MCP transport
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=octop-shuchao
+Group=octop-shuchao
+EnvironmentFile=/etc/octop-shuchao-bridge/bridge.env
+ExecStart=/usr/bin/node /usr/local/libexec/octop-shuchao-bridge.mjs
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=384M
+TasksMax=48
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

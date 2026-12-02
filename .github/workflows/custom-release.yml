@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261201.3"
+        default: "custom-1.0.3b3-20261203.1"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261201.3' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261203.1' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -82,6 +82,7 @@ jobs:
         run: |
           python scripts/custom/sync_octop_source.py --check
           python scripts/custom/sync_dashboard.py --check
+          node --test desktop/tests/startup_view.test.mjs scripts/enterprise_mcp/test_shuchao_bridge.mjs
           python -m unittest discover -s scripts/custom -p 'test_*freeze*.py'
           python -m unittest discover -s scripts/custom -p 'test_sync_octop_source.py'
       - name: Verify member speakers, manual disclosures and expert visibility
@@ -302,6 +303,8 @@ jobs:
           site.addsitedir(sys.argv[1])
           sys.path.insert(0, sys.argv[1])
           import octop, octop_harness, octop_gateway, fastapi
+          from octop_gateway.channels.feishu_meetings import FeishuMeetingRuntime
+          assert callable(FeishuMeetingRuntime.open_session)
           from octop.infra.utils.runtime_http2 import ensure_http2
           ensure_http2()
           import h2, hpack, hyperframe

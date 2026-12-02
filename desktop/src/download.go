@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -411,24 +412,37 @@ func unzipGreenFiles(files []*zip.File, dest string) error {
 }
 
 func waitHealth(locale Locale, base string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	url := strings.TrimRight(base, "/") + "/api/health"
 	var lastErr error
 	var lastStatus int
-	for time.Now().Before(deadline) {
-		resp, err := http.Get(url)
+	for ctx.Err() == nil {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return formatHealthWaitError(locale, base, timeout, err, 0)
+		}
+		resp, err := http.DefaultClient.Do(request)
 		if err == nil {
 			lastStatus = resp.StatusCode
 			lastErr = nil
+			var health struct {
+				OK bool `json:"ok"`
+			}
+			ready := resp.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&health) == nil && health.OK
 			resp.Body.Close()
-			if resp.StatusCode >= 200 && resp.StatusCode < 500 {
+			if ready {
 				return nil
 			}
 		} else {
 			lastErr = err
 			lastStatus = 0
 		}
-		time.Sleep(400 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return formatHealthWaitError(locale, base, timeout, lastErr, lastStatus)
+		case <-time.After(400 * time.Millisecond):
+		}
 	}
 	return formatHealthWaitError(locale, base, timeout, lastErr, lastStatus)
 }

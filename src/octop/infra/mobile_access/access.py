@@ -74,7 +74,7 @@ def authorize_device_path(session: DeviceSession, path: str, method: str) -> Non
                         r"/api/enterprise/mcp/accounts/(?:aftersales-quality|quota-workbench)", path
                     )
                     or re.fullmatch(
-                        r"/api/enterprise/mcp/grants/(?:aftersales-quality|quota-workbench|negative-profit)",
+                        r"/api/enterprise/mcp/grants/(?:aftersales-quality|quota-workbench|negative-profit|shuchao)",
                         path,
                     )
                 )

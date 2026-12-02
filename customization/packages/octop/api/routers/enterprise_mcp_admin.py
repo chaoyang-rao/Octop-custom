@@ -53,7 +53,7 @@ router = APIRouter(route_class=_CatalogRoute)
 
 class GatewayTargets(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    entries: list[CatalogEntry] = Field(max_length=3)
+    entries: list[CatalogEntry] = Field(max_length=4)
 
 
 class GatewayGrantRequest(BaseModel):
