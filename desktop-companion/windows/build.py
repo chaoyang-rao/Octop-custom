@@ -42,6 +42,8 @@ def icon() -> bytes:
 
 
 def main() -> None:
+    if json.loads((COMPANION / "package.json").read_text())["version"] != VERSION:
+        raise ValueError("Both companion platforms must use the same version")
     target = BUILD / "Dora"
     if target.exists():
         shutil.rmtree(target)
@@ -84,6 +86,9 @@ def main() -> None:
     (target / "companion-version.json").write_text(
         json.dumps({"bundle_id": "com.chaoyangrao.octop.companion", "version": VERSION}),
         encoding="utf-8",
+    )
+    (BUILD / "installer-version.nsh").write_text(
+        f'!define VERSION "{VERSION}"\n', encoding="utf-8"
     )
     # Engine and application contain no member data, log files or private artwork.
     assert not list(target.rglob("pet.json"))

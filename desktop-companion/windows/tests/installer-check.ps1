@@ -1,10 +1,16 @@
 $ErrorActionPreference = 'Stop'
 $build = Join-Path $PSScriptRoot '..\..\build\windows'
-$installer = Join-Path $build 'Dora-Windows-x64-0.10.21-Setup.exe'
+$version = (Get-Content (Join-Path $PSScriptRoot '..\package.json') -Raw | ConvertFrom-Json).version
+$installer = Join-Path $build "Dora-Windows-x64-$version-Setup.exe"
+$binaryVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $installer).Path)
+$expectedVersion = [Version]$version
+if ($binaryVersion.FileMajorPart -ne $expectedVersion.Major -or $binaryVersion.FileMinorPart -ne $expectedVersion.Minor -or $binaryVersion.FileBuildPart -ne $expectedVersion.Build) { throw 'Installer version differs from the package manifest' }
 $process = Start-Process -FilePath (Resolve-Path $installer) -ArgumentList '/S' -Wait -PassThru
 if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
 $exe = Join-Path $env:LOCALAPPDATA 'Programs\OctopCompanion\Dora.exe'
 if (!(Test-Path $exe)) { throw 'Dora executable not installed' }
+$installedVersion = (Get-Content (Join-Path (Split-Path $exe) 'companion-version.json') -Raw | ConvertFrom-Json).version
+if ($installedVersion -ne $version) { throw 'Installed application version differs from the package manifest' }
 $companionHome = Join-Path $env:LOCALAPPDATA 'OctopCompanion'
 $startup = [Diagnostics.Stopwatch]::StartNew()
 $app = Start-Process -FilePath $exe -PassThru
