@@ -122,6 +122,8 @@
     "ENTERPRISE_LOCAL_LOGIN_REQUIRED": "Verify the existing local account before linking your company identity.",
     "ENTERPRISE_LOGIN_REQUIRED": "Sign in to your company again. Your local data is preserved.",
     "ENTERPRISE_ACCESS_DENIED": "Your company account or device authorization is disabled. Contact your administrator.",
+    "ENTERPRISE_FEISHU_SENDER_UNVERIFIED": "The Feishu sender identity could not be verified. Check the app identity fields and company sign-in.",
+    "ENTERPRISE_FEISHU_SENDER_MISMATCH": "This Feishu account does not match the expert owner. Use the owner’s company Feishu account.",
     "ENTERPRISE_UNAVAILABLE": "Company permissions cannot be verified. Check your connection or try again later.",
     "UPDATE_CUSTOM_BUILD_PROTECTED": "This custom build updates through its custom repository packages. Existing data is preserved.",
     "NOT_FOUND": "Not found.",

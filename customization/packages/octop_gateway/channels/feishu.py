@@ -525,6 +525,8 @@ class FeishuChannel(BaseChannel):
                 "sender": {
                     "sender_id": sender_id,
                     "sender_type": sender_type,
+                    "union_id": str(getattr(sender_id_obj, "union_id", "") or ""),
+                    "tenant_key": str(getattr(sender, "tenant_key", "") or ""),
                 },
                 "create_time": data.header.create_time if data.header else "",
             }
@@ -1152,6 +1154,8 @@ class FeishuChannel(BaseChannel):
             "chat_type": chat_type,
             "to_handle": to_handle,
             "sender_id": sender_id,
+            "sender_union_id": str(raw_payload.get("sender", {}).get("union_id") or ""),
+            "sender_tenant_key": str(raw_payload.get("sender", {}).get("tenant_key") or ""),
             "bot_mentioned": bot_mentioned,
             "mentions": mentions,
         }

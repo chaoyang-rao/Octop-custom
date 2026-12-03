@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261203.1"
+        default: "custom-1.0.3b3-20261203.2"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261203.1' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261203.2' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -505,7 +505,11 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 120103 / 哆啦 0.10.21。恢复共享取数后的真实专家互动：每轮按现有成员授权集中取数，所有参与专家使用自己的运行时和模型先给出简短独立观点，再围绕实际分歧及用户插话安排相关专家回应，小通最后收口。成员不重复查询，主持人不代演专家；回应引用实际已发表的观点。当前轮问题、成员报告及工具往返使用有界上下文，完整历史继续保留。接住插话不会提前结束整场讨论，首轮不刷机械接单回执。保留完整JSON、统计口径、缺项提示、权限、审批及恢复能力。仅已配置团队启用，不扩大业务权限。
+          Octop Custom 120302 / 哆啦 0.10.23。修复企业专家接入飞书后被错误提示“账号或设备授权停用”：使用飞书事件的 Union ID 和租户标识实时核验专家所属成员本人，沿用已有企业模型与 MCP 权限；本人消息可以执行，其他账号、缺失身份、停用通道或撤销设备仍被拒绝。正常消息、继续回答、审批与停止操作保持相同身份校验。
+
+          升级后，成员继续用本人飞书账号给机器人发消息即可，无需重复勾选已有 MCP 权限。当前仅支持已核验的专家所属成员本人，不会把创建者凭据开放给所有机器人使用者。
+
+          本次完整发行通过校验后清理历史安装包和更新包，仓库仅保留最新一套完整发行包；源码 Git 历史和账号数据保留。
 
           原24秒是单主持人模式的本机样本，不作为真实互动模式的耗时承诺。新模式须按真实成员发言、针对性回应、用户插话和最终收口重新验收；不宣称业务指标已完成独立对账。
 

@@ -123,6 +123,133 @@ async def approved(center, user):
     return challenge, result
 
 
+@pytest.mark.parametrize(
+    "subject,tenant,expected",
+    [
+        ("on_owner", "company-tenant", True),
+        ("on_other", "company-tenant", False),
+        ("on_owner", "other-tenant", False),
+        ("陌生发送者", "company-tenant", False),
+    ],
+)
+async def test_feishu_sender_matches_live_device_owner_only(servers, subject, tenant, expected):
+    server = servers("center", OctopConfig(enterprise_center_enabled=True))
+    user = await employee(server, subject="on_owner")
+    center = EnterpriseCenter(server)
+    _, grant = await approved(center, user)
+    before = server.services.settings_repo.get("enterprise.member_access.v1")
+    proof = center.verify_feishu_sender(grant["access_token"], subject, tenant)
+    assert proof == {"verified": expected, "subject": center.require_employee(user)}
+    assert server.services.settings_repo.get("enterprise.member_access.v1") == before
+    await center.revoke(grant["access_token"])
+    with pytest.raises(OctopError):
+        center.verify_feishu_sender(grant["access_token"], "on_owner", "company-tenant")
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["sender", "tenant", "channel_owner", "channel_agent", "disabled", "missing", "local_disabled"],
+)
+async def test_node_feishu_identity_never_borrows_another_members_grant(
+    servers, monkeypatch, change
+):
+    from octop_gateway.models import InboundMessage
+
+    center_server = servers("center", OctopConfig(enterprise_center_enabled=True))
+    remote_user = await employee(center_server, subject="on_owner")
+    center = EnterpriseCenter(center_server)
+    _, grant = await approved(center, remote_user)
+    requests = connect_transport(monkeypatch, center)
+    node = servers("node", OctopConfig(enterprise_authority_url="https://company.example"))
+    await employee(node, subject="unrelated-local-member")
+    user = await employee(node, subject="on_local")
+    client = EnterpriseClient(node)
+    client._store_state(
+        user.id,
+        {
+            "authority": client.authority,
+            "token": grant["access_token"],
+            "subject": center.require_employee(remote_user),
+        },
+    )
+    channel = SimpleNamespace(enabled=True, kind="feishu", user_id=user.id, agent_id="expert")
+    monkeypatch.setattr(node.services.repos.channel_repo, "get", Mock(return_value=channel))
+    msg = InboundMessage(
+        channel_id="feishu-owner",
+        channel_type="feishu",
+        tenant_id="expert",
+        content=[],
+        metadata={"sender_union_id": "on_owner", "sender_tenant_key": "company-tenant"},
+    )
+    assert await client.authorize_feishu_sender(msg, user.id) == user.id
+    requests.clear()
+    if change == "sender":
+        msg.metadata["sender_union_id"] = "on_other"
+    elif change == "tenant":
+        msg.metadata["sender_tenant_key"] = "other-tenant"
+    elif change == "channel_owner":
+        channel.user_id = user.id + 1
+    elif change == "channel_agent":
+        channel.agent_id = "other-expert"
+    elif change == "disabled":
+        channel.enabled = False
+    elif change == "local_disabled":
+        node.services.user_repo.set_disabled(user.id, True)
+    else:
+        msg.metadata.pop("sender_union_id")
+    with pytest.raises(OctopError) as error:
+        await client.authorize_feishu_sender(msg, user.id)
+    assert error.value.code in {
+        ErrorCode.ENTERPRISE_FEISHU_SENDER_UNVERIFIED,
+        ErrorCode.ENTERPRISE_FEISHU_SENDER_MISMATCH,
+        ErrorCode.ENTERPRISE_ACCESS_DENIED,
+    }
+    if change not in ("sender", "tenant"):
+        assert requests == []
+
+
+async def test_sender_verification_device_grant_is_exactly_post_only(servers):
+    server = servers("center", OctopConfig(enterprise_center_enabled=True))
+    user = await employee(server, subject="on_owner")
+    center = EnterpriseCenter(server)
+    _, grant = await approved(center, user)
+    session = center.devices.authenticate(grant["access_token"])
+    authorize_device_path(session, enterprise.FEISHU_SENDER_PATH, "POST")
+    for method in ("GET", "PUT", "DELETE"):
+        with pytest.raises(OctopError):
+            authorize_device_path(session, enterprise.FEISHU_SENDER_PATH, method)
+
+
+async def test_feishu_sender_route_has_real_auth_typed_response_and_no_store(servers):
+    from octop.api.app import build_app
+
+    server = servers("center", OctopConfig(enterprise_center_enabled=True))
+    user = await employee(server, subject="on_owner")
+    center = EnterpriseCenter(server)
+    _, grant = await approved(center, user)
+    app = build_app(server)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://company.example"
+    ) as client:
+        body = {"union_id": "on_owner", "tenant_key": "company-tenant"}
+        assert (await client.post(enterprise.FEISHU_SENDER_PATH, json=body)).status_code == 401
+        headers = {"Authorization": "Bearer " + grant["access_token"]}
+        response = await client.post(enterprise.FEISHU_SENDER_PATH, json=body, headers=headers)
+        assert response.status_code == 200
+        assert response.json() == {"verified": True, "subject": center.require_employee(user)}
+        assert response.headers["cache-control"] == "no-store"
+        response = await client.post(
+            enterprise.FEISHU_SENDER_PATH,
+            json={**body, "union_id": "on_stranger", "user_id": user.id + 99},
+            headers=headers,
+        )
+        assert response.status_code == 200 and response.json()["verified"] is False
+        await center.revoke(grant["access_token"])
+        assert (
+            await client.post(enterprise.FEISHU_SENDER_PATH, json=body, headers=headers)
+        ).status_code in (401, 403)
+
+
 @pytest.mark.parametrize("operation", ["inspect", "approve"])
 async def test_used_or_invalid_code_is_not_a_failed_company_session(servers, operation):
     server = servers("center", OctopConfig(enterprise_center_enabled=True))
@@ -162,6 +289,10 @@ def connect_transport(monkeypatch, center):
                 result = await center.exchange(body["pairing_secret"], "office")
             elif request.url.path.endswith("/pairings"):
                 result = await center.begin(body["name"], "office")
+            elif request.url.path == enterprise.FEISHU_SENDER_PATH:
+                result = center.verify_feishu_sender(
+                    request.headers["Authorization"][7:], body["union_id"], body["tenant_key"]
+                )
             elif request.url.path.endswith("/session/revoke"):
                 await center.revoke(request.headers["Authorization"][7:])
                 return httpx.Response(204)

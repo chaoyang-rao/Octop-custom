@@ -122,6 +122,8 @@
     "ENTERPRISE_LOCAL_LOGIN_REQUIRED": "请先验证已有本机账号，再关联企业身份。",
     "ENTERPRISE_LOGIN_REQUIRED": "请重新完成企业登录，原有本地数据已保留。",
     "ENTERPRISE_ACCESS_DENIED": "企业账号或设备授权已停用，请联系管理员。",
+    "ENTERPRISE_FEISHU_SENDER_UNVERIFIED": "无法核验飞书消息发送者的企业身份，请检查飞书应用的身份字段和企业账号登录状态。",
+    "ENTERPRISE_FEISHU_SENDER_MISMATCH": "当前飞书账号与该专家所属企业账号不一致，请使用所属成员本人的飞书账号。",
     "ENTERPRISE_UNAVAILABLE": "暂时无法核验企业权限，请检查网络或稍后重试。",
     "UPDATE_CUSTOM_BUILD_PROTECTED": "当前为定制版，请通过定制仓库提供的安装包更新，现有数据保持不变。",
     "NOT_FOUND": "未找到。",
