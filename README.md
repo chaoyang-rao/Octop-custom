@@ -2,17 +2,17 @@
 
 # Octop Custom 定制版
 
-这是 `chaoyang-rao/Octop-custom` 企业定制仓库，当前基于官方 **1.0.3b3**，历史定制基线继续保留。官方许可证为 MIT，完整许可证见 [LICENSE](LICENSE)。当前企业程序版本为 `1.0.3b3.post2026112904`。
+这是 `chaoyang-rao/Octop-custom` 企业定制仓库，当前基于官方 **1.0.3b3**，历史定制基线继续保留。官方许可证为 MIT，完整许可证见 [LICENSE](LICENSE)。当前企业程序版本为 `1.0.3b3.post2026120302`。
 
 ## 下载与安装
 
 企业成员使用以下已预置企业登录中心的安装包。打开后按“公司飞书登录 → 确认设备”继续，系统会显示模型同步与小通启动进度，准备好后自动进入会话。[首次登录指引](docs/custom/company-first-login.md)。
 
-- [Windows x64 企业安装包](https://github.com/chaoyang-rao/Octop-custom/releases/download/custom-1.0.3b3-20261129.4/OctopCustom-desktop-windows-amd64-1.0.3b3.post2026112904.exe)
-- [Mac M 芯片企业安装包](https://github.com/chaoyang-rao/Octop-custom/releases/download/custom-1.0.3b3-20261129.4/OctopCustom-desktop-darwin-arm64-1.0.3b3.post2026112904.dmg)
-- [Mac Intel 企业安装包](https://github.com/chaoyang-rao/Octop-custom/releases/download/custom-1.0.3b3-20261129.4/OctopCustom-desktop-darwin-amd64-1.0.3b3.post2026112904.dmg)
+- [Windows x64 企业安装包](https://github.com/chaoyang-rao/Octop-custom/releases/download/custom-1.0.3b3-20261203.2/OctopCustom-desktop-windows-amd64-1.0.3b3.post2026120302.exe)
+- [Mac M 芯片企业安装包](https://github.com/chaoyang-rao/Octop-custom/releases/download/custom-1.0.3b3-20261203.2/OctopCustom-desktop-darwin-arm64-1.0.3b3.post2026120302.dmg)
+- [Mac Intel 企业安装包](https://github.com/chaoyang-rao/Octop-custom/releases/download/custom-1.0.3b3-20261203.2/OctopCustom-desktop-darwin-amd64-1.0.3b3.post2026120302.dmg)
 
-升级前先在系统托盘／菜单栏选择“退出”，再安装并启动 **Octop Custom**，以加载新版后台。安装包与校验文件见[本次企业发行](https://github.com/chaoyang-rao/Octop-custom/releases/tag/custom-1.0.3b3-20261129.4)。
+升级前先在系统托盘／菜单栏选择“退出”，再安装并启动 **Octop Custom**，以加载新版后台。安装包与校验文件见[本次企业发行](https://github.com/chaoyang-rao/Octop-custom/releases/tag/custom-1.0.3b3-20261203.2)。
 
 准备页出现错误时可直接点击“重试”。若仍失败，请联系超级管理员检查企业模型服务和账号开放范围。同事无需配置供应商或填写模型密钥。
 
@@ -27,6 +27,8 @@
 原生应用名为 **Octop Custom**，与官方客户端分开安装。Mac 使用 ad hoc 签名，尚未作 Developer ID 公证；Windows 未作 Authenticode 签名。每个版本附带 SHA256 校验文件和各平台验证记录。
 
 首次打开定制原生应用前，请退出官方 Octop。定制版继续使用原有 `~/.octop` 的账号、聊天和专家配置；程序单独保存在 `~/.octop/custom-runtime/portable`，不会与官方 `~/.octop/portable` 相互覆盖。便携 ZIP 完整解压后运行 `start.sh` / `start.bat`，默认数据在解压目录的 `data/`；如需读取原数据，显式传入 `--home` 指向原数据目录。勿同时启动使用同一数据目录的两个实例。
+
+发行安装包仅保留最近一次完整版本；新版验收通过后清理历史安装包和更新包，源码 Git 历史保留。
 
 ## 保存的定制
 

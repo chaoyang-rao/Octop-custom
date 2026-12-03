@@ -84,6 +84,7 @@ def authorize_device_path(session: DeviceSession, path: str, method: str) -> Non
                 and path
                 in {
                     "/api/enterprise/session/revoke",
+                    "/api/enterprise/im/feishu/verify",
                     "/api/enterprise/client-updates/report",
                     "/api/enterprise/feedback",
                     "/api/enterprise/companion/inference/v1/chat/completions",

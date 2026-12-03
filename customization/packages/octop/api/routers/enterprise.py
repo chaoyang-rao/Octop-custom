@@ -80,6 +80,16 @@ class EnterpriseProfile(BaseModel):
     member_access: MemberAccessStatus | None = None
 
 
+class FeishuSender(BaseModel):
+    union_id: str = Field(min_length=1, max_length=128, description="Feishu event sender Union ID.")
+    tenant_key: str = Field(min_length=1, max_length=128, description="Feishu event sender tenant.")
+
+
+class FeishuSenderVerification(BaseModel):
+    verified: bool
+    subject: str
+
+
 class CompanyDevice(BaseModel):
     device_id: str
     name: str
@@ -207,6 +217,28 @@ async def revoke_session(
     server: Any = Depends(get_server),
 ) -> None:
     await center_for(server).revoke(extract_raw_token(authorization=authorization) or "")
+
+
+@router.post(
+    "/enterprise/im/feishu/verify",
+    response_model=FeishuSenderVerification,
+    summary="Verify a Feishu sender against this company device owner",
+    description="Requires a live identity-only enterprise device grant. Does not grant permissions or bind another member.",
+)
+async def verify_feishu_sender(
+    body: FeishuSender,
+    response: Response,
+    user: User = Depends(current_user),
+    authorization: str | None = Header(default=None),
+    server: Any = Depends(get_server),
+) -> Any:
+    _no_store(response)
+    return await asyncio.to_thread(
+        center_for(server).verify_feishu_sender,
+        extract_raw_token(authorization=authorization) or "",
+        body.union_id,
+        body.tenant_key,
+    )
 
 
 def _device_owner(user: User, user_id: int | None) -> int:

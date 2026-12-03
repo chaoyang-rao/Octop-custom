@@ -630,6 +630,9 @@ class OctopServer:
             trajectory_service=trajectory_service,
             history_archive=history_archive,
             instance_id=self.instance_id,
+            im_actor_resolver=enterprise.authorize_feishu_sender
+            if enterprise is not None
+            else None,
         )
         await gateway.boot(
             serve_background=self._serve_background and not self._client_update_pending

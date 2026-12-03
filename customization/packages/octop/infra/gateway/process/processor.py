@@ -6,7 +6,7 @@ import asyncio
 import inspect
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
@@ -33,7 +33,7 @@ from octop.infra.agents.teams.team_manager import (
 from octop.infra.agents.teams.team_manager import (
     stamp_team_host_chunk as _maybe_stamp_team_host,
 )
-from octop.infra.connectors.accounts.actor import actor_stream
+from octop.infra.connectors.accounts.actor import actor_stream, current_vault_actor
 from octop.infra.errors import OctopError
 from octop.infra.gateway.cli.events import message_event_to_cli_chunks
 from octop.infra.gateway.hitl.coordinator import (
@@ -105,6 +105,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 install_harness_hitl_compat()
+
+ImActorResolver = Callable[[InboundMessage, int | None], Awaitable[int | None]]
 
 
 def _elapsed_ms(started: float) -> int:
@@ -185,7 +187,9 @@ class GlobalProcessor:
         hitl: HitlChannelCoordinator | None = None,
         trajectory_service: Any | None = None,
         history_archive: Any | None = None,
+        im_actor_resolver: ImActorResolver | None = None,
     ) -> None:
+        self._im_actor_resolver = im_actor_resolver
         self._agent_manager = agent_manager
         self._thread_registry = thread_registry
         self._audit_repo = audit_repo
@@ -894,7 +898,40 @@ class GlobalProcessor:
 
     # -- IM channel entry (MessageEvent stream) --------------------------------
 
+    async def resolve_ingress_actor(self, msg: InboundMessage) -> int | None:
+        row = self._agent_repo.get(msg.tenant_id or "")
+        owner = row.user_id if row is not None else None
+        if msg.channel_type == "feishu" and self._im_actor_resolver is not None:
+            return await self._im_actor_resolver(msg, owner)
+        if msg.channel_type in (
+            ThreadRegistry.CHANNEL_DASHBOARD,
+            ThreadRegistry.CHANNEL_CLI,
+            ThreadRegistry.CHANNEL_MCP,
+        ):
+            return resolve_user_id_for_message(msg, agent_owner_id=owner)
+        return None
+
+    def _ingress_error(self, msg: InboundMessage, error: OctopError) -> str:
+        row = self._agent_repo.get(msg.tenant_id or "")
+        locale = resolve_user_locale(
+            user_repo=self._user_repo,
+            user_id=row.user_id if row is not None and row.user_id is not None else 0,
+            channel_type=msg.channel_type or "",
+            metadata=msg.metadata,
+        )
+        return f"[{error.code.value}] {error.localized_message(locale)}"
+
     async def __call__(self, msg: InboundMessage) -> AsyncIterator[MessageEvent]:
+        try:
+            actor = await self.resolve_ingress_actor(msg)
+        except OctopError as error:
+            yield MessageEvent.error_event(self._ingress_error(msg, error))
+            yield MessageEvent.completed()
+            return
+        async for event in actor_stream(self._handle_message(msg), actor):
+            yield event
+
+    async def _handle_message(self, msg: InboundMessage) -> AsyncIterator[MessageEvent]:
         from octop.infra.metrics import METRICS  # noqa: PLC0415
 
         METRICS.inc("messages_total")
@@ -1135,7 +1172,7 @@ class GlobalProcessor:
                         channel_type=channel_type,
                     ),
                 ),
-                None,
+                current_vault_actor()[1],
             ):
                 yield ev
             stream_ok = True
@@ -1196,6 +1233,20 @@ class GlobalProcessor:
     # IM channels (DingTalk, Feishu, …) stream via __call__ → MessageEvent instead.
 
     async def iter_turn_chunks(self, msg: InboundMessage) -> AsyncIterator[dict[str, Any]]:
+        try:
+            actor = await self.resolve_ingress_actor(msg)
+        except OctopError as error:
+            yield {
+                "type": "error",
+                "message": self._ingress_error(msg, error),
+                "code": error.code.value,
+            }
+            yield {"type": "done"}
+            return
+        async for chunk in actor_stream(self._iter_turn_chunks(msg), actor):
+            yield chunk
+
+    async def _iter_turn_chunks(self, msg: InboundMessage) -> AsyncIterator[dict[str, Any]]:
         """Run one agent turn and yield harness-native stream chunks.
 
         For transports that consume the dashboard chunk protocol (``token``,
@@ -1306,14 +1357,7 @@ class GlobalProcessor:
                             outcome=answer_outcome,
                             member_hitl=self.teams.deliver_member_hitl,
                         ),
-                        user_id
-                        if msg.channel_type
-                        in (
-                            ThreadRegistry.CHANNEL_DASHBOARD,
-                            ThreadRegistry.CHANNEL_CLI,
-                            ThreadRegistry.CHANNEL_MCP,
-                        )
-                        else None,
+                        current_vault_actor()[1],
                     ):
                         for frame in message_event_to_cli_chunks(ev):
                             yield _maybe_stamp_team_host(frame, agent_id, team_host)
@@ -1489,14 +1533,7 @@ class GlobalProcessor:
                         agent_id, thread_id, next_decisions
                     ),
                 ),
-                user_id
-                if msg.channel_type
-                in (
-                    ThreadRegistry.CHANNEL_DASHBOARD,
-                    ThreadRegistry.CHANNEL_CLI,
-                    ThreadRegistry.CHANNEL_MCP,
-                )
-                else None,
+                current_vault_actor()[1],
             ):
                 usage_tracker.observe(chunk)
                 if coordinator is not None:

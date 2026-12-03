@@ -10,7 +10,7 @@ import time
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
 import httpx
@@ -22,8 +22,12 @@ from octop.infra.mobile_access.service import MobileAccessService, service_for, 
 from octop.infra.users.identity import Role, User
 from octop.infra.users.permissions import PERMISSIONS, user_has_permission
 
+if TYPE_CHECKING:
+    from octop_gateway.models import InboundMessage
+
 CLIENT_PATH = "/api/auth/enterprise"
 CENTER_PATH = "/api/enterprise"
+FEISHU_SENDER_PATH = CENTER_PATH + "/im/feishu/verify"
 _SECRET_PURPOSE = "enterprise_identity_fernet"
 _CACHE_SECONDS = 30
 
@@ -192,6 +196,26 @@ class EnterpriseCenter:
         await asyncio.to_thread(self.profile, token)
         session = await asyncio.to_thread(self.devices.authenticate, token)
         await self.devices.revoke(user_id=session.user_id, device_id=session.device_id)
+
+    def verify_feishu_sender(self, token: str, union_id: str, tenant_key: str) -> dict[str, Any]:
+        """Compare a live device owner's verified SSO identity with Feishu ingress."""
+        profile = self.profile(token)
+        session = self.devices.authenticate(token)
+        identity = json.loads(
+            self.server.services.settings_repo.get(f"enterprise.feishu.{session.user_id}") or "null"
+        )
+        return {
+            "verified": bool(
+                identity
+                and union_id
+                and tenant_key
+                and secrets.compare_digest(str(identity["subject"]).encode(), union_id.encode())
+                and secrets.compare_digest(
+                    str(identity["tenant_key"]).encode(), tenant_key.encode()
+                )
+            ),
+            "subject": profile["subject"],
+        }
 
 
 class EnterpriseClient:
@@ -439,6 +463,44 @@ class EnterpriseClient:
         if user is None:
             raise enterprise_error(ErrorCode.ENTERPRISE_ACCESS_DENIED)
         await self.authorize(user, force=True)
+
+    async def authorize_feishu_sender(
+        self, msg: InboundMessage, owner_id: int | None
+    ) -> int | None:
+        """Admit only the enabled channel owner's own company Feishu identity."""
+        if msg.channel_type != "feishu":
+            return None
+        if owner_id is None:
+            raise enterprise_error(ErrorCode.ENTERPRISE_FEISHU_SENDER_UNVERIFIED)
+        local_user = await asyncio.to_thread(self.services.user_repo.get, owner_id)
+        if local_user is None or local_user.disabled:
+            raise enterprise_error(ErrorCode.ENTERPRISE_ACCESS_DENIED)
+        channel = await asyncio.to_thread(self.services.repos.channel_repo.get, msg.channel_id)
+        metadata = msg.metadata or {}
+        union_id = metadata.get("sender_union_id")
+        tenant_key = metadata.get("sender_tenant_key")
+        if (
+            channel is None
+            or not channel.enabled
+            or channel.kind != "feishu"
+            or channel.user_id != owner_id
+            or channel.agent_id != msg.tenant_id
+            or not isinstance(union_id, str)
+            or not 1 <= len(union_id) <= 128
+            or not isinstance(tenant_key, str)
+            or not 1 <= len(tenant_key) <= 128
+        ):
+            raise enterprise_error(ErrorCode.ENTERPRISE_FEISHU_SENDER_UNVERIFIED)
+        state = await asyncio.to_thread(self._state, owner_id)
+        proof = await self._remote(
+            "POST",
+            FEISHU_SENDER_PATH,
+            token=state["token"],
+            body={"union_id": union_id, "tenant_key": tenant_key},
+        )
+        if proof.get("verified") is not True or proof.get("subject") != state["subject"]:
+            raise enterprise_error(ErrorCode.ENTERPRISE_FEISHU_SENDER_MISMATCH)
+        return owner_id
 
     def cached_member_access(self, user_id: int) -> dict[str, Any] | None:
         cached = self._cache.get(user_id)

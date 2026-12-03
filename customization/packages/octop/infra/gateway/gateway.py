@@ -26,7 +26,7 @@ from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.gateway.cli import CLI_CHANNEL_ID, CliChannel, CliHub
 from octop.infra.gateway.history_backfill import HistoryBackfillQueue
 from octop.infra.gateway.process import media_backend_for_agent
-from octop.infra.gateway.process.processor import GlobalProcessor
+from octop.infra.gateway.process.processor import GlobalProcessor, ImActorResolver
 from octop.infra.gateway.process.response_mode import (
     ChannelResponseMode,
     normalize_channel_response_mode,
@@ -120,11 +120,13 @@ class Gateway:
         trajectory_service: Any | None = None,
         history_archive: Any | None = None,
         instance_id: str | None = None,
+        im_actor_resolver: ImActorResolver | None = None,
     ) -> None:
         from octop.infra.gateway.channels.host_channels import register_host_channels
 
         register_host_channels()
         self._agent_manager = agent_manager
+        self._im_actor_resolver = im_actor_resolver
         self._repos = repos
         self._instance_id = instance_id or uuid.uuid4().hex
         self._trajectory_service = trajectory_service
@@ -278,6 +280,7 @@ class Gateway:
             gateway=self,
             trajectory_service=self._trajectory_service,
             history_archive=self._history_archive,
+            im_actor_resolver=self._im_actor_resolver,
         )
 
         self._channel_manager = ChannelManager(channels={})
@@ -607,6 +610,13 @@ class Gateway:
         agent_id = getattr(message, "tenant_id", None) or ""
         if not isinstance(agent_id, str) or not agent_id.strip():
             return
+
+        if message.channel_type == "feishu" and self._im_actor_resolver is not None:
+            owner = self._repos.agent_repo.get(agent_id)
+            try:
+                await self._im_actor_resolver(message, owner.user_id if owner is not None else None)
+            except OctopError:
+                return
 
         session_key = session_key_from_message(message, agent_id=agent_id.strip())
         thread_id = self._thread_registry.get_bound_thread_id(session_key)
