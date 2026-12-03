@@ -88,10 +88,10 @@ export const clientUpdatesApi = {
     request<ClientUpdateStatus>("/client-updates/check", { method: "POST" }),
   download: () =>
     request<ClientUpdateStatus>("/client-updates/download", { method: "POST" }),
-  prepare: (id: string) =>
+  prepare: (id: string, interrupt = false) =>
     request<{ job_id: string }>(
       `/client-updates/jobs/${encodeURIComponent(id)}/prepare`,
-      { method: "POST" },
+      { method: "POST", body: JSON.stringify({ interrupt }) },
     ),
   abort: (id: string) =>
     request<ClientUpdateStatus>(

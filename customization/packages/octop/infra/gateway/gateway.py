@@ -422,6 +422,7 @@ class Gateway:
             assert row is not None
             return row
 
+        self._assert_unique_bot(str(spec.kind), config_json, spec.channel_id)
         self._repos.channel_repo.create(
             channel_id=spec.channel_id,
             agent_id=spec.agent_id,
@@ -447,6 +448,13 @@ class Gateway:
         config_json: str | None = None,
         enabled: int | None = None,
     ) -> ChannelRow | None:
+        previous = self._repos.channel_repo.get(channel_id)
+        if previous is not None and (previous.enabled if enabled is None else enabled):
+            self._assert_unique_bot(
+                kind if kind is not None else previous.kind,
+                config_json if config_json is not None else previous.config_json,
+                channel_id,
+            )
         self._repos.channel_repo.update(
             channel_id,
             kind=kind,
@@ -461,6 +469,31 @@ class Gateway:
         elif row is not None:
             self._set_runtime_status(channel_id, connected=False, reason="disabled")
         return row
+
+    def _assert_unique_bot(self, kind: str, config_json: str, channel_id: str) -> None:
+        """One Feishu app must not consume messages for two local identities."""
+        if kind != "feishu":
+            return
+        try:
+            config = json.loads(config_json or "{}")
+        except json.JSONDecodeError:
+            return  # The normal registration path reports malformed credentials.
+        if not isinstance(config, dict):
+            return
+        app_id = str(config.get("app_id") or "").strip()
+        if not app_id:
+            return
+        for row in self._repos.channel_repo.list_all(include_disabled=False):
+            if row.channel_id == channel_id or row.kind != "feishu":
+                continue
+            try:
+                other = json.loads(row.config_json or "{}")
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(other, dict):
+                continue
+            if app_id == str(other.get("app_id") or "").strip():
+                raise OctopError.localized(ErrorCode.CHANNEL_BOT_ALREADY_BOUND)
 
     async def delete_channel(self, channel_id: str) -> None:
         self._repos.channel_repo.delete(channel_id)
@@ -818,6 +851,11 @@ class Gateway:
         if not self._claim_channels:
             return
         if row.channel_id in self._held_channels:
+            return
+        try:
+            self._assert_unique_bot(row.kind, row.config_json, row.channel_id)
+        except OctopError:
+            self._set_runtime_status(row.channel_id, connected=False, reason="duplicate_bot")
             return
         claimed = self._repos.channel_repo.claim_runtime_lease(
             row.channel_id,

@@ -91,6 +91,68 @@ async def test_production_uses_explicit_period_values_not_ambiguous_card_trends(
     assert "999" not in str(result)
 
 
+async def test_supplier_uses_single_day_backlog_for_each_week_end():
+    dates = ("2026-11-29", "2026-11-22")
+
+    async def call(name, args):
+        assert name == "query_metrics"
+        first, last = args["startDate"], args["endDate"]
+        if first != last:
+            return reply({"total": 120, "backlogCount": 999, "backlogTimeoutCount": 999})
+        return reply(
+            {
+                "dateRange": f"{last} 至 {last}",
+                "comboCount": 3,
+                "backlogCount": 12 if last == dates[0] else 19,
+                "backlogTimeoutCount": 0 if last == dates[0] else 4,
+            }
+        )
+
+    query = AsyncMock(side_effect=call)
+    result = await collect_source(OverviewSource(agent_id="a", kind="supplier"), query, NOW, "zh")
+    assert [entry.args[1] for entry in query.await_args_list] == [
+        {"startDate": "2026-11-23", "endDate": dates[0]},
+        {"startDate": "2026-11-16", "endDate": dates[1]},
+        {"startDate": dates[0], "endDate": dates[0]},
+        {"startDate": dates[1], "endDate": dates[1]},
+    ]
+    current = result["metrics"]["current"]
+    previous = result["metrics"]["previous"]
+    assert (current["total"], current["backlogCount"], current["backlogTimeoutCount"]) == (
+        120,
+        12,
+        0,
+    )
+    assert (previous["backlogCount"], previous["backlogTimeoutCount"]) == (19, 4)
+    assert (current["backlogSnapshotDate"], previous["backlogSnapshotDate"]) == dates
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        {"isError": True},
+        reply({"comboCount": 0, "backlogCount": 0, "backlogTimeoutCount": 0}),
+        reply({"dateRange": "2026-11-28 至 2026-11-28", "backlogCount": 90}),
+    ],
+)
+async def test_supplier_does_not_substitute_weekly_totals_for_missing_backlog(missing):
+    query = AsyncMock(
+        side_effect=[
+            reply({"total": 25, "backlogCount": 100, "backlogTimeoutCount": 35}),
+            reply({"total": 40}),
+            missing,
+            reply({"backlogCount": 10, "backlogTimeoutCount": 3}),
+        ]
+    )
+    result = await collect_source(OverviewSource(agent_id="a", kind="supplier"), query, NOW, "zh")
+    current = result["metrics"]["current"]
+    assert current["total"] == 25
+    assert current["backlogCount"] is None
+    assert current["backlogTimeoutCount"] is None
+    assert result["metrics"]["previous"]["backlogCount"] == 10
+    assert any("部分期末积压数据未取得" in message for message in result["warnings"])
+
+
 async def test_aftersales_uses_source_business_dates_and_equal_observed_comparison():
     captured = []
 

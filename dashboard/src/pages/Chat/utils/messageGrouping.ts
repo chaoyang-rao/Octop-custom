@@ -14,6 +14,27 @@ export function messageSpeakerId(message: ChatMessage): string {
   return (message.speakerAgentId || "").trim();
 }
 
+/** Internal dispatch receipts stay in history/context, not as another DM speaker. */
+export function visibleConversationMessages(
+  messages: ChatMessage[],
+  hostAgentId: string | null | undefined,
+  teamRoom: boolean,
+): ChatMessage[] {
+  if (teamRoom) return messages;
+  return messages.filter((message) => {
+    const receipt = message.metadata?.additional_kwargs?.octop_task_return;
+    return !(
+      message.role === "assistant" &&
+      receipt &&
+      typeof receipt === "object" &&
+      "data_only" in receipt &&
+      receipt.data_only === true &&
+      messageSpeakerId(message) &&
+      messageSpeakerId(message) !== hostAgentId
+    );
+  });
+}
+
 /** Speakers match when ids are equal. Empty ids match each other (1:1).
  *
  * In a 1:1 room, unlabeled tokens are the host — alias them to ``hostAgentId``.

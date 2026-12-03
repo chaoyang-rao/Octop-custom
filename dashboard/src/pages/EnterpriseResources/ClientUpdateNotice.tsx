@@ -21,6 +21,7 @@ export default function ClientUpdateNotice() {
   const [error, setError] = useState("");
   const [dismissed, setDismissed] = useState<number | null>(null);
   const [scheduled, setScheduled] = useState(false);
+  const [confirmImmediate, setConfirmImmediate] = useState(false);
   const installing = useRef(false);
   const owner = useRef(user?.id);
   const consentOwner = useRef<number | undefined>();
@@ -30,6 +31,7 @@ export default function ClientUpdateNotice() {
     setState(null);
     setDismissed(null);
     setOpen(false);
+    setConfirmImmediate(false);
   }, [user?.id]);
   const load = useCallback(async () => {
     if (!isDesktopShell()) return;
@@ -65,9 +67,9 @@ export default function ClientUpdateNotice() {
     return () => window.removeEventListener("octop:show-client-update", show);
   }, [t]);
   const install = useCallback(
-    async (id: string) => {
+    async (id: string, interrupt = false) => {
       if (installing.current) return;
-      if (hasQueuedChatMessages()) {
+      if (!interrupt && hasQueuedChatMessages()) {
         setScheduled(true);
         return;
       }
@@ -75,7 +77,9 @@ export default function ClientUpdateNotice() {
       setWorking(true);
       setError("");
       try {
-        const ready = await clientUpdatesApi.prepare(id);
+        const ready = interrupt
+          ? await clientUpdatesApi.prepare(id, true)
+          : await clientUpdatesApi.prepare(id);
         try {
           await installNativeClientUpdate(ready.job_id);
         } catch (err) {
@@ -101,14 +105,16 @@ export default function ClientUpdateNotice() {
       return;
     if (
       consentOwner.current !== owner.current ||
+      confirmImmediate ||
       state.busy ||
       hasQueuedChatMessages() ||
+      state.job.target_version !== state.version ||
       !state.available
     )
       return;
     setScheduled(false);
     void install(state.job.id);
-  }, [state, scheduled, install]);
+  }, [state, scheduled, confirmImmediate, install]);
   async function download() {
     setWorking(true);
     setError("");
@@ -128,6 +134,7 @@ export default function ClientUpdateNotice() {
     if (
       state &&
       (!state.available ||
+        (state.job && state.job.target_version !== state.version) ||
         (state.job &&
           ["failed", "rolled_back", "cancelled", "accepted"].includes(
             state.job.phase,
@@ -137,6 +144,9 @@ export default function ClientUpdateNotice() {
   }, [state]);
   if (!state?.supported) return null;
   const job = state.job;
+  const downloaded =
+    !!job && ["downloaded", "waiting_idle"].includes(job.phase);
+  const superseded = downloaded && job.target_version !== state.version;
   const applying =
     installing.current ||
     (!!job &&
@@ -192,6 +202,7 @@ export default function ClientUpdateNotice() {
         onCancel={() => {
           if (!applying) {
             setOpen(false);
+            setConfirmImmediate(false);
           }
         }}
         footer={null}
@@ -205,6 +216,12 @@ export default function ClientUpdateNotice() {
           <Alert type="info" message={t("clientUpdates.memberHint")} />
           {state.busy && (
             <Alert type="warning" message={t("clientUpdates.waitIdle")} />
+          )}
+          {superseded && (
+            <Alert
+              type="warning"
+              message={t("clientUpdates.downloadSuperseded")}
+            />
           )}
           {error && <Alert role="alert" type="error" message={error} />}
           {job?.error_code && (
@@ -250,6 +267,7 @@ export default function ClientUpdateNotice() {
               </Button>
             )}
             {(!job ||
+              superseded ||
               ["failed", "rolled_back", "cancelled", "accepted"].includes(
                 job.phase,
               )) && (
@@ -262,22 +280,31 @@ export default function ClientUpdateNotice() {
                 {t("clientUpdates.upgradeIdle")}
               </Button>
             )}
-            {job && ["downloaded", "waiting_idle"].includes(job.phase) && (
-              <Button
-                type="primary"
-                loading={working}
-                disabled={!state.available || scheduled}
-                onClick={() => {
-                  consentOwner.current = owner.current;
-                  setScheduled(true);
-                }}
-              >
-                {t(
-                  scheduled
-                    ? "clientUpdates.waitIdle"
-                    : "clientUpdates.upgradeIdle",
-                )}
-              </Button>
+            {job && downloaded && !superseded && (
+              <>
+                <Button
+                  type="primary"
+                  loading={working}
+                  disabled={!state.available || scheduled}
+                  onClick={() => {
+                    consentOwner.current = owner.current;
+                    setScheduled(true);
+                  }}
+                >
+                  {t(
+                    scheduled
+                      ? "clientUpdates.waitIdle"
+                      : "clientUpdates.installIdle",
+                  )}
+                </Button>
+                <Button
+                  danger
+                  disabled={!state.available || working || applying}
+                  onClick={() => setConfirmImmediate(true)}
+                >
+                  {t("clientUpdates.installNow")}
+                </Button>
+              </>
             )}
             {job?.phase === "downloading" && (
               <Button
@@ -298,6 +325,25 @@ export default function ClientUpdateNotice() {
             )}
           </Space>
         </Space>
+      </Modal>
+      <Modal
+        title={t("clientUpdates.installNowTitle")}
+        open={confirmImmediate}
+        onCancel={() => setConfirmImmediate(false)}
+        okText={t("clientUpdates.interruptAndInstall")}
+        cancelText={t("clientUpdates.keepWorking")}
+        okButtonProps={{ danger: true, disabled: !state.available || working }}
+        maskClosable={false}
+        onOk={() => {
+          if (!job || working || applying) return;
+          setConfirmImmediate(false);
+          setScheduled(false);
+          void install(job.id, true);
+        }}
+      >
+        <Typography.Paragraph>
+          {t("clientUpdates.installNowWarning")}
+        </Typography.Paragraph>
       </Modal>
     </>
   );

@@ -1,5 +1,5 @@
 import { Image } from "antd";
-import { X, FileText } from "../../../components/arcIcons";
+import { X } from "../../../components/arcIcons";
 import { useTranslation } from "react-i18next";
 import { useAuthImageSrc } from "../../../hooks/useAuthImageSrc";
 import type { ChatAttachment } from "../hooks/useChat";
@@ -8,10 +8,12 @@ import { ConnectorLogo } from "../../Agent/Connectors/connectorDefs";
 import { knowledgeIconForName } from "../../KnowledgeBases/knowledgeIcons";
 import { inferKindFromNameAndMime } from "../utils/chatAttachments";
 import { ChatMediaPlayer } from "./ChatMediaPlayer";
+import { MessageFileCard } from "./MessageFileCard";
 import ContextChip from "./ContextChip";
 import styles from "../index.module.less";
 
 interface ChatInputPreviewBarProps {
+  agentId?: string | null;
   attachments: ChatAttachment[];
   uploading: boolean;
   selectedConnectors: string[];
@@ -85,6 +87,7 @@ function ComposerImagePreview({
 }
 
 export default function ChatInputPreviewBar({
+  agentId,
   attachments,
   uploading,
   selectedConnectors,
@@ -95,6 +98,7 @@ export default function ChatInputPreviewBar({
   onConnectorsChange,
   onKnowledgeBaseIdsChange,
 }: ChatInputPreviewBarProps) {
+  const { t } = useTranslation();
   const hasContent =
     attachments.length > 0 ||
     uploading ||
@@ -135,6 +139,7 @@ export default function ChatInputPreviewBar({
                   className={styles.imagePreviewRemove}
                   onClick={() => onRemoveAttachment(idx)}
                   type="button"
+                  aria-label={t("chat.removeAttachment")}
                 >
                   <X size={12} />
                 </button>
@@ -166,12 +171,14 @@ export default function ChatInputPreviewBar({
                 workspacePath={attachment.workspacePath}
                 mediaType={attachment.mediaType}
                 kind={kind}
+                agentId={agentId}
                 compact
               />
               <button
                 className={styles.imagePreviewRemove}
                 onClick={() => onRemoveAttachment(idx)}
                 type="button"
+                aria-label={t("chat.removeAttachment")}
               >
                 <X size={12} />
               </button>
@@ -179,24 +186,14 @@ export default function ChatInputPreviewBar({
           );
         }
         return (
-          <div
+          <MessageFileCard
             key={`${attachment.url}-${idx}`}
-            className={styles.attachmentPreviewCard}
-          >
-            <div className={styles.attachmentPreviewMeta}>
-              <FileText size={14} className={styles.attachmentPreviewIcon} />
-              <span className={styles.attachmentPreviewName}>
-                {attachment.filename || attachment.url}
-              </span>
-            </div>
-            <button
-              className={styles.imagePreviewRemove}
-              onClick={() => onRemoveAttachment(idx)}
-              type="button"
-            >
-              <X size={12} />
-            </button>
-          </div>
+            url={attachment.url}
+            filename={attachment.filename}
+            workspacePath={attachment.workspacePath}
+            agentId={agentId}
+            onRemove={() => onRemoveAttachment(idx)}
+          />
         );
       })}
       {uploading && (

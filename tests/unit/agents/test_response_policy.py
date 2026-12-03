@@ -64,6 +64,38 @@ def test_reusing_enriched_request_does_not_duplicate_guidance() -> None:
     assert enriched.system_message.text.count("<octop-response-guidance>") == 1
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("locale", ["zh", "en"])
+async def test_meeting_capability_follows_enabled_channel_without_claiming_live_state(
+    locale, asynchronous
+):
+    enabled = False
+    middleware = ResponsePolicyMiddleware(locale=locale, feishu_meetings=lambda: enabled)
+    request = ModelRequest(
+        model=SimpleNamespace(), messages=[HumanMessage("Meeting transcription?")], tools=[]
+    )
+    handler = (
+        AsyncMock(return_value=ModelResponse(result=[]))
+        if asynchronous
+        else MagicMock(return_value=ModelResponse(result=[]))
+    )
+
+    async def outbound():
+        if asynchronous:
+            await middleware.awrap_model_call(request, handler)
+        else:
+            middleware.wrap_model_call(request, handler)
+        return handler.call_args.args[0]
+
+    assert "<octop-feishu-meeting-capabilities>" not in (await outbound()).system_message.text
+    enabled = True
+    prepared = await outbound()
+    assert tr("agents.feishu_meeting_capabilities", locale) in prepared.system_message.text
+    assert prepared.messages == request.messages and prepared.tools == []
+    enabled = False
+    assert "<octop-feishu-meeting-capabilities>" not in (await outbound()).system_message.text
+
+
 @pytest.mark.parametrize("mode", ["ask", "plan", "craft"])
 def test_guidance_does_not_change_conversation_mode_or_selected_capabilities(mode: str) -> None:
     request = ModelRequest(

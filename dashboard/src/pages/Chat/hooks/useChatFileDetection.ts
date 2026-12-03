@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   collectToolMediaFromToolData,
+  workspacePathForInlinePreview,
   workspacePathFromAccessUrl,
 } from "../../../utils/toolMediaBlocks";
+import { getDocKind } from "../../../utils/docKind";
+import { isProbablyText } from "../../Agent/Workspace/utils/fileKind";
+import { getMediaKind } from "../../Agent/Workspace/utils/mediaKind";
 import { isWriteToolName } from "../constants";
 import {
   canonicalizeDockFilePath,
@@ -117,6 +121,96 @@ function extractWriteToolPath(message: ChatMessage): string | null {
     if (found) return found;
   }
   return null;
+}
+
+export function inlineOutputFromApiUrl(url: string) {
+  const api = url.match(
+    /^\/api\/agents\/([^/]+)\/(?:workspace\/download|media\/preview)\?/,
+  );
+  const rawPath = api && workspacePathFromAccessUrl(url);
+  if (!api || !rawPath) return null;
+  try {
+    const agentId = decodeURIComponent(api[1]);
+    const path = workspacePathForInlinePreview(rawPath, agentId);
+    return path ? { agentId, path } : null;
+  } catch {
+    return null;
+  }
+}
+
+function outputPathFromLink(href: string, ownerId: string): string | null {
+  if (href.startsWith("/api/")) {
+    const file = inlineOutputFromApiUrl(href);
+    return file?.agentId === ownerId ? file.path : null;
+  }
+  try {
+    const path = decodeURIComponent(href);
+    if (path.startsWith("workspace://")) {
+      return workspacePathForInlinePreview(
+        path.slice("workspace://".length).replace(/^\/+/, ""),
+        ownerId,
+      );
+    }
+    if (/^(?:\.\/|\/)?(?:outbound|generated)\//.test(path)) {
+      return workspacePathForInlinePreview(path.replace(/^\//, ""), ownerId);
+    }
+    return path.startsWith("/workspace/")
+      ? workspacePathForInlinePreview(path, ownerId)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function isInlineOutput(path: string): boolean {
+  const docKind = getDocKind(path);
+  return Boolean(
+    getMediaKind(path) ||
+      (docKind && docKind !== "doc" && docKind !== "ppt") ||
+      /\.(?:html?|md|markdown|txt|csv|json)$/i.test(path) ||
+      (/^(?:outbound|generated)\//.test(path) && isProbablyText(path)),
+  );
+}
+
+/** Recover deliverable paths from completed expert writes and workspace links. */
+export function collectInlineOutputRefs(
+  messages: readonly ChatMessage[],
+  agentId?: string | null,
+): Array<{ agentId: string; path: string }> {
+  const files: Array<{ agentId: string; path: string }> = [];
+  for (const message of messages) {
+    const ownerId = message.speakerAgentId?.trim() || agentId;
+    if (
+      !ownerId ||
+      (message.role !== "assistant" && message.role !== "tool") ||
+      message.status === "streaming" ||
+      message.status === "error" ||
+      message.errorInfo ||
+      message.toolData?.errorCode
+    ) {
+      continue;
+    }
+
+    const paths = (message.editedFiles ?? []).map((path) =>
+      workspacePathForInlinePreview(path, ownerId),
+    );
+    if (message.toolData?.output !== undefined) {
+      const written = extractWriteToolPath(message);
+      if (written) paths.push(workspacePathForInlinePreview(written, ownerId));
+    } else if (message.role === "assistant" && !message.toolData) {
+      const links = message.content.matchAll(
+        /(?<!!)\[[^[\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))\s*(?:["'][^\n)]*["'])?\s*\)/g,
+      );
+      for (const match of links) {
+        paths.push(outputPathFromLink(match[1] ?? match[2], ownerId));
+      }
+    }
+
+    for (const path of paths) {
+      if (path && isInlineOutput(path)) files.push({ agentId: ownerId, path });
+    }
+  }
+  return files;
 }
 
 function addPath(

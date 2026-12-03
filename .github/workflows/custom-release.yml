@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261203.2"
+        default: "custom-1.0.3b3-20261203.3"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261203.2' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261203.3' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -109,6 +109,7 @@ jobs:
           src/pages/Chat/utils/turnTimeline.test.ts
           src/pages/Chat/hooks/scrollFreeMode.test.ts
           src/pages/Chat/utils/messageGrouping.test.ts
+          src/pages/Chat/components/ChatFileInlinePreview.test.tsx
           src/pages/Chat/utils/hiddenExpertsPrefs.test.ts
           src/utils/parseHarnessChunk.test.ts
           src/pages/Chat/components/projectFolders/index.test.tsx
@@ -505,41 +506,19 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 120302 / 哆啦 0.10.23。修复企业专家接入飞书后被错误提示“账号或设备授权停用”：使用飞书事件的 Union ID 和租户标识实时核验专家所属成员本人，沿用已有企业模型与 MCP 权限；本人消息可以执行，其他账号、缺失身份、停用通道或撤销设备仍被拒绝。正常消息、继续回答、审批与停止操作保持相同身份校验。
+          Octop Custom 120303 / 哆啦 0.10.24。
 
-          升级后，成员继续用本人飞书账号给机器人发消息即可，无需重复勾选已有 MCP 权限。当前仅支持已核验的专家所属成员本人，不会把创建者凭据开放给所有机器人使用者。
+          - 保留空闲安装，下载完成后增加“立即安装”。明确确认后中断本机当前任务；仍执行签名校验、成员授权复核、数据备份和失败回滚。配置保存与运行时维护期间暂缓替换。
+          - 修复同一飞书机器人重复绑定不同本地账号、专家造成消息被旧账号接收的问题。新重复绑定会被拒绝，既有冲突显示原因，保留配置与历史记录。继续沿用 120302 的发送者身份核验。
+          - 小通单聊的派工结果由小通协调汇总；内部回传不再显示成另一位专家直接发言。团队会话继续按实际成员显示回复。
+          - 合并聊天内文件预览，保留侧边栏预览及下载入口。SPMS 供应商积压对比改取各期末单日快照，缺失时标注缺失，不用整周累计代替。
+          - 已配置飞书通道的专家能够识别受邀入会及实时会议文字接入能力。修复会议占位结束时间误判和结构化身份解析；是否真正收到持续转录仍以新会议实测为准。
 
-          本次完整发行通过校验后清理历史安装包和更新包，仓库仅保留最新一套完整发行包；源码 Git 历史和账号数据保留。
+          账号、已保存聊天、记忆、MCP 授权和个人配置保留。选择“立即安装”前请保存未发送内容。同一个飞书应用应只启用一个 Octop 通道；账号迁移后请停用旧的重复连接。供应商专家口径规则通过现有企业资源目录同步，保留原受众、本地修改及冲突处理。
 
-          原24秒是单主持人模式的本机样本，不作为真实互动模式的耗时承诺。新模式须按真实成员发言、针对性回应、用户插话和最终收口重新验收；不宣称业务指标已完成独立对账。
+          包含 Windows x64、Mac Intel 和 M 芯片安装包、自动更新包及 SHA256SUMS。完整发行验证后只保留最新一套安装包；源码 Git 历史和用户数据备份保留。
 
-          包含113002的独立只读群聊概览最多4个并发，减少多专家概览排队。仅对结构化标记为业务概览、明确只读且没有依赖、父任务、编码要求或附件的团队派工启用；同一专家串行、权限、审批、依赖及FIFO检查继续生效。其他任务保留2个执行位，较晚概览不越过较早普通任务。调度分类不授予额外工具权限，也不改变业务数据口径。完整群聊提速幅度需按实际模型与业务接口耗时验证。
-
-          主程序与哆啦仍独立分发，本轮先在企业中心对账号负责人发布主程序更新；其他成员与桌宠安装状态不因此改变。
-
-          保留113001的新安装首启、飞书二维码及Windows运行时启用修复：尚无本机账号时可正常显示公开启动页，账号和更新操作仍受原权限保护；飞书二维码提供同一官方授权页的浏览器入口和异常提示。
-
-          修复 Windows 桌宠解包完成后目录改名遇到 EPERM/EBUSY 导致引擎未启动的问题：对目录启用进行有界重试，保留完整校验和原子切换。首次安装验收覆盖完整准备时间，记录启动阶段和实际耗时，继续检查引擎健康、原生聊天窗口和卸载保留数据。
-
-          包含 112905 的深色聊天背景 #181818，保持深于左侧专家栏 #202020 的层级。保留账号头像放大和居中对齐、深色白底黑箭头发送控件及模型选择最靠内的布局。
-
-          包含 112904 的独立产品更新与专家通知：企业后台按主程序、哆啦分别选择版本、成员、发布和撤回；两个应用分别提示更新，确认后等待任务、协作汇总、审批和本地待发送消息结束再安装。专家消息位于右上角默认折叠的未读通知，支持悬停、点击和键盘展开，按会话收纳，适配深浅色及窄屏。保留签名校验、备份回滚、已有成员范围及旧客户端协议兼容。
-
-          包含 112901 的原生启动确认和企业后台改动，保留账号、专家、会话、消息与小黑猫键鼠动作。源码修正已通过深浅色、窄屏、模型切换保留草稿与键盘焦点验证。本次为新的联合发行版；企业通知仍由管理中心按授权范围发布，不代表所有成员已安装。
-
-          回答质量仍有小样本验证边界，汇报可能附加额外建议，不宣称所有业务准确率已通过。
-
-          本发行版包含 Windows x64、Intel Mac 和 Apple 芯片 Mac 的安装与更新包。企业授权中心导入完整发行版后决定推送范围。
-
-          保留企业统一客户端更新。超级管理员在企业管理的客户端更新页面发布，成员电脑自动检查并提示；成员确认且专家空闲后安装。更新前验证企业签名和 SHA-256，备份本机账号、聊天、记忆、配置与 MCP，核心启动失败自动恢复。
-
-          旧版（包括 110901）需先手动安装本次新版，之后才能自动接收更新。先退出旧 Octop，不要删除 ~/.octop（Windows 为 %USERPROFILE%\.octop）数据目录。外部数据库或不可写安装位置使用手动安装。
-
-          Windows: desktop-windows-amd64.exe; Intel Mac: desktop-darwin-amd64.dmg; Apple Silicon: desktop-darwin-arm64.dmg. OctopCustom-update-*.zip 为自动更新载荷，无需手动解压。附 SHA256SUMS。Mac 为 ad hoc 签名，Windows 未作 Authenticode 签名。
-
-          登录和 MCP 同步说明：https://github.com/chaoyang-rao/Octop-custom/blob/custom/main/docs/custom/company-first-login.md
-          统一更新说明：https://github.com/chaoyang-rao/Octop-custom/blob/custom/main/docs/custom/company-client-updates.md
-
+          [同事下载安装与飞书登录说明](https://github.com/chaoyang-rao/Octop-custom/blob/custom/main/docs/custom/company-first-login.md)
           EOF
             gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft --prerelease --title "Octop Custom $RELEASE_TAG" --notes-file release-notes.md
           fi

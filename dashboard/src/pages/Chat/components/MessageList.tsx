@@ -30,6 +30,7 @@ import { useAutoScroll } from "../hooks/useAutoScroll";
 import { findLastBrowserTurnGroupIndex } from "../utils/messageContent";
 import {
   groupConsecutiveAssistantMessages,
+  visibleConversationMessages,
   type MessageGroup,
 } from "../utils/messageGrouping";
 import { resolveLiveSpeakerNames } from "../utils/liveSpeakerLabel";
@@ -298,6 +299,9 @@ export default function MessageList(props: MessageListProps) {
 
   const { t } = useTranslation();
   const { agents, activeAgent } = useAgent();
+  const conversationAgent = agentId
+    ? agents.find((agent) => agent.agent_id === agentId)
+    : activeAgent;
   const virtuosoRef = useRef<VirtuosoHandle | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -324,8 +328,16 @@ export default function MessageList(props: MessageListProps) {
   const prependAnchorIdRef = useRef<string | null>(null);
 
   const messageGroups = useMemo(
-    () => groupConsecutiveAssistantMessages(messages, agentId ?? undefined),
-    [messages, agentId],
+    () =>
+      groupConsecutiveAssistantMessages(
+        visibleConversationMessages(
+          messages,
+          agentId,
+          conversationAgent?.kind === "team",
+        ),
+        agentId ?? undefined,
+      ),
+    [messages, agentId, conversationAgent?.kind],
   );
   const messageGroupsRef = useRef(messageGroups);
   messageGroupsRef.current = messageGroups;

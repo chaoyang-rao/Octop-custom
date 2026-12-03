@@ -21,7 +21,7 @@ from urllib.parse import quote
 import aiohttp
 
 from octop_gateway.channel import BaseChannel, ChannelConfig, MessageProcessor
-from octop_gateway.channels.feishu_meetings import FeishuMeetingRuntime
+from octop_gateway.channels.feishu_meetings import FeishuMeetingRuntime, meeting_open_id
 from octop_gateway.models import (
     AudioContent,
     ChannelSubject,
@@ -594,7 +594,7 @@ class FeishuChannel(BaseChannel):
             logger.warning("Feishu meeting invitation ignored: missing meeting or inviter")
             return
         meeting_no = str(meeting.get("meeting_no") or "").strip()
-        inviter_id = str(inviter.get("id") or "").strip()
+        inviter_id = meeting_open_id(inviter.get("id"))
         call_id = str(event.get("call_id") or "").strip()
         invitation_id = call_id or event_id
         if not re.fullmatch(r"[0-9]{9}", meeting_no) or not inviter_id or not invitation_id:

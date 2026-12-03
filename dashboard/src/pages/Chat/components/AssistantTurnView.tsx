@@ -228,8 +228,13 @@ export default function AssistantTurnView({
     : "idle";
 
   const toolMedia = useMemo(
-    () => collectTurnToolMedia(fullSplit, speakerAgentId),
-    [fullSplit, speakerAgentId],
+    () =>
+      collectTurnToolMedia(
+        fullSplit,
+        speakerAgentId,
+        turnStreaming ? [] : messages,
+      ),
+    [fullSplit, messages, speakerAgentId, turnStreaming],
   );
   const knowledgeCitations = useMemo(
     () => collectTurnKnowledgeCitations(fullSplit),

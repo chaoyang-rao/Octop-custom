@@ -448,6 +448,7 @@ export default function DocumentPreviewCore({
               ignoreWidth: false,
               ignoreHeight: false,
               useBase64URL: true,
+              renderAltChunks: false,
             });
             if (!cancelled && containerRef.current) {
               neutralizeDocxPreviewChrome(containerRef.current);
@@ -540,7 +541,7 @@ export default function DocumentPreviewCore({
       pptxViewerRef.current?.destroy();
       pptxViewerRef.current = null;
     };
-  }, [kind, fetchBlob, reloadNonce, onBlobProgress]);
+  }, [kind, filename, fetchBlob, reloadNonce, onBlobProgress]);
 
   if (empty) {
     return (

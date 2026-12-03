@@ -976,6 +976,51 @@
   }
 }
 
+.messageInlineFile {
+  width: 540px;
+  max-width: 100%;
+}
+
+.inlineFilePreview {
+  display: grid;
+  place-items: center;
+  height: var(--inline-file-height, 308px);
+  min-width: 0;
+  overflow: hidden;
+  margin-top: 4px;
+  border: 1px solid var(--fn-border-secondary);
+  border-radius: var(--fn-radius-sm);
+  background: var(--fn-bg-primary);
+  color: var(--fn-text-secondary);
+  font-size: 13px;
+  line-height: 1.45;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.inlineFileHtml,
+.inlineFileText {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: 0;
+}
+
+.inlineFileHtml {
+  background: white;
+}
+
+.inlineFileText {
+  padding: 12px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+
+  &:focus-visible {
+    outline: 2px solid var(--fn-color-brand);
+    outline-offset: -2px;
+  }
+}
+
 .messageFileMeta {
   display: inline-flex;
   align-items: center;

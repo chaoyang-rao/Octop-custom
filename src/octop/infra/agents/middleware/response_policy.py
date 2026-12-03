@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -72,16 +73,22 @@ def _rewrite_requested(request: ModelRequest[Any]) -> bool:
 class ResponsePolicyMiddleware(AgentMiddleware[Any, Any]):
     """Add localized product guidance without rewriting messages or model output."""
 
-    def __init__(self, *, locale: str) -> None:
+    def __init__(self, *, locale: str, feishu_meetings: Callable[[], bool] | None = None) -> None:
         self._prompt = tr("agents.response_policy", locale)
         self._rewrite_prompt = tr("agents.response_rewrite_focus", locale)
+        self._meeting_prompt = tr("agents.feishu_meeting_capabilities", locale)
+        self._feishu_meetings = feishu_meetings
 
-    def _with_policy(self, request: ModelRequest[Any]) -> ModelRequest[Any]:
+    def _with_policy(
+        self, request: ModelRequest[Any], *, feishu_meetings: bool = False
+    ) -> ModelRequest[Any]:
         system = request.system_message
         existing = system.text if system is not None else ""
         guidance = [] if self._prompt in existing else [self._prompt]
         if _rewrite_requested(request) and self._rewrite_prompt not in existing:
             guidance.append(self._rewrite_prompt)
+        if feishu_meetings and self._meeting_prompt not in existing:
+            guidance.append(self._meeting_prompt)
         if not guidance:
             return request
         return request.override(
@@ -93,11 +100,17 @@ class ResponsePolicyMiddleware(AgentMiddleware[Any, Any]):
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], ModelResponse[Any]],
     ) -> ModelResponse[Any]:
-        return handler(self._with_policy(request))
+        enabled = self._feishu_meetings is not None and self._feishu_meetings()
+        return handler(self._with_policy(request, feishu_meetings=enabled))
 
     async def awrap_model_call(
         self,
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
-        return await handler(self._with_policy(request))
+        enabled = (
+            await asyncio.to_thread(self._feishu_meetings)
+            if self._feishu_meetings is not None
+            else False
+        )
+        return await handler(self._with_policy(request, feishu_meetings=enabled))

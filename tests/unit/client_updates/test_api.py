@@ -16,6 +16,32 @@ from tests.unit.client_updates.test_protocol import company as company
 from tests.unit.client_updates.test_protocol import publish, stage_companion
 
 
+@pytest.mark.parametrize(
+    "payload,interrupt", [(None, False), ({}, False), ({"interrupt": True}, True)]
+)
+async def test_install_mode_is_explicit_and_old_clients_remain_idle(
+    company, monkeypatch, payload, interrupt
+):
+    catalog, user, _ = company
+    prepare = AsyncMock(return_value={"job_id": "a" * 32})
+    monkeypatch.setattr(
+        "octop.api.routers.client_updates.updates_for",
+        lambda server: SimpleNamespace(prepare_install=prepare),
+    )
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    app.dependency_overrides[current_user] = lambda: user
+    app.dependency_overrides[get_server] = lambda: catalog.server
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://test"
+    ) as client:
+        result = await client.post(
+            "/api/client-updates/jobs/" + "a" * 32 + "/prepare", json=payload
+        )
+        assert result.status_code == 200
+    prepare.assert_awaited_once_with(user, "a" * 32, interrupt=interrupt)
+
+
 async def test_admin_http_surface_is_typed_and_contains_no_signing_secret(company):
     catalog, user, _ = company
     app = FastAPI()

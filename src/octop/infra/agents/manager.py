@@ -2105,12 +2105,12 @@ class AgentManager:
     def application_update_pending(self) -> bool:
         return bool(getattr(self, "_application_update_gate", False))
 
-    def try_begin_application_update(self) -> bool:
-        """Reserve the idle client; new invocations fail before starting work."""
+    def try_begin_application_update(self, *, interrupt: bool = False) -> bool:
+        """Block new turns before an idle or explicitly interrupting native update."""
         if (
             self.application_update_pending
-            or any(self._active_invocations.values())
-            or any(self._invocation_waiters.values())
+            or (not interrupt and any(self._active_invocations.values()))
+            or (not interrupt and any(self._invocation_waiters.values()))
         ):
             return False
         if self._runtime_update_holds or self._history_backfills or self._reclaim_holds:
@@ -4782,6 +4782,12 @@ class AgentManager:
             ResponsePolicyMiddleware(
                 locale=resolve_user_locale(
                     user_repo=self._repos.user_repo, user_id=row.user_id or 0
+                ),
+                feishu_meetings=lambda: any(
+                    channel.kind == "feishu"
+                    for channel in self._repos.channel_repo.list_by_agent(
+                        row.agent_id, include_disabled=False
+                    )
                 ),
             ),
             KnowledgeSearchHintMiddleware(),

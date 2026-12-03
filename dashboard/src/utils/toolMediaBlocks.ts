@@ -86,6 +86,35 @@ export function extractWorkspaceRel(path: string): string | null {
   return null;
 }
 
+/** Only render automatically from the producing agent's workspace. */
+export function workspacePathForInlinePreview(
+  raw: string,
+  agentId?: string | null,
+): string | null {
+  const normalized = raw.trim().replace(/\\/g, "/");
+  const agentPath = normalized.match(
+    /(?:^|\/)\.octop\/agents\/([^/]+)\/(.+)$/i,
+  );
+  if (
+    normalized.startsWith("//") ||
+    normalized.split("/").includes("..") ||
+    (normalized.includes("://") && !normalized.startsWith("file://")) ||
+    (agentPath && agentPath[1].toLowerCase() !== agentId?.toLowerCase())
+  ) {
+    return null;
+  }
+  const path = (
+    extractWorkspaceRel(normalized) ||
+    agentPath?.[2] ||
+    stripVirtualWorkspaceRoot(normalized)
+  ).replace(/^\.\//, "");
+  return !path ||
+    isHostAbsolutePath(path) ||
+    path.split("/").some((part) => part.startsWith("."))
+    ? null
+    : path;
+}
+
 /**
  * Build the ``source`` query for ``/media/preview``.
  *
