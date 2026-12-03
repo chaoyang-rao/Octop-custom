@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261203.3"
+        default: "custom-1.0.3b3-20261203.4"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261203.3' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261203.4' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -109,6 +109,7 @@ jobs:
           src/pages/Chat/utils/turnTimeline.test.ts
           src/pages/Chat/hooks/scrollFreeMode.test.ts
           src/pages/Chat/utils/messageGrouping.test.ts
+          src/pages/Chat/hooks/useChat.history.test.ts
           src/pages/Chat/components/ChatFileInlinePreview.test.tsx
           src/pages/Chat/utils/hiddenExpertsPrefs.test.ts
           src/utils/parseHarnessChunk.test.ts
@@ -506,11 +507,11 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 120303 / 哆啦 0.10.24。
+          Octop Custom 120304 / 哆啦 0.10.25。
 
-          - 保留空闲安装，下载完成后增加“立即安装”。明确确认后中断本机当前任务；仍执行签名校验、成员授权复核、数据备份和失败回滚。配置保存与运行时维护期间暂缓替换。
+          - 保留空闲安装，下载完成后增加“立即安装”。修复旧更新任务及迟到轮询清掉新安装安排的问题，主动取消后不会恢复。明确确认后可中断本机当前任务；仍执行签名校验、成员授权复核、数据备份和失败回滚。配置保存与运行时维护期间暂缓替换。
           - 修复同一飞书机器人重复绑定不同本地账号、专家造成消息被旧账号接收的问题。新重复绑定会被拒绝，既有冲突显示原因，保留配置与历史记录。继续沿用 120302 的发送者身份核验。
-          - 小通单聊的派工结果由小通协调汇总；内部回传不再显示成另一位专家直接发言。团队会话继续按实际成员显示回复。
+          - 小通单聊的派工结果由小通协调汇总；新旧内部回执不再显示成另一位专家直接发言，历史数据与任务详情保留。团队会话继续按实际成员显示回复。
           - 合并聊天内文件预览，保留侧边栏预览及下载入口。SPMS 供应商积压对比改取各期末单日快照，缺失时标注缺失，不用整周累计代替。
           - 已配置飞书通道的专家能够识别受邀入会及实时会议文字接入能力。修复会议占位结束时间误判和结构化身份解析；是否真正收到持续转录仍以新会议实测为准。
 
