@@ -429,7 +429,9 @@ class ClientUpdateNode:
             with contextlib.suppress(OctopError):
                 await self.report(user, value)
 
-    async def prepare_install(self, user: User, identifier: str) -> dict[str, str]:
+    async def prepare_install(
+        self, user: User, identifier: str, *, interrupt: bool = False
+    ) -> dict[str, str]:
         if not self.supported:
             raise failure(ErrorCode.CLIENT_UPDATE_UNSUPPORTED)
         async with self._lock:
@@ -449,16 +451,27 @@ class ClientUpdateNode:
                 or release.revision != value["revision"]
             ):
                 raise failure(ErrorCode.CLIENT_UPDATE_CONFLICT)
-            if await self.busy():
+            if (interrupt and getattr(self.server, "_client_update_mutations", False)) or (
+                not interrupt and await self.busy()
+            ):
                 value["phase"] = "waiting_idle"
                 await asyncio.to_thread(self._write_job, value)
                 raise failure(ErrorCode.CLIENT_UPDATE_BUSY)
             registry = self.server.app_runtime.agent_registry
-            if not registry.try_begin_application_update():
+            reserved = (
+                registry.try_begin_application_update(interrupt=True)
+                if interrupt
+                else registry.try_begin_application_update()
+            )
+            if not reserved:
                 raise failure(ErrorCode.CLIENT_UPDATE_BUSY)
             self._lease = (identifier, time.monotonic() + 120)
             try:
-                if await self.busy():
+                # The native handoff stops the owned backend (and its work)
+                # before taking a data backup. Never bypass a concurrent save.
+                if (interrupt and getattr(self.server, "_client_update_mutations", False)) or (
+                    not interrupt and await self.busy()
+                ):
                     raise failure(ErrorCode.CLIENT_UPDATE_BUSY)
                 value.update(
                     phase="applying",

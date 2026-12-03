@@ -7,6 +7,11 @@ import {
   type ClientUpdateStatus,
 } from "../../api/modules/clientUpdates";
 
+const queueState = vi.hoisted(() => ({ queued: false }));
+vi.mock("../Chat/hooks/useChatMessageQueue", () => ({
+  hasQueuedChatMessages: () => queueState.queued,
+}));
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
@@ -48,8 +53,95 @@ const job = {
 };
 beforeEach(() => {
   vi.clearAllMocks();
+  queueState.queued = false;
   vi.mocked(clientUpdatesApi.status).mockResolvedValue(state);
   vi.mocked(clientUpdatesApi.check).mockResolvedValue(state);
+});
+
+it("requires confirmation to interrupt busy work and queued messages", async () => {
+  queueState.queued = true;
+  vi.mocked(clientUpdatesApi.status).mockResolvedValue({
+    ...state,
+    busy: true,
+    job,
+  });
+  vi.mocked(clientUpdatesApi.prepare).mockResolvedValue({ job_id: job.id });
+  vi.mocked(installNativeClientUpdate).mockResolvedValue();
+  render(<ClientUpdateNotice />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "clientUpdates.viewUpdate" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "clientUpdates.installNow" }),
+  );
+  expect(
+    await screen.findByText("clientUpdates.installNowWarning"),
+  ).toBeInTheDocument();
+  expect(clientUpdatesApi.prepare).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "clientUpdates.keepWorking" }),
+  );
+  expect(clientUpdatesApi.prepare).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "clientUpdates.installNow" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "clientUpdates.interruptAndInstall",
+    }),
+  );
+  await waitFor(() =>
+    expect(clientUpdatesApi.prepare).toHaveBeenCalledExactlyOnceWith(
+      job.id,
+      true,
+    ),
+  );
+  expect(installNativeClientUpdate).toHaveBeenCalledExactlyOnceWith(job.id);
+});
+
+it("allows a fresh download when a newer release supersedes completed bytes", async () => {
+  vi.mocked(clientUpdatesApi.status).mockResolvedValue({
+    ...state,
+    version: "1.0.3b3.post2026111901",
+    job,
+  });
+  render(<ClientUpdateNotice />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "clientUpdates.viewUpdate" }),
+  );
+  expect(
+    await screen.findByText("clientUpdates.downloadSuperseded"),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "clientUpdates.upgradeIdle" }),
+  ).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "clientUpdates.installNow" }),
+  ).toBeNull();
+  expect(clientUpdatesApi.prepare).not.toHaveBeenCalled();
+});
+
+it("keeps the idle schedule when immediate installation is cancelled", async () => {
+  vi.mocked(clientUpdatesApi.status).mockResolvedValue({
+    ...state,
+    busy: true,
+    job,
+  });
+  render(<ClientUpdateNotice />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "clientUpdates.viewUpdate" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "clientUpdates.installIdle" }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "clientUpdates.installNow" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "clientUpdates.keepWorking" }),
+  );
+  expect(screen.getByText("clientUpdates.scheduledIdle")).toBeInTheDocument();
+  expect(clientUpdatesApi.prepare).not.toHaveBeenCalled();
 });
 
 it("does not install a published update without member confirmation", async () => {
@@ -81,10 +173,10 @@ it("accepts an idle-update schedule without installing while expert work is acti
     await screen.findByRole("button", { name: "clientUpdates.viewUpdate" }),
   );
   expect(
-    await screen.findByRole("button", { name: "clientUpdates.upgradeIdle" }),
+    await screen.findByRole("button", { name: "clientUpdates.installIdle" }),
   ).toBeEnabled();
   fireEvent.click(
-    screen.getByRole("button", { name: "clientUpdates.upgradeIdle" }),
+    screen.getByRole("button", { name: "clientUpdates.installIdle" }),
   );
   expect(
     await screen.findByText("clientUpdates.scheduledIdle"),
@@ -115,7 +207,7 @@ it("releases the backend reservation when the native installer refuses", async (
     await screen.findByRole("button", { name: "clientUpdates.viewUpdate" }),
   );
   fireEvent.click(
-    await screen.findByRole("button", { name: "clientUpdates.upgradeIdle" }),
+    await screen.findByRole("button", { name: "clientUpdates.installIdle" }),
   );
   await waitFor(() => expect(clientUpdatesApi.abort).toHaveBeenCalledWith(id));
   expect(clientUpdatesApi.prepare).toHaveBeenCalledWith(id);
@@ -146,7 +238,7 @@ it("continues a confirmed update when work becomes idle, including after closing
     await screen.findByRole("button", { name: "clientUpdates.viewUpdate" }),
   );
   fireEvent.click(
-    await screen.findByRole("button", { name: "clientUpdates.upgradeIdle" }),
+    await screen.findByRole("button", { name: "clientUpdates.installIdle" }),
   );
   expect(clientUpdatesApi.prepare).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: /close/i }));
@@ -169,7 +261,7 @@ it("cancels the idle schedule without installing when tasks later finish", async
     await screen.findByRole("button", { name: "clientUpdates.viewUpdate" }),
   );
   fireEvent.click(
-    await screen.findByRole("button", { name: "clientUpdates.upgradeIdle" }),
+    await screen.findByRole("button", { name: "clientUpdates.installIdle" }),
   );
   fireEvent.click(
     await screen.findByRole("button", {
@@ -183,7 +275,7 @@ it("cancels the idle schedule without installing when tasks later finish", async
   });
   fireEvent(window, new Event("octop:show-client-update"));
   expect(
-    await screen.findByRole("button", { name: "clientUpdates.upgradeIdle" }),
+    await screen.findByRole("button", { name: "clientUpdates.installIdle" }),
   ).toBeEnabled();
   expect(clientUpdatesApi.prepare).not.toHaveBeenCalled();
 });

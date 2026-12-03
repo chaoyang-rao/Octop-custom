@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
@@ -129,6 +130,108 @@ async def test_actual_api_iso_timestamps_activate_voice_questions(channel):
     channel._meetings.consume(session, [event])
     channel._meetings.flush_questions(session, now=time.monotonic() + 3)
     channel._enqueue_callback.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end_offset", [0, -60])
+async def test_dirty_meeting_end_time_keeps_transcription_active(channel, end_offset):
+    session = _session(channel)
+    event = _event("小通，请继续转写")
+    start = int(time.time()) - 30
+    # The official VC CLI treats end_time <= start_time as an ongoing snapshot.
+    event["payload"]["meeting"].update(start_time=str(start), end_time=str(start + end_offset))
+    channel._meetings.consume(session, [event])
+    channel._meetings.flush_questions(session, now=time.monotonic() + 3)
+    assert not session.closed
+    channel._enqueue_callback.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_poll_continues_from_join_snapshot_to_live_transcript(channel):
+    session = _session(channel)
+    stamp = str(int(time.time()) - 10)
+    meeting = {"id": session.meeting_id, "start_time": stamp, "end_time": stamp}
+    joined = {"event_id": "join", "payload": {"meeting": meeting, "participant_joined_items": []}}
+    speech = _event("小通，请介绍一下", user={"open_id": "ou_speaker"})
+    speech["payload"]["meeting"] = meeting
+    http = _http(
+        channel,
+        {"code": 0, "data": {"events": [joined], "page_token": "joined"}},
+        {"code": 0, "data": {"events": [speech], "page_token": "spoken"}},
+    )
+    assert await channel._meetings.poll_once(session)
+    assert await channel._meetings.poll_once(session)
+    channel._meetings.flush_questions(session, now=time.monotonic() + 3)
+    assert http.get.call_args_list[1].kwargs["params"]["page_token"] == "joined"
+    assert session.transcript_updates == 1
+    assert channel._enqueue_callback.call_args.args[0].metadata["sender_id"] == "ou_speaker"
+
+
+@pytest.mark.asyncio
+async def test_real_end_time_still_closes_transcription(channel):
+    session = _session(channel)
+    event = _event("小通，不能在结束后回复")
+    event["payload"]["meeting"].update(
+        start_time=str(int(time.time()) - 60), end_time=str(int(time.time()) - 5)
+    )
+    channel._meetings.consume(session, [event])
+    assert session.closed
+    channel._enqueue_callback.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_meeting_ended_leave_reason_closes_dirty_snapshot(channel):
+    session = _session(channel)
+    event = _event("不能发送")
+    event["event_type"] = "participant_left"
+    event["payload"]["meeting"].update(start_time="1776410100", end_time="1776410100")
+    event["payload"]["participant_left_items"] = [
+        {"participant": {"id": "ou_other"}, "leave_reason": 2}
+    ]
+    channel._meetings.consume(session, [event])
+    assert session.closed
+
+
+@pytest.mark.asyncio
+async def test_nested_speaker_open_id_routes_the_question(channel):
+    session = _session(channel)
+    event = _event(
+        "小通，请总结", kind="chat", user={"open_id": "ou_human", "union_id": "on_human"}
+    )
+    channel._meetings.consume(session, [event])
+    assert channel._enqueue_callback.call_args.args[0].metadata["sender_id"] == "ou_human"
+
+
+@pytest.mark.asyncio
+async def test_nested_bot_id_is_not_treated_as_a_human_question(channel):
+    session = _session(channel)
+    channel._meetings.consume(
+        session, [_event("小通，请总结", kind="chat", user={"open_id": "ou_bot"})]
+    )
+    channel._enqueue_callback.assert_not_called()
+    assert not session.context
+
+
+@pytest.mark.asyncio
+async def test_transcription_diagnostics_count_updates_without_logging_speech(channel, caplog):
+    caplog.set_level(logging.INFO, logger="octop_gateway.channels.feishu_meetings")
+    session = _session(channel)
+    channel._meetings.consume(
+        session, [_event("会议私密内容不要写入运行日志", key="s1"), _event("下一句", key="s2")]
+    )
+    channel._meetings.end(session.meeting_id)
+    assert "transcription started" in caplog.text
+    assert "transcript_updates=2" in caplog.text
+    assert "reason=closed" in caplog.text
+    assert "会议私密内容" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_read_error_records_platform_request_id(channel, caplog):
+    session = _session(channel)
+    _http(channel, {"code": 122001, "msg": "meeting status unexpected"}, status=400)
+    assert await channel._meetings.poll_once(session) is False
+    assert "qa-log-id" in caplog.text and "122001" in caplog.text
 
 
 @pytest.mark.asyncio

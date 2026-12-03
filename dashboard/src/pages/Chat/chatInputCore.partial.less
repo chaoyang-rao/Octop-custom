@@ -762,16 +762,17 @@
   background: var(--fn-bg-secondary);
 }
 
-.attachmentPreviewMeta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
+.composerInlineFile {
+  --inline-file-height: 208px;
+  width: 320px;
+  max-width: 100%;
+  flex: 0 0 auto;
+  align-self: flex-start;
 }
 
-.attachmentPreviewIcon {
-  color: var(--fn-text-tertiary);
-  flex-shrink: 0;
+.imagePreviewBar > .messageFileCard {
+  align-self: flex-start;
+  flex: 0 0 auto;
 }
 
 .attachmentPreviewName {
@@ -800,11 +801,15 @@
   line-height: 0;
 }
 
+.composerMediaVideo,
+.composerMediaSkeleton {
+  width: clamp(180px, 38vw, 280px);
+  aspect-ratio: 16 / 9;
+}
+
 .composerMediaVideo {
   display: block;
-  width: 160px;
-  height: 90px;
-  object-fit: cover;
+  object-fit: contain;
   background: #000;
 }
 
@@ -815,8 +820,6 @@
 }
 
 .composerMediaSkeleton {
-  width: 160px;
-  height: 90px;
   background: var(--fn-bg-secondary);
 }
 

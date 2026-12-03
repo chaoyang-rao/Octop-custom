@@ -882,6 +882,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             />
           )}
           <ChatInputPreviewBar
+            agentId={agentId}
             attachments={attachments}
             uploading={uploading}
             selectedConnectors={selectedConnectors}

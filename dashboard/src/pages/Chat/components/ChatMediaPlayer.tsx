@@ -63,42 +63,43 @@ export function ChatMediaPlayer({
   const objectUrlRef = useRef<string | undefined>(undefined);
 
   useLayoutEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
 
     const load = async () => {
       try {
         if (!needsAuthBlobFetch(resolvedUrl) && !isDataUrl(resolvedUrl)) {
-          if (!cancelled) {
+          if (!signal.aborted) {
             setSrc(resolvedUrl);
             setLoadState("ready");
           }
           return;
         }
         const blob = isDataUrl(resolvedUrl)
-          ? await (await fetch(resolvedUrl)).blob()
+          ? await (await fetch(resolvedUrl, { signal })).blob()
           : await requestBlob(apiPathFromUrl(resolvedUrl), {
               cache: "no-store",
+              signal,
             });
-        if (cancelled) return;
+        if (signal.aborted) return;
         const objectUrl = URL.createObjectURL(typedBlob(blob, mediaType));
         if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
         objectUrlRef.current = objectUrl;
         setSrc(objectUrl);
         setLoadState("ready");
       } catch {
-        if (!cancelled) {
+        if (!signal.aborted) {
           setSrc("");
           setLoadState("error");
         }
       }
     };
 
+    setSrc("");
     setLoadState("loading");
     void load();
 
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [resolvedUrl, mediaType]);
 
   useLayoutEffect(() => {
@@ -150,6 +151,7 @@ export function ChatMediaPlayer({
         playsInline
         preload="metadata"
         aria-label={filename || "video"}
+        onError={() => setLoadState("error")}
       />
     );
   }
@@ -161,6 +163,7 @@ export function ChatMediaPlayer({
       controls
       preload="metadata"
       aria-label={filename || "audio"}
+      onError={() => setLoadState("error")}
     />
   );
 }

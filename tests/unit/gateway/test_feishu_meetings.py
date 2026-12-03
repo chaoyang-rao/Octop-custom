@@ -106,6 +106,30 @@ async def test_invitation_joins_with_application_token_and_original_call_id():
 
 
 @pytest.mark.asyncio
+async def test_nested_inviter_open_id_is_used_for_receipt_and_meeting_session():
+    channel = _channel()
+    _http(channel, {"code": 0, "data": {"meeting": {"id": "7654321000000000000"}}})
+    channel._on_meeting_invited_event(
+        _invite(inviter={"open_id": "ou_inviter", "union_id": "on_inviter", "user_id": None})
+    )
+    await _drain(channel)
+    assert channel._send_message.call_args.kwargs["receive_id"] == "ou_inviter"
+    channel._meetings.open_session.assert_called_once_with("7654321000000000000", "ou_inviter")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "inviter", [{"union_id": "on_inviter"}, {"open_id": None}, {"open_id": 123}]
+)
+async def test_nested_inviter_without_open_id_is_rejected(inviter):
+    channel = _channel()
+    http = _http(channel, {"code": 0})
+    channel._on_meeting_invited_event(_invite(inviter=inviter))
+    await _drain(channel)
+    http.post.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_redelivered_invitation_is_accepted_once_but_new_call_can_retry():
     channel = _channel()
     http = _http(channel, {"code": 0, "data": {}})

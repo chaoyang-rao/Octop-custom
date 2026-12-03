@@ -33,7 +33,7 @@ def node(company, monkeypatch, tmp_path):
     )
     server.services.agent_repo = SimpleNamespace(list_all=lambda: [])
     registry = SimpleNamespace(
-        try_begin_application_update=lambda: True,
+        try_begin_application_update=lambda **kwargs: True,
         end_application_update=lambda: None,
         is_agent_active=lambda agent: False,
     )
@@ -105,6 +105,50 @@ async def test_idle_consent_owns_only_its_job(node):
     assert node.manager.applying
     assert node.manager._job(value["id"])["expires_at"] > 0
     await node.manager.abort_install(node.user, value["id"])
+    assert not node.manager.applying
+
+
+async def test_explicit_interrupt_reserves_busy_work_but_blocks_new_turns(node):
+    from octop.infra.agents.manager import AgentManager
+
+    value = await saved_download(node)
+    registry = AgentManager.__new__(AgentManager)
+    registry._active_invocations = {"expert": 1}
+    registry._invocation_waiters = {}
+    registry._runtime_update_holds = {}
+    registry._history_backfills = {}
+    registry._reclaim_holds = {}
+    node.server.app_runtime.agent_registry = registry
+    node.manager.busy = AsyncMock(return_value=True)
+    with pytest.raises(OctopError):
+        await node.manager.prepare_install(node.user, value["id"])
+    assert not registry.application_update_pending
+    assert await node.manager.prepare_install(node.user, value["id"], interrupt=True) == {
+        "job_id": value["id"]
+    }
+    assert registry.application_update_pending
+    with pytest.raises(OctopError):
+        await registry._begin_invocation("new-expert")
+    # Running work stops at the native handoff, not before package validation.
+    assert registry._active_invocations == {"expert": 1}
+    await node.manager.abort_install(node.user, value["id"])
+    assert not registry.application_update_pending
+
+
+@pytest.mark.parametrize("reason", ["save", "maintenance", "owner", "revoked"])
+async def test_interrupt_does_not_bypass_saves_maintenance_or_authorization(node, reason):
+    value = await saved_download(node)
+    user = node.user
+    if reason == "save":
+        node.server._client_update_mutations = 1
+    elif reason == "maintenance":
+        node.server.app_runtime.agent_registry.try_begin_application_update = lambda **kw: False
+    elif reason == "owner":
+        user = replace(user, id=user.id + 100)
+    else:
+        node.client._remote.return_value = {"revision": node.release.revision + 1, "envelope": None}
+    with pytest.raises(OctopError):
+        await node.manager.prepare_install(user, value["id"], interrupt=True)
     assert not node.manager.applying
 
 

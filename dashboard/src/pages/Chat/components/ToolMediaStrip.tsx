@@ -9,6 +9,8 @@ import {
   type ToolMediaItem,
 } from "../../../utils/toolMediaBlocks";
 import { MessageFileCard } from "./MessageFileCard";
+import { ChatMediaPlayer } from "./ChatMediaPlayer";
+import type { TurnToolFile } from "../../../utils/collectTurnToolMedia";
 import styles from "../index.module.less";
 
 function RefreshableImage({
@@ -112,7 +114,7 @@ export function ToolMediaStrip({
 }: {
   images: ToolMediaItem[];
   videos: ToolMediaItem[];
-  files?: Array<{ url: string; filename?: string }>;
+  files?: TurnToolFile[];
   agentId?: string | null;
 }) {
   if (images.length === 0 && videos.length === 0 && files.length === 0) {
@@ -140,14 +142,37 @@ export function ToolMediaStrip({
       ))}
       {files.length > 0 && (
         <div className={styles.messageFiles}>
-          {files.map((file, idx) => (
-            <MessageFileCard
-              key={`${file.url}-${idx}`}
-              url={file.url}
-              filename={file.filename}
-              agentId={agentId}
-            />
-          ))}
+          {files.map((file, idx) => {
+            const ownerId = file.agentId ?? agentId;
+            const card = (
+              <MessageFileCard
+                url={file.url}
+                filename={file.filename}
+                agentId={ownerId}
+              />
+            );
+            return (
+              <div key={`${file.url}-${idx}`}>
+                {card}
+                {file.inlineMedia?.kind === "image" && (
+                  <RefreshableImage
+                    url={file.inlineMedia.url}
+                    filename={file.filename}
+                    idx={idx}
+                  />
+                )}
+                {(file.inlineMedia?.kind === "video" ||
+                  file.inlineMedia?.kind === "audio") && (
+                  <ChatMediaPlayer
+                    url={file.inlineMedia.url}
+                    filename={file.filename}
+                    kind={file.inlineMedia.kind}
+                    agentId={ownerId}
+                  />
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

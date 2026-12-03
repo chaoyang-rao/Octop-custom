@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Body, Depends, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
@@ -30,6 +30,13 @@ from octop.infra.users.identity import User
 
 class ClientUpdateRoute(_CatalogRoute):
     validation_error = ErrorCode.CLIENT_UPDATE_INVALID
+
+
+class PrepareInstall(StrictModel):
+    interrupt: bool = Field(
+        default=False,
+        description="Explicitly allow the native updater to interrupt work on this computer. Configuration saves and runtime maintenance still block installation.",
+    )
 
 
 center_router = APIRouter(route_class=ClientUpdateRoute)
@@ -331,17 +338,20 @@ async def node_download(
 @router.post(
     "/client-updates/jobs/{identifier}/prepare",
     response_model=ReadyTicket,
-    summary="Reserve an idle client for an explicit native update",
-    description="Revalidates publication and member access, refuses active tasks or approvals, and creates a short-lived local handoff. It does not execute server-supplied commands.",
+    summary="Reserve a client for an explicitly confirmed native update",
+    description="Revalidates publication and member access and creates a short-lived local handoff. By default, active tasks or approvals block installation. Explicit interrupt mode allows the native updater to stop current work before backing up and restarting; concurrent saves and runtime maintenance still block installation. It does not execute server-supplied commands.",
 )
 async def node_prepare(
     identifier: str,
     response: Response,
+    body: PrepareInstall | None = Body(default=None),
     user: User = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> Any:
     _no_store(response)
-    return await updates_for(server).prepare_install(user, identifier)
+    return await updates_for(server).prepare_install(
+        user, identifier, interrupt=body.interrupt if body else False
+    )
 
 
 @router.post(

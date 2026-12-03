@@ -3,10 +3,27 @@ import type { ChatMessage } from "../hooks/useChat";
 import {
   findSpeakerTextToContinue,
   groupConsecutiveAssistantMessages,
+  visibleConversationMessages,
   isRoomHostSpeaker,
   sameStreamingSpeaker,
   speakerTurnWasInterrupted,
 } from "./messageGrouping";
+
+it("keeps internal worker receipts out of a direct chat while preserving team replies", () => {
+  const receipt = msg("assistant", "return", {
+    speakerAgentId: "worker",
+    metadata: { additional_kwargs: { octop_task_return: { data_only: true } } },
+  });
+  const host = msg("assistant", "host", { speakerAgentId: "host" });
+  const member = msg("assistant", "member", { speakerAgentId: "worker" });
+  const rows = [receipt, host, member];
+  expect(visibleConversationMessages(rows, "host", false)).toEqual([
+    host,
+    member,
+  ]);
+  expect(visibleConversationMessages(rows, "host", true)).toBe(rows);
+  expect(rows).toHaveLength(3);
+});
 import { splitAssistantTurn } from "./messageContent";
 
 function msg(

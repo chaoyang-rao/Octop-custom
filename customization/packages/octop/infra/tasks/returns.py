@@ -241,7 +241,7 @@ class TaskReturnService:
         if origin.thread_id != expected_origin:
             return False
         origin_agent = await asyncio.to_thread(self.repos.agent_repo.get, origin.agent_id)
-        if is_team_agent(origin_agent) and context.get("scope_id"):
+        if context.get("scope_id"):
             scope = await asyncio.to_thread(
                 self.repos.task_coordination_repo.get, context["scope_id"]
             )
@@ -250,9 +250,11 @@ class TaskReturnService:
                 and scope["user_id"] == row.user_id
                 and scope["origin_thread_id"] == origin.thread_id
                 and scope["origin_agent_id"] == origin.agent_id
+                and (is_team_agent(origin_agent) or scope.get("allow_publish"))
             ):
-                # The coordinator reads the complete persisted task results and
-                # publishes the final answer. A second public return is noise.
+                # The origin's coordinator reads persisted results and publishes
+                # its answer, in both direct chats and team rooms. A worker's
+                # separate public return must not turn a direct chat into a group.
                 return await self._ack(row, context)
         sessions = await asyncio.to_thread(
             self.gateway.thread_registry.sessions_for_thread, origin.thread_id

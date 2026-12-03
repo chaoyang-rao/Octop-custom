@@ -178,15 +178,33 @@ async def collect_source(
                 "query_metrics", {"startDate": first.isoformat(), "endDate": last.isoformat()}
             )
             result["metrics"][label] = {
-                key: data.get(key)
-                for key in (
-                    "total",
-                    "successCount",
-                    "successRate",
-                    "backlogCount",
-                    "backlogTimeoutCount",
-                )
+                key: data.get(key) for key in ("total", "successCount", "successRate")
             }
+        missing_snapshot = False
+        for label, _, last in periods:
+            snapshot_date = last.isoformat()
+            metrics = result["metrics"][label]
+            metrics["backlogSnapshotDate"] = snapshot_date
+            # SPMS adds the daily backlog across a range. Only a single date
+            # represents the amount outstanding at the comparison cutoff.
+            try:
+                snapshot = await read(
+                    "query_metrics", {"startDate": snapshot_date, "endDate": snapshot_date}
+                )
+            except ValueError:
+                snapshot = {}
+            if not isinstance(snapshot, dict) or snapshot.get("comboCount") == 0:
+                snapshot = {}
+            reported_dates = re.findall(r"\d{4}-\d{2}-\d{2}", str(snapshot.get("dateRange", "")))
+            if any(day != snapshot_date for day in reported_dates):
+                snapshot = {}
+            for key in ("backlogCount", "backlogTimeoutCount"):
+                value = snapshot.get(key)
+                metrics[key] = value if type(value) is int and value >= 0 else None
+                missing_snapshot |= metrics[key] is None
+        warn("supplier_snapshot")
+        if missing_snapshot:
+            warn("supplier_snapshot_missing")
         warn("source_scope")
     elif source.kind == "aftersales":
         resolved = await read(

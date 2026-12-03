@@ -266,6 +266,30 @@ async def test_existing_v2_turns_remain_unchanged(env):
     assert len(await history(env)) == 5
 
 
+async def test_private_dispatch_is_returned_by_the_host_coordinator_without_a_worker_bubble(env):
+    scope = env.repos.task_coordination_repo.ensure(
+        {
+            "scope_id": "private-scope",
+            "user_id": env.uid,
+            "origin_agent_id": "host",
+            "origin_thread_id": env.origin,
+            "initial_user_turn": True,
+            "allow_publish": True,
+        }
+    )
+    # Bind an existing result to its valid, user-authorized coordinator scope.
+    with env.db.transaction() as conn:
+        conn.execute(
+            "UPDATE task_dispatch_context SET scope_id=? WHERE task_id=?",
+            (scope["scope_id"], "task"),
+        )
+    assert await deliver(env)
+    assert env.harness.calls == []
+    assert not env.gateway.notify_dashboard_push.called
+    assert not env.repos.task_dispatch_repo.pending_returns()
+    assert env.repos.task_repo.get("task").result == "verified result"
+
+
 async def test_checkpoint_commit_then_crash_retries_without_duplicate_or_history_loss(env):
     env.archive.enabled = True
     env.harness.fail_after_append = True

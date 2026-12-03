@@ -466,6 +466,23 @@ def test_task_gate_prevents_new_work_until_released() -> None:
     assert not manager.try_begin_application_update()
 
 
+def test_interrupt_update_keeps_runtime_maintenance_protected():
+    from octop.infra.agents.manager import AgentManager
+
+    manager = AgentManager.__new__(AgentManager)
+    manager._active_invocations = {"expert": 1}
+    manager._invocation_waiters = {"expert": 1}
+    manager._runtime_update_holds = {"expert": object()}
+    manager._history_backfills = {}
+    manager._reclaim_holds = {}
+    assert not manager.try_begin_application_update(interrupt=True)
+    manager._runtime_update_holds.clear()
+    assert manager.try_begin_application_update(interrupt=True)
+    assert not manager.try_begin_application_update(interrupt=True)
+    manager.end_application_update()
+    assert not manager.try_begin_application_update()
+
+
 @pytest.mark.asyncio
 async def test_gate_rejects_a_turn_before_incrementing_activity() -> None:
     from octop.infra.agents.manager import AgentManager
