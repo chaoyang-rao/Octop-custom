@@ -23,12 +23,17 @@ export function visibleConversationMessages(
   if (teamRoom) return messages;
   return messages.filter((message) => {
     const receipt = message.metadata?.additional_kwargs?.octop_task_return;
+    // The history DTO retains the server-generated receipt id even when it
+    // omits additional_kwargs. Keep old receipts out of private chats too.
+    const internalReceipt =
+      message.id.startsWith("task-return:") ||
+      (receipt &&
+        typeof receipt === "object" &&
+        "data_only" in receipt &&
+        receipt.data_only === true);
     return !(
       message.role === "assistant" &&
-      receipt &&
-      typeof receipt === "object" &&
-      "data_only" in receipt &&
-      receipt.data_only === true &&
+      internalReceipt &&
       messageSpeakerId(message) &&
       messageSpeakerId(message) !== hostAgentId
     );

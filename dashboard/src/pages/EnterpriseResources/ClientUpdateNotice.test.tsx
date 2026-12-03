@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import ClientUpdateNotice from "./ClientUpdateNotice";
 import {
@@ -56,6 +62,121 @@ beforeEach(() => {
   queueState.queued = false;
   vi.mocked(clientUpdatesApi.status).mockResolvedValue(state);
   vi.mocked(clientUpdatesApi.check).mockResolvedValue(state);
+});
+
+it("retains idle-install consent while a new download replaces an accepted old job", async () => {
+  const old = {
+    ...state,
+    job: {
+      ...job,
+      phase: "accepted" as const,
+      target_version: state.current_version!,
+    },
+  };
+  let current: ClientUpdateStatus = old;
+  vi.mocked(clientUpdatesApi.status).mockImplementation(async () => ({
+    ...current,
+  }));
+  let finish!: (value: ClientUpdateStatus) => void;
+  vi.mocked(clientUpdatesApi.download).mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  vi.mocked(clientUpdatesApi.prepare).mockResolvedValue({ job_id: job.id });
+  vi.mocked(installNativeClientUpdate).mockResolvedValue();
+  render(<ClientUpdateNotice />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "clientUpdates.viewUpdate" }),
+  );
+  await act(async () => {
+    fireEvent.click(
+      await screen.findByRole("button", { name: "clientUpdates.upgradeIdle" }),
+    );
+    await Promise.resolve();
+  });
+  expect(screen.queryByText("clientUpdates.scheduledIdle")).toBeInTheDocument();
+  await act(async () => {
+    current = { ...state, job };
+    finish(current);
+  });
+  await waitFor(() =>
+    expect(installNativeClientUpdate).toHaveBeenCalledExactlyOnceWith(job.id),
+  );
+});
+
+it("ignores an old check that finishes after the new download job was created", async () => {
+  const old = {
+    ...state,
+    job: {
+      ...job,
+      phase: "accepted" as const,
+      target_version: state.current_version!,
+    },
+  };
+  let current: ClientUpdateStatus = old;
+  vi.mocked(clientUpdatesApi.status).mockImplementation(async () => ({
+    ...current,
+  }));
+  let finishCheck!: (value: ClientUpdateStatus) => void;
+  vi.mocked(clientUpdatesApi.check).mockReturnValue(
+    new Promise((resolve) => {
+      finishCheck = resolve;
+    }),
+  );
+  vi.mocked(clientUpdatesApi.download).mockImplementation(async () => {
+    current = { ...state, job: { ...job, phase: "downloading" } };
+    return current;
+  });
+  vi.mocked(clientUpdatesApi.prepare).mockResolvedValue({ job_id: job.id });
+  vi.mocked(installNativeClientUpdate).mockResolvedValue();
+  render(<ClientUpdateNotice />);
+  await screen.findByRole("button", { name: "clientUpdates.viewUpdate" });
+  fireEvent(window, new Event("octop:show-client-update"));
+  await act(async () => {
+    fireEvent.click(
+      await screen.findByRole("button", { name: "clientUpdates.upgradeIdle" }),
+    );
+    await Promise.resolve();
+  });
+  await act(async () => {
+    finishCheck(old);
+  });
+  expect(
+    screen.getByText("clientUpdates.phases.downloading"),
+  ).toBeInTheDocument();
+  expect(screen.getByText("clientUpdates.scheduledIdle")).toBeInTheDocument();
+  vi.mocked(clientUpdatesApi.check).mockResolvedValue({ ...state, job });
+  fireEvent(window, new Event("octop:show-client-update"));
+  await waitFor(() =>
+    expect(installNativeClientUpdate).toHaveBeenCalledExactlyOnceWith(job.id),
+  );
+});
+
+it("does not restore idle consent cancelled while the download request was pending", async () => {
+  let finish!: (value: ClientUpdateStatus) => void;
+  vi.mocked(clientUpdatesApi.download).mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  render(<ClientUpdateNotice />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "clientUpdates.viewUpdate" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "clientUpdates.upgradeIdle" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "clientUpdates.cancelScheduled",
+    }),
+  );
+  await act(async () => {
+    finish({ ...state, job });
+  });
+  expect(screen.queryByText("clientUpdates.scheduledIdle")).toBeNull();
+  expect(clientUpdatesApi.prepare).not.toHaveBeenCalled();
 });
 
 it("requires confirmation to interrupt busy work and queued messages", async () => {

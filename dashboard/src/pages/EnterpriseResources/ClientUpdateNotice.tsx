@@ -23,10 +23,13 @@ export default function ClientUpdateNotice() {
   const [scheduled, setScheduled] = useState(false);
   const [confirmImmediate, setConfirmImmediate] = useState(false);
   const installing = useRef(false);
+  const startingDownload = useRef(false);
+  const readGeneration = useRef(0);
   const owner = useRef(user?.id);
   const consentOwner = useRef<number | undefined>();
   owner.current = user?.id;
   useEffect(() => {
+    readGeneration.current += 1;
     setScheduled(false);
     setState(null);
     setDismissed(null);
@@ -34,11 +37,13 @@ export default function ClientUpdateNotice() {
     setConfirmImmediate(false);
   }, [user?.id]);
   const load = useCallback(async () => {
-    if (!isDesktopShell()) return;
+    if (!isDesktopShell() || startingDownload.current) return;
     const identity = owner.current;
+    const generation = readGeneration.current;
     try {
       const next = await clientUpdatesApi.status();
-      if (identity === owner.current) setState(next);
+      if (identity === owner.current && generation === readGeneration.current)
+        setState(next);
     } catch {
       /* Polling recovers without interrupting chat. */
     }
@@ -54,14 +59,28 @@ export default function ClientUpdateNotice() {
   }, [userId, open, scheduled, load]);
   useEffect(() => {
     const show = () => {
+      const identity = owner.current;
+      const generation = readGeneration.current;
       setDismissed(null);
       setOpen(true);
       void clientUpdatesApi
         .check()
-        .then(setState)
-        .catch((err) =>
-          setError(apiErrorMessage(err, t("clientUpdates.failed"), t)),
-        );
+        .then((next) => {
+          if (
+            identity === owner.current &&
+            generation === readGeneration.current &&
+            !startingDownload.current
+          )
+            setState(next);
+        })
+        .catch((err) => {
+          if (
+            identity === owner.current &&
+            generation === readGeneration.current &&
+            !startingDownload.current
+          )
+            setError(apiErrorMessage(err, t("clientUpdates.failed"), t));
+        });
     };
     window.addEventListener("octop:show-client-update", show);
     return () => window.removeEventListener("octop:show-client-update", show);
@@ -116,21 +135,36 @@ export default function ClientUpdateNotice() {
     void install(state.job.id);
   }, [state, scheduled, confirmImmediate, install]);
   async function download() {
+    const identity = owner.current;
+    const generation = ++readGeneration.current;
+    startingDownload.current = true;
     setWorking(true);
     setError("");
     consentOwner.current = owner.current;
     setScheduled(true);
+    setState((current) => (current ? { ...current, job: null } : current));
     try {
-      setState(await clientUpdatesApi.download());
+      const next = await clientUpdatesApi.download();
+      if (identity !== owner.current || generation !== readGeneration.current)
+        return;
+      // Discard reads started while the new job was being created, including
+      // late replies describing the previous accepted installation.
+      readGeneration.current += 1;
+      setState(next);
       setOpen(true);
     } catch (err) {
+      if (identity !== owner.current || generation !== readGeneration.current)
+        return;
+      readGeneration.current += 1;
       setScheduled(false);
       setError(apiErrorMessage(err, t("clientUpdates.failed"), t));
     } finally {
+      startingDownload.current = false;
       setWorking(false);
     }
   }
   useEffect(() => {
+    if (startingDownload.current) return;
     if (
       state &&
       (!state.available ||

@@ -5,7 +5,8 @@ import {
   type OctopThreadHistory,
 } from "../../../api/modules/octopThreads";
 import * as chatStore from "./chatStore";
-import { useChat } from "./useChat";
+import { convertHistoryMessages, useChat } from "./useChat";
+import { visibleConversationMessages } from "../utils/messageGrouping";
 import {
   clearInflightTail,
   flushInflightTail,
@@ -13,6 +14,32 @@ import {
 } from "../utils/inflightTranscriptCache";
 
 const thread = "versioned-history-test";
+
+it("recognizes old private task receipts after the history DTO omits internal metadata", () => {
+  const messages = convertHistoryMessages(
+    [
+      {
+        id: "task-return:task:606",
+        role: "assistant",
+        content: "Internal worker result",
+        agent_id: "worker",
+      },
+      {
+        id: "host-answer",
+        role: "assistant",
+        content: "Host summary",
+        agent_id: "host",
+      },
+    ],
+    "host",
+  );
+  expect(
+    visibleConversationMessages(messages, "host", false).map(
+      (message) => message.id,
+    ),
+  ).toEqual(["host-answer"]);
+  expect(visibleConversationMessages(messages, "host", true)).toEqual(messages);
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
