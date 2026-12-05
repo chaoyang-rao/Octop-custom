@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { FileText, Plug } from "../../../components/arcIcons";
+import { BookOpen, FileText } from "../../../components/arcIcons";
 import cx from "classnames";
 import type { ChatConnectorOption } from "./ConnectorPickerPopover";
 import type { ChatAgentOption } from "./ExpertAgentAvatar";
@@ -12,6 +12,8 @@ import {
 } from "../utils/fileMention";
 import ExpertAgentAvatar from "./ExpertAgentAvatar";
 import styles from "../index.module.less";
+import { DEPARTMENT_MEETINGS_REF } from "../../../api/modules/meetingKnowledge";
+import type { KnowledgeBase } from "../../../api/modules/knowledgeBases";
 
 export type MentionAgentOption = ChatAgentOption;
 
@@ -19,12 +21,14 @@ export type MentionPick =
   | { kind: "connector"; name: string; label: string }
   | { kind: "agent"; agent_id: string; label: string }
   | { kind: "subagent"; slug: string; label: string }
+  | { kind: "knowledge"; id: string; label: string }
   | { kind: "file"; path: string; label: string };
 
 export function mentionPickKey(item: MentionPick): string {
   if (item.kind === "file") return `file:${item.path}`;
   if (item.kind === "subagent") return `subagent:${item.slug}`;
   if (item.kind === "connector") return `connector:${item.name}`;
+  if (item.kind === "knowledge") return `knowledge:${item.id}`;
   return `agent:${item.agent_id}`;
 }
 
@@ -38,10 +42,22 @@ export function buildMentionItems(
   agents: MentionAgentOption[] = [],
   subagents: AgentSubagentSummary[] = [],
   files: WorkspaceMentionFile[] = [],
-  options: { filesFirst?: boolean } = {},
+  options: {
+    filesFirst?: boolean;
+    knowledgeBases?: readonly Pick<KnowledgeBase, "id" | "name">[];
+  } = {},
 ): MentionPick[] {
   const q = query.trim().toLowerCase();
   const people: MentionPick[] = [];
+  for (const base of options.knowledgeBases ?? []) {
+    if (
+      !q ||
+      base.name.toLowerCase().includes(q) ||
+      base.id.toLowerCase().includes(q)
+    ) {
+      people.push({ kind: "knowledge", id: base.id, label: base.name });
+    }
+  }
   for (const c of connectors) {
     if (
       q &&
@@ -141,6 +157,7 @@ export default function MentionPickerMenu({
     if (item.kind === "connector") return connSection;
     if (item.kind === "subagent") return subagentSection;
     if (item.kind === "file") return fileSection;
+    if (item.kind === "knowledge") return t("chat.knowledgePicker");
     return agentSection;
   };
 
@@ -187,15 +204,15 @@ export default function MentionPickerMenu({
             flatIndex += 1;
             const idx = flatIndex;
             const active = idx === activeIndex;
-            let icon;
-            if (item.kind === "connector") {
-              icon = <Plug size={14} />;
-            } else if (item.kind === "file") {
+            let icon = null;
+            if (item.kind === "file") {
               icon = <FileText size={14} />;
+            } else if (item.kind === "knowledge") {
+              icon = <BookOpen size={14} />;
             } else if (item.kind === "subagent") {
               const sub = subagents.find((s) => s.slug === item.slug);
               icon = <span aria-hidden>{sub?.emoji || "🤖"}</span>;
-            } else {
+            } else if (item.kind === "agent") {
               const agent = agents.find((a) => a.agent_id === item.agent_id);
               icon = (
                 <ExpertAgentAvatar
@@ -208,7 +225,15 @@ export default function MentionPickerMenu({
               );
             }
             const pathHint =
-              item.kind === "file" && item.path !== item.label ? item.path : "";
+              item.kind === "knowledge"
+                ? t(
+                    item.id === DEPARTMENT_MEETINGS_REF
+                      ? "chat.companyKnowledge"
+                      : "chat.localKnowledge",
+                  )
+                : item.kind === "file" && item.path !== item.label
+                ? item.path
+                : "";
             return (
               <button
                 key={mentionPickKey(item)}
@@ -220,7 +245,7 @@ export default function MentionPickerMenu({
                 onMouseEnter={() => onHover(idx)}
                 onClick={() => onSelect(item)}
               >
-                <span className={styles.mentionIcon}>{icon}</span>
+                {icon && <span className={styles.mentionIcon}>{icon}</span>}
                 <span className={styles.mentionLabelWrap}>
                   <span className={styles.mentionLabel}>{item.label}</span>
                   {pathHint ? (

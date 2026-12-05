@@ -192,6 +192,27 @@ def test_remote_embedding_restores_order_from_response_indexes(monkeypatch) -> N
     assert embed.embed_knowledge_texts(services, ["first", "second"]) == [[10.0], [20.0]]
 
 
+@pytest.mark.parametrize("model", ["text-embedding-v4", "aliyun/text-embedding-v4"])
+def test_dashscope_v4_batches_long_documents_within_ten_input_limit(model) -> None:
+    batches = []
+
+    class Client:
+        def post(self, url, *, headers, json):
+            batch = json["input"]
+            assert len(batch) <= 10, "DashScope rejects more than ten input texts"
+            batches.append(batch)
+            data = [
+                {"index": index, "embedding": [float(text)]}
+                for index, text in reversed(list(enumerate(batch)))
+            ]
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": data})
+
+    texts = [str(i) for i in range(23)]
+    result = embed._embed_remote_batched(Client(), "https://example.test/v1", {}, model, texts)
+    assert [len(batch) for batch in batches] == [10, 10, 3]
+    assert result == [[float(i)] for i in range(23)]
+
+
 def test_remote_embedding_rejects_duplicate_response_indexes() -> None:
     class Response:
         def raise_for_status(self):

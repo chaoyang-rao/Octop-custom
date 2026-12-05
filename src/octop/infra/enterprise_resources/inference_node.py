@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from pydantic import ValidationError
 
 from octop.infra.auth.enterprise import client_for
 from octop.infra.enterprise_resources.companion import companion_mode
+from octop.infra.enterprise_resources.inference_capabilities import InferenceCapabilities
 from octop.infra.enterprise_resources.models import canonical
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.groups import RESOURCE_MODEL, GroupAccess, model_resource_key
@@ -15,6 +19,88 @@ from octop.infra.users.identity import User
 
 BUILTIN_KIND = "enterprise"
 PROFILE_PATH = "/api/enterprise/companion/inference/profile"
+
+if TYPE_CHECKING:
+    from octop_harness import MediaGenerationConfig
+
+
+def builtin_name(user_id: int) -> str:
+    return f"{'哆啦内置' if companion_mode() else '词元内置'}-{user_id}"
+
+
+def embedding_name(user_id: int) -> str:
+    return builtin_name(user_id) + " · 向量"
+
+
+@dataclass(frozen=True)
+class ManagedConnection:
+    base_url: str
+    api_key: str = field(repr=False)
+    capabilities: InferenceCapabilities
+
+
+def managed_connection(repos: Any, user_id: int | None) -> ManagedConnection | None:
+    if user_id is None:
+        return None
+    row = repos.provider_repo.get_by_name(builtin_name(user_id))
+    if (
+        row is None
+        or row.kind != BUILTIN_KIND
+        or not row.enabled
+        or not row.api_key
+        or not row.base_url
+    ):
+        return None
+    try:
+        extra = json.loads(row.extra_json or "{}")
+        if extra.get("managed_owner") != user_id:
+            return None
+        capabilities = InferenceCapabilities.model_validate(extra.get("capabilities", {}))
+    except (ValueError, TypeError, AttributeError):
+        return None
+    if not capabilities.configured:
+        return None
+    return ManagedConnection(row.base_url, row.api_key, capabilities)
+
+
+def managed_media_config(
+    repos: Any, user_id: int | None, local: MediaGenerationConfig | None
+) -> MediaGenerationConfig | None:
+    connection = managed_connection(repos, user_id)
+    if connection is None:
+        return local
+    from octop_harness import MediaGenerationConfig, MediaProviderConfig
+
+    providers = list(local.providers) if local else []
+    image = local.default_image_provider if local else None
+    video = local.default_video_provider if local else None
+    for kind in ("image", "video"):
+        existing = image if kind == "image" else video
+        model = getattr(connection.capabilities, kind)
+        route = "octop-company-" + kind
+        if existing or not model or any(provider.id == route for provider in providers):
+            continue
+        providers.append(
+            MediaProviderConfig(
+                id=route,
+                provider="volcengine" if kind == "image" else "dashscope",
+                api_key=connection.api_key,
+                base_url=connection.base_url,
+                image_enabled=kind == "image",
+                video_enabled=kind == "video",
+                image_model=model if kind == "image" else "",
+                video_model=model if kind == "video" else "",
+            )
+        )
+        if kind == "image":
+            image = route
+        else:
+            video = route
+    if not providers:
+        return local
+    return MediaGenerationConfig(
+        providers=providers, default_image_provider=image, default_video_provider=video
+    )
 
 
 class BuiltinModels:
@@ -45,13 +131,23 @@ class BuiltinModels:
                 return
             identity = await asyncio.to_thread(client._state, user.id)
             profile = await client._remote("GET", PROFILE_PATH, token=identity["token"])
+            registry = getattr(getattr(self.server, "app_runtime", None), "agent_registry", None)
+            active = getattr(registry, "is_agent_active", None)
+            if callable(active):
+                rows = await asyncio.to_thread(self.services.agent_repo.list_all)
+                if any(active(row.agent_id) for row in rows):
+                    # Leave the stored revision unchanged so the next sync
+                    # applies the update after user-visible tasks finish.
+                    return
+            previous = await asyncio.to_thread(managed_connection, self.services, user.id)
             changed, name = await asyncio.to_thread(
                 self._apply, user, identity, profile, client.authority
             )
             registry = getattr(getattr(self.server, "app_runtime", None), "agent_registry", None)
             refresh = getattr(registry, "on_provider_changed", None)
             if changed and callable(refresh):
-                await refresh(provider_name=name)
+                current = await asyncio.to_thread(managed_connection, self.services, user.id)
+                await refresh(provider_name=name if previous == current else None)
 
     def _apply(
         self, user: User, identity: dict[str, Any], profile: dict[str, Any], authority: str
@@ -65,17 +161,27 @@ class BuiltinModels:
         ):
             raise OctopError.localized(ErrorCode.DORA_MODEL_UNAVAILABLE)
         models = sorted(models, key=lambda m: str(m.get("id")) != default)
-        name = f"哆啦内置-{user.id}" if companion_mode() else f"词元内置-{user.id}"
+        name = builtin_name(user.id)
         ref = name + "/" + default
         repo = self.services.provider_repo
         row = repo.get_by_name(name)
-        if row is not None and row.kind != BUILTIN_KIND:
+        embedding = embedding_name(user.id)
+        embedding_row = repo.get_by_name(embedding)
+        if any(item is not None and item.kind != BUILTIN_KIND for item in (row, embedding_row)):
             raise OctopError.localized(ErrorCode.DORA_MODEL_MANAGED)
         base = authority.rstrip("/") + "/api/enterprise/companion/inference/v1"
         model_json = canonical(models)
-        extra_json = canonical(
-            {"stream_usage": bool(profile.get("stream_usage")), "managed_owner": user.id}
-        )
+        try:
+            capabilities = InferenceCapabilities.model_validate(profile.get("capabilities", {}))
+        except ValidationError:
+            raise OctopError.localized(ErrorCode.DORA_MODEL_UNAVAILABLE) from None
+        extra: dict[str, Any] = {
+            "stream_usage": bool(profile.get("stream_usage")),
+            "managed_owner": user.id,
+        }
+        if capabilities.configured:
+            extra["capabilities"] = capabilities.model_dump()
+        extra_json = canonical(extra)
         changed = (
             row is None
             or row.api_key != identity["token"]
@@ -107,6 +213,47 @@ class BuiltinModels:
         state_key = f"companion.models.{user.id}"
         previous = json.loads(settings.get(state_key) or "{}")
         previous_ref = previous.get("default_ref")
+        if capabilities.embedding:
+            embedding_models = canonical(
+                [
+                    {
+                        "id": capabilities.embedding,
+                        "embedding": True,
+                        "task": "embedding",
+                        "enabled": True,
+                    }
+                ]
+            )
+            embedding_extra = canonical({"purpose": "embedding", "managed_owner": user.id})
+            if embedding_row is None:
+                repo.create(
+                    name=embedding,
+                    kind=BUILTIN_KIND,
+                    base_url=base,
+                    api_key=identity["token"],
+                    models_json=embedding_models,
+                    extra_json=embedding_extra,
+                )
+                changed = True
+            elif (
+                not embedding_row.enabled
+                or embedding_row.models_json != embedding_models
+                or embedding_row.api_key != identity["token"]
+                or embedding_row.base_url != base
+                or embedding_row.extra_json != embedding_extra
+            ):
+                repo.update(
+                    embedding_row.id,
+                    enabled=True,
+                    base_url=base,
+                    api_key=identity["token"],
+                    models_json=embedding_models,
+                    extra_json=embedding_extra,
+                )
+                changed = True
+        elif embedding_row is not None and embedding_row.enabled:
+            repo.update(embedding_row.id, enabled=False)
+            changed = True
         if changed or previous.get("revision") != profile.get("revision"):
             groups = self.services.repos.user_group_repo
             group_id = previous.get("group_id")
@@ -122,6 +269,13 @@ class BuiltinModels:
                 access.set_visibility(
                     RESOURCE_MODEL,
                     model_resource_key(name, str(model["id"])),
+                    "groups",
+                    [group.user_group_id],
+                )
+            if capabilities.embedding:
+                access.set_visibility(
+                    RESOURCE_MODEL,
+                    model_resource_key(embedding, capabilities.embedding),
                     "groups",
                     [group.user_group_id],
                 )

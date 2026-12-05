@@ -1,7 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { buildMentionItems, firstFileMentionIndex } from "./MentionPickerMenu";
+import { DEPARTMENT_MEETINGS_REF } from "../../../api/modules/meetingKnowledge";
 
 describe("buildMentionItems", () => {
+  it("offers each knowledge base by name independently of connectors", () => {
+    const knowledgeBases = [
+      { id: "local", name: "部门知识库" },
+      { id: DEPARTMENT_MEETINGS_REF, name: "部门会议知识库" },
+    ];
+    expect(
+      buildMentionItems("部门", [], [], [], [], { knowledgeBases }),
+    ).toEqual([
+      { kind: "knowledge", id: "local", label: "部门知识库" },
+      {
+        kind: "knowledge",
+        id: DEPARTMENT_MEETINGS_REF,
+        label: "部门会议知识库",
+      },
+    ]);
+  });
   it("includes installed subagents as @slug picks", () => {
     const items = buildMentionItems(
       "",

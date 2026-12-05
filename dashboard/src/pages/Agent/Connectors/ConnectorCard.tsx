@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import cx from "classnames";
 
 import type { ConnectorCatalogEntry } from "../../../api/modules/connectors";
-import { ConnectorLogo, connectorAccent } from "./connectorDefs";
+import { ConnectorCardIcon, connectorAccent } from "./connectorDefs";
 import styles from "./index.module.less";
 
 interface ConnectorCardProps {
@@ -35,9 +35,7 @@ export const ConnectorCard = memo(function ConnectorCard({
     >
       <div className={styles.typeCardBody}>
         <div className={styles.typeCardHeader}>
-          <div className={styles.typeCardIconLarge}>
-            <ConnectorLogo kind={entry.kind} icon={entry.icon} size={40} />
-          </div>
+          <ConnectorCardIcon category={entry.category} />
           <div className={styles.typeCardTitleCol}>
             <Typography.Text
               className={styles.typeCardTitle}

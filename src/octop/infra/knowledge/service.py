@@ -137,9 +137,19 @@ class KnowledgeService:
     def list_visible_bases(
         self, *, actor_user_id: int, is_admin: bool = False
     ) -> list[KnowledgeBaseRow]:
+        from octop.infra.knowledge.meeting_scope import scoped_meeting_bases
+
         if is_admin:
-            return cast(list[KnowledgeBaseRow], self._repo.list_all())
-        return cast(list[KnowledgeBaseRow], self._repo.list_visible(actor_user_id))
+            return cast(
+                list[KnowledgeBaseRow],
+                scoped_meeting_bases(self._services, list(self._repo.list_all()), actor_user_id),
+            )
+        return cast(
+            list[KnowledgeBaseRow],
+            scoped_meeting_bases(
+                self._services, list(self._repo.list_visible(actor_user_id)), actor_user_id
+            ),
+        )
 
     def update_base(
         self,
@@ -351,6 +361,13 @@ class KnowledgeService:
         self, kb_id: str, *, actor_user_id: int, is_admin: bool = False
     ) -> KnowledgeBaseRow:
         base = self._require_base(kb_id)
+        from octop.infra.knowledge.meeting_scope import meeting_base_scope
+
+        scope = meeting_base_scope(self._services, kb_id, actor_user_id)
+        if scope is not None:
+            if scope:
+                return base
+            raise PermissionError("knowledge base read access is required")
         if is_admin or base.owner_user_id == actor_user_id:
             return base
         if base.shared:
@@ -371,6 +388,13 @@ class KnowledgeService:
         self, kb_id: str, *, actor_user_id: int, is_admin: bool = False
     ) -> KnowledgeBaseRow:
         base = self._require_base(kb_id)
+        from octop.infra.knowledge.meeting_scope import meeting_base_scope
+
+        if (
+            meeting_base_scope(self._services, kb_id, actor_user_id) is not None
+            and base.owner_user_id != actor_user_id
+        ):
+            raise PermissionError("knowledge base write access is required")
         if is_admin or base.owner_user_id == actor_user_id:
             return base
         raise PermissionError("knowledge base write access is required")
@@ -379,6 +403,13 @@ class KnowledgeService:
         self, kb_id: str, *, actor_user_id: int, is_admin: bool = False
     ) -> KnowledgeBaseRow:
         base = self._require_base(kb_id)
+        from octop.infra.knowledge.meeting_scope import meeting_base_scope
+
+        if (
+            meeting_base_scope(self._services, kb_id, actor_user_id) is not None
+            and base.owner_user_id != actor_user_id
+        ):
+            raise PermissionError("knowledge base owner access is required")
         if is_admin or base.owner_user_id == actor_user_id:
             return base
         raise PermissionError("knowledge base owner access is required")

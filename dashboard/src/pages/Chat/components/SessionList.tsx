@@ -370,6 +370,7 @@ function ActiveAgentCard({
             </div>
             {onTogglePin ? (
               <ExpertNavActions
+                agentId={!agent.bridge ? agent.agent_id : undefined}
                 variant="classic"
                 pinned={pinned}
                 onTogglePin={onTogglePin}
@@ -482,6 +483,7 @@ function InactiveAgentRow({
           </div>
           {onNewChat && onTogglePin ? (
             <ExpertNavActions
+              agentId={!agent.bridge ? agent.agent_id : undefined}
               variant="classic"
               pinned={pinned}
               onTogglePin={onTogglePin}

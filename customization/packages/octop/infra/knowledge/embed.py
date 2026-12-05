@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
@@ -9,12 +10,15 @@ import httpx
 from octop.infra.agents.providers.onnx_service import embed_texts
 from octop.infra.agents.providers.opencode_session import ensure_opencode_session_header
 from octop.infra.agents.providers.probe import provider_headers
+from octop.infra.enterprise_resources.inference_node import BUILTIN_KIND, embedding_name
 
 # Remote OpenAI-compatible embedding APIs cap the number of inputs per request.
 _KNOWLEDGE_EMBEDDING_BATCH_LIMIT = 20
 
 
-def embed_knowledge_texts(services: Any, texts: list[str]) -> list[list[float]]:
+def embed_knowledge_texts(
+    services: Any, texts: list[str], *, user_id: int | None = None
+) -> list[list[float]]:
     """Embed texts through the selected knowledge embedding backend."""
     settings = services.settings_repo
     backend = (settings.get("knowledge_embedding_backend") or "onnx").strip().lower()
@@ -24,6 +28,20 @@ def embed_knowledge_texts(services: Any, texts: list[str]) -> list[list[float]]:
 
     provider_id = (settings.get("knowledge_embedding_provider_id") or "").strip()
     provider = services.provider_repo.get(int(provider_id)) if provider_id.isdigit() else None
+    if provider is not None and getattr(provider, "kind", None) == BUILTIN_KIND:
+        provider = (
+            services.provider_repo.get_by_name(embedding_name(user_id))
+            if user_id is not None
+            else None
+        )
+        if (
+            provider is None
+            or provider.kind != BUILTIN_KIND
+            or not provider.enabled
+            or json.loads(provider.extra_json or "{}").get("managed_owner") != user_id
+            or model not in {item.get("id") for item in provider.get_models()}
+        ):
+            raise RuntimeError("knowledge company embedding is not available for this member")
     if provider is None or not provider.base_url or not provider.api_key:
         raise RuntimeError("knowledge remote embedding provider is not ready")
     headers: dict[str, str] = {"Authorization": f"Bearer {provider.api_key}"}
@@ -52,9 +70,15 @@ def _embed_remote_batched(
     """
     if not texts:
         return []
+    # DashScope V3/V4 accepts at most ten texts, including behind company gateways.
+    batch_limit = (
+        10
+        if model.rsplit("/", 1)[-1] in {"text-embedding-v3", "text-embedding-v4"}
+        else _KNOWLEDGE_EMBEDDING_BATCH_LIMIT
+    )
     out: list[list[float]] = []
-    for start in range(0, len(texts), _KNOWLEDGE_EMBEDDING_BATCH_LIMIT):
-        batch = texts[start : start + _KNOWLEDGE_EMBEDDING_BATCH_LIMIT]
+    for start in range(0, len(texts), batch_limit):
+        batch = texts[start : start + batch_limit]
         response = client.post(
             f"{base}/embeddings",
             headers=headers,

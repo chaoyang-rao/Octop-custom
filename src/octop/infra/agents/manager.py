@@ -89,6 +89,8 @@ from octop.infra.utils.turn_failure import turn_model_scope
 from octop.infra.utils.ulid import new_short_id
 
 if TYPE_CHECKING:
+    from octop_harness import MediaGenerationConfig
+
     from octop.config import OctopConfig
     from octop.infra.agents.experts.catalog import ExpertCatalog
     from octop.infra.agents.plugins.manager import PluginManager
@@ -489,6 +491,8 @@ class AgentManager:
         from octop.config import OctopConfig as _OctopConfig  # noqa: PLC0415
 
         self._config = config or _OctopConfig()
+        self.meeting_transcript_sink: Callable[[str, bytes, str], Awaitable[None]] | None = None
+        self.meeting_knowledge_reader: Callable[[int, str], Awaitable[str]] | None = None
         self._expert_catalog = expert_catalog
         self._plugin_manager = plugin_manager
         self._cron_manager: CronManager | None = None
@@ -3606,7 +3610,14 @@ class AgentManager:
         normalized = skill_package_ids_list({"skill_package_ids": knowledge_base_ids})
         if not normalized:
             return []
-        visible = {base.id for base in self._repos.knowledge_repo.list_visible(user_id)}
+        from octop.infra.knowledge.meeting_scope import scoped_meeting_bases
+
+        visible = {
+            base.id
+            for base in scoped_meeting_bases(
+                self._repos, self._repos.knowledge_repo.list_visible(user_id), user_id
+            )
+        }
         unknown = [kb_id for kb_id in normalized if kb_id not in visible]
         if unknown:
             raise OctopError(
@@ -4602,6 +4613,15 @@ class AgentManager:
                 return str(row.default_model).strip()
         return ""
 
+    def _media_generation_for_agent(self, row: AgentRow) -> MediaGenerationConfig | None:
+        from octop.infra.enterprise_resources.inference_node import managed_media_config
+
+        return managed_media_config(
+            self._repos,
+            None if row.is_shared else row.user_id,
+            self._media_generation.harness_config(),
+        )
+
     def _build_harness_config(self, row: AgentRow) -> HarnessAgentConfig:
         """Convert an AgentRow into a HarnessAgentConfig."""
         from octop_harness.middleware.bootstrap import bootstrap_marker_exists  # noqa: PLC0415
@@ -5012,7 +5032,7 @@ class AgentManager:
             skills_disabled=frozenset(skills_disabled_set(cfg) | plugin_skills_disabled),
             skills_dir=skill_dirs or None,
             default_timezone=self._config.default_timezone,
-            media_generation=self._media_generation.harness_config(),
+            media_generation=self._media_generation_for_agent(row),
             **harness_fields,
             **_memory_extract_settings(cfg, is_ref_usable=self._providers.is_model_ref_usable),
             **_resolve_memory_backend_kwargs(cfg, workspace_dir=workspace_dir, config=self._config),

@@ -140,6 +140,8 @@ def is_embedding_model(
 
 def is_vision_model(model: dict[str, Any]) -> bool:
     """True when a model entry declares or conventionally supports image input."""
+    if model.get("vision") is True:
+        return True
     model_id = str(model.get("id") or "").strip().lower()
     raw_input = model.get("input")
     if isinstance(raw_input, list) and any(
@@ -168,6 +170,8 @@ def is_chat_eligible_model(
 ) -> bool:
     """True when *model* may appear in chat pickers and auto-route candidates."""
     if not model.get("enabled", True):
+        return False
+    if model.get("task") in {"image", "video", "stt", "tts"}:
         return False
     if is_embedding_model(model, provider_name=provider_name, provider_api_key=provider_api_key):
         return False

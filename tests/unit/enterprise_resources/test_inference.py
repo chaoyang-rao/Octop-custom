@@ -6,16 +6,30 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from test_resources import definition, publish
 
+from octop.api.deps import current_user, get_server
+from octop.api.routers.companion import center_router
 from octop.api.routers.providers import _row_to_dict
 from octop.infra.enterprise_resources.companion import CompanionPolicy
-from octop.infra.enterprise_resources.inference import CONFIG_KEY, InferenceConfig, InferenceService
-from octop.infra.enterprise_resources.inference_node import BuiltinModels
+from octop.infra.enterprise_resources.inference import (
+    CONFIG_KEY,
+    VIDEO_ENDPOINT,
+    InferenceConfig,
+    InferenceService,
+)
+from octop.infra.enterprise_resources.inference_node import (
+    BuiltinModels,
+    embedding_name,
+    managed_connection,
+    managed_media_config,
+)
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.mobile_access.access import authorize_device_path
 from octop.infra.users.groups import RESOURCE_MODEL, GroupAccess, model_resource_key
 from octop.infra.users.identity import Role, User
+from octop.infra.voice.manager import VoiceManager
 
 SECRET = "fixture-upstream-key-not-real"
 
@@ -186,15 +200,175 @@ def test_enterprise_device_grants_can_infer_but_cannot_configure_the_service():
         ("/api/enterprise/companion/inference/v1/models", "GET"),
         ("/api/enterprise/companion/inference/v1/chat/completions", "POST"),
         ("/api/enterprise/companion/inference/v1/responses", "POST"),
+        ("/api/enterprise/companion/inference/v1/embeddings", "POST"),
+        ("/api/enterprise/companion/inference/v1/images/generations", "POST"),
+        ("/api/enterprise/companion/inference/v1/" + VIDEO_ENDPOINT, "POST"),
+        ("/api/enterprise/companion/inference/v1/tasks/fixture=", "GET"),
+        ("/api/enterprise/companion/inference/v1/audio/transcriptions", "POST"),
+        ("/api/enterprise/companion/inference/v1/audio/speech", "POST"),
     ]:
         authorize_device_path(session, path, method)
     for path, method in [
         ("/api/enterprise/companion/admin/inference", "GET"),
         ("/api/enterprise/companion/admin/inference", "PUT"),
         ("/api/enterprise/companion/inference/v1/files", "POST"),
+        ("/api/enterprise/companion/inference/v1/tasks/fixture", "DELETE"),
     ]:
         with pytest.raises(OctopError):
             authorize_device_path(session, path, method)
+
+
+async def test_capability_requests_share_limits_and_scope_video_tasks_to_the_member(company):
+    capabilities = {
+        "embedding": "emb",
+        "image": "img",
+        "video": "vid",
+        "stt": "asr",
+        "tts": "speech",
+        "tts_voice": "Cherry",
+    }
+    service = configured(company, capabilities=capabilities)
+    assert service.profile(company.alice)["capabilities"] == capabilities
+    paths = []
+
+    def upstream(req):
+        paths.append(req.url.path)
+        assert req.headers["authorization"] == "Bearer " + SECRET
+        if req.url.path.endswith("/embeddings"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": [{"embedding": [0.8]}],
+                    "usage": {"prompt_tokens": 3, "total_tokens": 3},
+                },
+            )
+        if req.url.path.endswith("/images/generations"):
+            return httpx.Response(200, json={"data": [{"url": "https://cdn.example/image.png"}]})
+        if req.url.path.endswith("/audio/speech"):
+            assert json.loads(req.content)["voice"] == "Cherry"
+            return httpx.Response(
+                200, content=b"fixture-audio", headers={"content-type": "audio/mpeg"}
+            )
+        if req.url.path.endswith("/audio/transcriptions"):
+            assert b"fixture-wave" in req.content and "multipart/" in req.headers["content-type"]
+            return httpx.Response(200, json={"text": "fixture transcript"})
+        if req.url.path.endswith(VIDEO_ENDPOINT):
+            assert req.headers["x-dashscope-async"] == "enable"
+            return httpx.Response(202, json={"output": {"task_id": "upstream-task"}})
+        assert req.url.path.endswith("/tasks/upstream-task")
+        return httpx.Response(200, json={"output": {"task_status": "SUCCEEDED"}})
+
+    service.transport = httpx.MockTransport(upstream)
+    with pytest.raises(OctopError):
+        await service.capability(company.alice, "embeddings", {"model": "unpublished"})
+    assert not paths
+    await service.capability(company.alice, "embeddings", {"model": "emb", "input": ["one"]})
+    await service.capability(company.alice, "images/generations", {"model": "img", "prompt": "one"})
+    speech = await service.capability(
+        company.alice, "audio/speech", {"model": "speech", "input": "one"}
+    )
+    assert speech == b"fixture-audio"
+    transcript = await service.capability(
+        company.alice,
+        "audio/transcriptions",
+        {"model": "asr"},
+        audio=("fixture.wav", b"fixture-wave", "audio/wav"),
+    )
+    assert transcript["text"] == "fixture transcript"
+    video = await service.capability(company.alice, VIDEO_ENDPOINT, {"model": "vid"})
+    task = video["output"]["task_id"]
+    assert task != "upstream-task"
+    with pytest.raises(OctopError) as error:
+        await service.video_task(company.bob, task)
+    assert error.value.code == ErrorCode.NOT_FOUND
+    assert (await service.video_task(company.alice, task))["output"]["task_status"] == "SUCCEEDED"
+    assert len(paths) == 6
+    assert company.center.services.usage_repo.total_tokens_for_user(company.alice.id) == 3
+    assert service._active[company.alice.id] == 0
+
+
+async def test_admin_and_member_http_contract_keeps_capabilities_and_secrets_scoped(company):
+    service = configured(company, capabilities={"embedding": "emb", "stt": "asr"})
+    company.center._companion_inference = service
+    service.transport = httpx.MockTransport(lambda req: httpx.Response(200, json={"text": "ok"}))
+    app = FastAPI()
+    app.include_router(center_router, prefix="/api")
+    app.dependency_overrides[get_server] = lambda: company.center
+    app.dependency_overrides[current_user] = lambda: company.admin
+    base = "/api/enterprise/companion"
+    async with httpx.AsyncClient(
+        base_url="http://test", transport=httpx.ASGITransport(app=app)
+    ) as client:
+        admin = await client.get(base + "/admin/inference")
+        assert admin.status_code == 200
+        body = admin.json()
+        assert body["capabilities"]["embedding"] == "emb"
+        assert SECRET not in admin.text
+        body["expected_etag"] = body.pop("etag")
+        body.pop("key_configured")
+        body.pop("capabilities")
+        legacy = await client.put(base + "/admin/inference", json=body)
+        assert legacy.status_code == 200 and legacy.json()["capabilities"]["stt"] == "asr"
+
+        app.dependency_overrides[current_user] = lambda: company.alice
+        profile = await client.get(base + "/inference/profile")
+        assert profile.status_code == 200 and profile.json()["capabilities"]["embedding"] == "emb"
+        assert SECRET not in profile.text
+        audio = await client.post(
+            base + "/inference/v1/audio/transcriptions",
+            data={"model": "asr"},
+            files={"file": ("test.wav", b"fixture", "audio/wav")},
+        )
+        assert audio.status_code == 200 and audio.json() == {"text": "ok"}
+    assert app.openapi()["paths"][base + "/inference/v1/tasks/{task_id}"]["get"]["summary"]
+
+
+def test_member_sync_provisions_and_removes_additional_capabilities(company):
+    service = configured(
+        company,
+        capabilities={
+            "embedding": "emb",
+            "image": "img",
+            "video": "vid",
+            "stt": "asr",
+            "tts": "speech",
+            "tts_voice": "Cherry",
+        },
+    )
+    node = company.nodes[0]
+    local = BuiltinModels(node.server)
+    repos = node.server.services.repos
+    grant = "fixture-private-device-grant"
+    profile = service.profile(company.alice)
+    assert SECRET not in json.dumps(profile)
+
+    assert local._apply(node.user, {"token": grant}, profile, "https://company.example")[0]
+    assert not local._apply(node.user, {"token": grant}, profile, "https://company.example")[0]
+    embedding = repos.provider_repo.get_by_name(embedding_name(node.user.id))
+    assert embedding.api_key == grant and embedding.enabled
+    assert embedding.get_models()[0]["embedding"] is True
+    assert not managed_connection(repos, node.user.id + 1000)
+    media = managed_media_config(repos, node.user.id, None)
+    assert {p.id for p in media.providers} == {"octop-company-image", "octop-company-video"}
+    assert all(p.api_key == grant for p in media.providers)
+    voice = VoiceManager(
+        settings_repo=repos.settings_repo,
+        voice_provider_repo=repos.voice_provider_repo,
+        company=managed_connection(repos, node.user.id),
+    )
+    assert voice.get_active() == {"stt": "browser", "tts": "browser"}
+    assert voice.managed_models() == {"stt": "asr", "tts": "speech"}
+    assert voice.set_active(stt="octop-company-stt", tts="octop-company-tts") == {
+        "stt": "octop-company-stt",
+        "tts": "octop-company-tts",
+    }
+    voice.set_active(tts="browser")
+    assert voice.get_active()["tts"] == "browser"
+
+    removed = {**profile, "capabilities": {}, "revision": "removed"}
+    assert local._apply(node.user, {"token": grant}, removed, "https://company.example")[0]
+    assert not repos.provider_repo.get(embedding.id).enabled
+    assert managed_connection(repos, node.user.id) is None
 
 
 def test_member_connections_use_personal_device_grants_not_the_shared_upstream_key(company):

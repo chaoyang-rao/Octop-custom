@@ -64,6 +64,7 @@ from octop.infra.gateway.process.harness_request import (
     build_content_from_message,
     build_harness_request,
     coordinator_request_context,
+    meeting_evidence_kwargs,
 )
 from octop.infra.gateway.process.message_keys import (
     INBOUND_ATTACHMENTS_KEY,
@@ -201,6 +202,8 @@ class GlobalProcessor:
                 knowledge_repo=knowledge_repo,
                 settings_repo=settings_repo,
                 provider_repo=provider_repo,
+                user_repo=user_repo,
+                repos=getattr(agent_manager, "_repos", None),
             )
             if knowledge_repo is not None and settings_repo is not None
             else None
@@ -868,7 +871,7 @@ class GlobalProcessor:
             model_ref,
             needs_multimodal=needs_multimodal,
         )
-        if resolved != model_ref:
+        if resolved != model_ref or (resolved and resolved.endswith("/auto")):
             automatic = True
         return _ResolvedModelRoute(resolved, automatic=automatic)
 
@@ -1093,7 +1096,7 @@ class GlobalProcessor:
             apply_defaults=True,
             raise_on_failure=False,
         )
-        message_kwargs: dict[str, Any] = {}
+        message_kwargs: dict[str, Any] = meeting_evidence_kwargs(msg, media_backend)
         attachments = inbound_attachments_from_parts(msg.content)
         if attachments:
             message_kwargs[INBOUND_ATTACHMENTS_KEY] = attachments
@@ -1782,7 +1785,7 @@ class GlobalProcessor:
             meta=meta,
         )
 
-        message_kwargs: dict[str, Any] = {}
+        message_kwargs: dict[str, Any] = meeting_evidence_kwargs(msg, media_backend)
         composer = meta.get(COMPOSER_CTX_KEY)
         if isinstance(composer, dict) and composer:
             message_kwargs[COMPOSER_CTX_KEY] = composer
@@ -1999,6 +2002,9 @@ class GlobalProcessor:
             else self._knowledge_services.knowledge_repo.list_visible(user_id)
         )
         extra_ids = self._agent_manager.default_knowledge_base_ids(agent_id) if agent_id else None
+        from octop.infra.knowledge.meeting_scope import scoped_meeting_bases
+
+        bases = scoped_meeting_bases(self._knowledge_services, bases, user_id)
         stamp_turn_knowledge_config(
             request,
             visible_bases=bases,

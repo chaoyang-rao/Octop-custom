@@ -1535,6 +1535,7 @@
     "dislike": "Not helpful",
     "selectModel": "Model",
     "modelAuto": "Auto",
+    "modelTaskAutoHint": "Selects for the current task; explicit choices take priority",
     "modelAutoHint": "Use agent default model",
     "reasoningMode": "Thinking mode",
     "reasoningAuto": "Auto",
@@ -2043,7 +2044,9 @@
     "teamWorkRunning": "Experts are working ({{done}}/{{total}} returned). This round ends after the primary expert's final answer.",
     "teamWorkSummary": "The primary expert is checking and preparing the final answer. This round is still in progress.",
     "teamWorkWaiting": "This round is awaiting confirmation or additional information.",
-    "teamWorkStop": "Stop this collaboration"
+    "teamWorkStop": "Stop this collaboration",
+    "localKnowledge": "On this Octop instance",
+    "companyKnowledge": "Company server"
   },
   "tools": {
     "unknown": "Unknown tool",
@@ -2101,7 +2104,8 @@
     "search_arxiv": "Search arXiv papers",
     "conversation_history": "Conversation history",
     "expert_tasks": "Expert task delegation",
-    "team_overview": "Real-time team overview"
+    "team_overview": "Real-time team overview",
+    "search_department_meetings": "Search department meetings"
   },
   "toolSettings": {
     "title": "Tool settings",
@@ -7924,6 +7928,33 @@
     }
   },
   "taskQueue": {
+    "executionStats": {
+      "title": "Execution stats",
+      "loading": "Loading execution stats…",
+      "unavailable": "No execution stats recorded for this attempt",
+      "tools": "Tool calls: {{count}}",
+      "cache": "Cache hits: {{tokens}} tokens",
+      "input": "Input: {{tokens}} tokens",
+      "output": "Output: {{tokens}} tokens"
+    },
+    "flow": {
+      "overview": "Queue status overview",
+      "overviewStates": {
+        "queued": "Pending execution",
+        "running": "Running",
+        "waiting": "Awaiting confirmation"
+      },
+      "progress": "Execution progress",
+      "pending": "Not started",
+      "queued": "Entered queue",
+      "execution": "Execution",
+      "result": "Task result",
+      "handoff": "Handoff",
+      "returned": "Returned",
+      "awaitingReturn": "Awaiting return",
+      "returnedTo": "Returned to {{origin}}",
+      "awaitingReturnTo": "Awaiting return to {{origin}}"
+    },
     "coordinationStop": "Stop coordination",
     "coordinationStopHint": "Stops coordinator review and unfinished member tasks. Completed work is kept.",
     "executorStatus": "Expert execution",
@@ -8199,7 +8230,17 @@
       "sensitive_file_omitted": "Sensitive or unsafe files were omitted."
     },
     "actionFailed": "The action did not complete. Try again.",
-    "finishApprovalBeforeQuote": "Complete the pending approval or clear the quote before replying."
+    "finishApprovalBeforeQuote": "Complete the pending approval or clear the quote before replying.",
+    "batchArchive": "Archive conversations",
+    "batchArchiveHint": "Select this expert’s conversations to archive together. Messages are retained and can be restored from the archived conversation library. Selection persists across pages.",
+    "archiveSelected": "Archive {{count}} selected",
+    "clearSelection": "Clear selection",
+    "batchArchived": "Archived {{count}} conversations",
+    "project": "Project",
+    "previousPage": "Previous page",
+    "nextPage": "Next page",
+    "searchConversations": "Search this expert’s conversations",
+    "selectConversation": "Select conversation: {{title}}"
   },
   "scopedMemory": {
     "title": "Cross-session memory",
@@ -8447,6 +8488,23 @@
     "manageHint": "The companion stores resources in its own local directory. Company updates sync automatically while preserving personal authorization and local edits. Company administrators control which experts are available.",
     "deviceName": "Dora (Mac)",
     "modelServiceTitle": "Company Ciyuan model service",
+    "modelServiceSync": "Sync upstream catalogue",
+    "modelServiceMapped": "{{count}} upstream models mapped",
+    "modelServiceSyncHint": "Syncs every five minutes, preserving disabled choices and personal settings. Auto selects a chat model for the task; generation uses the corresponding capability.",
+    "modelServiceUnpublished": "Unpublished",
+    "modelServiceCatalogue": "All upstream models",
+    "modelServiceModelId": "Model ID",
+    "modelServiceTask": "Capability",
+    "modelTask": {
+      "chat": "Chat",
+      "image": "Image",
+      "video": "Video",
+      "embedding": "Embedding",
+      "rerank": "Rerank",
+      "stt": "Speech recognition",
+      "tts": "Speech synthesis"
+    },
+    "modelServiceSaveFirst": "Save your current changes before syncing the catalogue.",
     "modelServiceHint": "Authorized Feishu members automatically receive a model connection after sign-in. Requests pass through the company service; shared upstream credentials stay on the server. Existing token quotas and employee permissions remain enforced.",
     "modelServiceEnabled": "Enable built-in company models",
     "modelServiceOrigin": "Server-side upstream API URL",
@@ -8459,6 +8517,14 @@
     "modelServiceParallel": "Concurrent requests per member",
     "modelServiceSaved": "Dora model service saved",
     "saveModelService": "Save model service",
+    "modelServiceAdditional": "Distribute additional model types",
+    "modelServiceCompany": "Company-managed models",
+    "modelServiceAdditionalHint": "Choose the corresponding capability from the upstream catalogue; leave blank to keep it unpublished. Upstream credentials remain on the company server.",
+    "modelServiceImage": "Image model",
+    "modelServiceVideo": "Video model",
+    "modelServiceStt": "Speech recognition model",
+    "modelServiceTts": "Speech synthesis model",
+    "modelServiceVoiceName": "Synthesis voice (optional)",
     "modelServicePrivacy": "The identity center records model and token usage, not chat bodies. Inference requests are forwarded to the configured API; conversation history stays on each member’s computer.",
     "modelServiceLoadFailed": "Failed to load the model service",
     "independentHint": "The pet component is prepared automatically on first use. Once opened, it keeps running independently when Octop is closed.",
@@ -8732,5 +8798,43 @@
     "reply": "Administrator reply",
     "saved": "Outcome saved",
     "saveFailed": "Could not save. Your edits are retained."
+  },
+  "meetingKnowledge": {
+    "onlineLibrary": "Online",
+    "libraryCount": "{{count}} server documents · read-only",
+    "libraryEmpty": "No meeting documents on the server yet",
+    "backToLibrary": "Back to meeting documents",
+    "title": "Meeting knowledge",
+    "name": "Department knowledge name",
+    "destination": "Destination knowledge base",
+    "selectBase": "Choose a dedicated knowledge base you own",
+    "groups": "Department groups",
+    "members": "Additional members",
+    "enable": "Enable server-side organization",
+    "serverHint": "Only selected members and groups may submit or read meetings. Transcripts are retained; completion requires indexing. Model usage is billed to the organizing administrator.",
+    "prepareBase": "Enable knowledge indexing and create a dedicated knowledge base on the server first.",
+    "openBase": "Configure server knowledge",
+    "obsidian": "Connect Obsidian",
+    "obsidianHint": "Install the plugin in .obsidian/plugins/ and enter the company HTTPS authority URL and your read-only token. It pulls server documents every minute into Octop会议, never uploads personal notes, and saves conflicts separately.",
+    "plugin": "Download Obsidian plugin",
+    "createToken": "Create personal read-only token (30 days)",
+    "revokeToken": "Revoke this token",
+    "tokenHint": "Read-only meeting access; no models or account management. Copy into your own plugin, keep private, and do not share. Hidden after closing.",
+    "meeting": "Meeting ID",
+    "status": "Status",
+    "sources": "Sources",
+    "sentences": "Sentences",
+    "updated": "Last updated",
+    "view": "View minutes",
+    "failed": "Operation failed. Check indexing, member access and model readiness before retrying.",
+    "prepareExperts": "Prepare operations, training and meeting expert drafts",
+    "states": {
+      "pending": "Waiting for meeting end",
+      "processing": "Organizing",
+      "indexing": "Indexing",
+      "ready": "Indexed",
+      "failed": "Organization failed; transcript retained",
+      "index_failed": "Indexing failed; documents retained"
+    }
   }
 }

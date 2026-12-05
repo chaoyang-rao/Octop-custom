@@ -139,3 +139,4 @@ scripts/lh_image_install_octop_tencentos.sh
 # Local browser sessions and sign-in traces are never release assets.
 /output/playwright/
 /.playwright-cli/
+/dashboard/.cache/

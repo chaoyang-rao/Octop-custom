@@ -13,7 +13,7 @@ import {
   type ConnectorInstance,
 } from "../../../api/modules/connectors";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
-import { ConnectorLogo, connectorAccent } from "./connectorDefs";
+import { ConnectorCardIcon, connectorAccent } from "./connectorDefs";
 import styles from "./index.module.less";
 
 interface ConnectorInstanceCardProps {
@@ -89,13 +89,7 @@ export function ConnectorInstanceCard({
             owned={isOwner}
             ownerName={ownerLabel}
           >
-            <div className={styles.typeCardIconLarge}>
-              <ConnectorLogo
-                kind={instance.kind}
-                icon={catalogEntry?.icon}
-                size={40}
-              />
-            </div>
+            <ConnectorCardIcon category={catalogEntry?.category} />
           </SharedAvatarMark>
           <div className={styles.typeCardTitleCol}>
             <Typography.Text

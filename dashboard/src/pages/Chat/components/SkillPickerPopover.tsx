@@ -8,10 +8,7 @@ import SearchablePickerPanel, {
 } from "../../../components/ChatPicker/SearchablePickerPanel";
 import { message } from "@/utils/antdMessage";
 import type { SkillSpec } from "../../Agent/Skills/useSkills";
-import {
-  resolveSkillDisplayName,
-  useSkillDisplayName,
-} from "../../Agent/Skills/skillDisplayNames";
+import { useSkillDisplayName } from "../../Agent/Skills/skillDisplayNames";
 import styles from "../index.module.less";
 
 interface SkillPickerPopoverProps {
@@ -22,25 +19,6 @@ interface SkillPickerPopoverProps {
   onNavigateAway?: () => void;
   /** Bridge shadow session — manage actions live on the peer. */
   remoteManaged?: boolean;
-}
-
-function SkillAvatar({ skill }: { skill: SkillSpec }) {
-  const iconUrl = skill.iconUrl?.trim();
-  return (
-    <span className={styles.skillPickerAvatar}>
-      {iconUrl ? (
-        <img src={iconUrl} alt="" className={styles.skillPickerAvatarImg} />
-      ) : (
-        skillAvatarFallback(skill)
-      )}
-    </span>
-  );
-}
-
-function skillAvatarFallback(skill: SkillSpec): string {
-  if (skill.emoji) return skill.emoji;
-  const name = resolveSkillDisplayName(skill);
-  return name.charAt(0).toUpperCase();
 }
 
 /** User-installed skills first; built-in skills last. */
@@ -143,7 +121,6 @@ export default function SkillPickerPopover({
               onNavigateAway?.();
             }}
           >
-            <SkillAvatar skill={skill} />
             <span className={pickerStyles.itemText}>
               <span className={pickerStyles.itemName}>{label}</span>
               {skill.description ? (

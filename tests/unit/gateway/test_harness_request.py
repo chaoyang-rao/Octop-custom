@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from deepagents.backends.local_shell import LocalShellBackend
 from octop_gateway.models import (
     ChannelSubject,
     FileContent,
@@ -9,8 +10,46 @@ from octop_gateway.models import (
     InboundMessage,
     TextContent,
 )
+from octop_harness.backends.workspace import BackendWorkspace
 
-from octop.infra.gateway.process.harness_request import build_content_from_message
+from octop.infra.gateway.media.ingress import AgentBackedMediaBackend
+from octop.infra.gateway.process.harness_request import (
+    build_content_from_message,
+    meeting_evidence_kwargs,
+)
+
+
+@pytest.mark.parametrize(
+    "channel,chat_type,expected",
+    [("feishu", "p2p", True), ("dashboard", "p2p", False), ("feishu", "group", False)],
+)
+def test_meeting_evidence_is_host_mapped_and_scoped_to_private_feishu(
+    channel, chat_type, expected, tmp_path
+):
+    msg = InboundMessage(
+        channel_id="test",
+        channel_type=channel,
+        content=[TextContent(text="会议")],
+        metadata={
+            "chat_type": chat_type,
+            "feishu_meeting_evidence": [
+                {
+                    "meeting_id": "123",
+                    "status": "ended",
+                    "transcript_key": "feishu-meetings/app/user/123/transcript.txt",
+                }
+            ],
+        },
+    )
+    backend = AgentBackedMediaBackend(
+        BackendWorkspace(LocalShellBackend(root_dir="/", virtual_mode=True), tmp_path)
+    )
+    result = meeting_evidence_kwargs(msg, backend)
+    assert bool(result) is expected
+    if expected:
+        assert result["octop_feishu_meeting_evidence"][0]["transcript_path"] == str(
+            tmp_path / "inbound/feishu-meetings/app/user/123/transcript.txt"
+        )
 
 
 @pytest.mark.asyncio

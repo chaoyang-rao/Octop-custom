@@ -215,6 +215,16 @@ export default function ResourceAdmin({
           </Tag>
         )}
         <Space wrap>
+          {isExpert && (
+            <Button
+              disabled={busy}
+              onClick={() =>
+                void run(async () => setState(await resourcesApi.starters()))
+              }
+            >
+              {t("meetingKnowledge.prepareExperts")}
+            </Button>
+          )}
           <Button
             icon={<RefreshCw size={15} />}
             loading={busy}

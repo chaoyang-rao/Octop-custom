@@ -5,7 +5,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from octop.i18n import tr
 from octop.infra.db.repos.knowledge import KnowledgeBaseRow
+
+DEPARTMENT_MEETINGS_REF = "enterprise:department-meetings"
 
 
 def merge_knowledge_base_ids(
@@ -56,7 +59,16 @@ def stamp_turn_knowledge_config(
     )
     configurable = dict(request.get("configurable") or {})
     configurable["knowledge_base_ids"] = selected_ids
-    configurable["knowledge_base_catalog"] = catalog_for_selected_bases(visible_bases, selected_ids)
+    catalog = catalog_for_selected_bases(visible_bases, selected_ids)
+    if DEPARTMENT_MEETINGS_REF in selected_ids:
+        catalog.append(
+            {
+                "id": DEPARTMENT_MEETINGS_REF,
+                "name": tr("knowledge.meetings.library_name", locale),
+                "description": tr("knowledge.meetings.library_description", locale),
+            }
+        )
+    configurable["knowledge_base_catalog"] = catalog
     configurable["user_is_admin"] = is_admin
     configurable["locale"] = locale
     request["configurable"] = configurable

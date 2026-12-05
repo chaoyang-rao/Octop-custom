@@ -123,9 +123,31 @@ class ControlFileRepo:
                     row,
                 )
 
+    def upsert_file(self, namespace: str, owner_id: str, path: str, content: bytes) -> None:
+        """Replace one file without disturbing the rest of its tree."""
+        relative = safe_relative_path(path)
+        if relative is None:
+            raise ValueError("unsafe control file path")
+        with self._db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO control_files(namespace, owner_id, path, content) VALUES(?, ?, ?, ?) "
+                "ON CONFLICT(namespace, owner_id, path) DO UPDATE SET content=excluded.content",
+                (namespace, owner_id, relative, content),
+            )
+
     def delete_owner(self, namespace: str, owner_id: str) -> None:
         with self._db.transaction() as conn:
             conn.execute(
                 "DELETE FROM control_files WHERE namespace = ? AND owner_id = ?",
                 (namespace, owner_id),
+            )
+
+    def delete_file(self, namespace: str, owner_id: str, path: str) -> None:
+        relative = safe_relative_path(path)
+        if relative is None:
+            raise ValueError("unsafe control file path")
+        with self._db.transaction() as conn:
+            conn.execute(
+                "DELETE FROM control_files WHERE namespace=? AND owner_id=? AND path=?",
+                (namespace, owner_id, relative),
             )

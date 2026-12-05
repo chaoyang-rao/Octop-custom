@@ -1078,6 +1078,10 @@ class FeishuChannel(BaseChannel):
     # Inbound Parsing
     # =========================================================================
 
+    async def _preprocess_inbound(self, message: InboundMessage) -> None:
+        await super()._preprocess_inbound(message)
+        await self._meetings.attach_evidence(message)
+
     async def _process_inbound(self, message: InboundMessage, subject: ChannelSubject) -> bool:
         if message.metadata.get("meeting_id"):
             return await self._meetings.process(message, subject)

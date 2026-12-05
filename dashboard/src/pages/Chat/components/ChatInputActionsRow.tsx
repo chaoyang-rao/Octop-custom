@@ -9,17 +9,12 @@ import {
   FileUp,
   FolderUp,
   Zap,
-  Link2,
-  Sparkles,
   Wand2,
   Mic,
   CircleDot,
   Play,
   Loader2,
   Brain,
-  GraduationCap,
-  BookOpen,
-  Bot,
   Plus,
   Check,
   ChevronLeft,
@@ -445,23 +440,36 @@ export default function ChatInputActionsRow({
       ? t("chat.reasoningEnabled", "开启")
       : t("chat.reasoningDisabled", "关闭");
 
-  const selectedModelTriggerLabel = selectedModel
-    ? modelOptionLabel(
-        availableModels?.find((m) => modelOptionValue(m) === selectedModel) ?? {
-          provider_name: selectedModel.split("/")[0] || "",
-          model: selectedModel.split("/").slice(1).join("/") || selectedModel,
-        },
-      )
-    : t("chat.modelAuto", "Auto");
+  const automaticModel = availableModels?.find(
+    (model) => model.model === "auto",
+  );
+  const automaticModelRef = automaticModel
+    ? modelOptionValue(automaticModel)
+    : null;
+  const selectedModelTriggerLabel =
+    selectedModel === automaticModelRef
+      ? t("chat.modelAuto", "Auto")
+      : selectedModel
+      ? modelOptionLabel(
+          availableModels?.find(
+            (m) => modelOptionValue(m) === selectedModel,
+          ) ?? {
+            provider_name: selectedModel.split("/")[0] || "",
+            model: selectedModel.split("/").slice(1).join("/") || selectedModel,
+          },
+        )
+      : t("chat.modelAuto", "Auto");
 
   const shortcutModelRef = selectedModel || defaultModel;
   const shortcutModel = availableModels?.find(
     (model) => modelOptionValue(model) === shortcutModelRef,
   );
   const modelShortcutLabel =
-    shortcutModel?.name ||
-    modelShortLabel(shortcutModel?.model || shortcutModelRef || "") ||
-    t("chat.modelAuto", "Auto");
+    shortcutModel?.model === "auto"
+      ? t("chat.modelAuto", "Auto")
+      : shortcutModel?.name ||
+        modelShortLabel(shortcutModel?.model || shortcutModelRef || "") ||
+        t("chat.modelAuto", "Auto");
   const modelShortcutTitle = shortcutModelRef
     ? `${selectedModel ? "" : `${t("chat.modelAuto", "Auto")} · `}${
         shortcutModel ? modelOptionLabel(shortcutModel) : shortcutModelRef
@@ -470,6 +478,7 @@ export default function ChatInputActionsRow({
 
   const modelQueryNormalized = modelQuery.trim().toLowerCase();
   const filteredModels = (availableModels ?? []).filter((model) => {
+    if (model.model === "auto") return false;
     if (!modelQueryNormalized) return true;
     return (
       modelOptionLabel(model).toLowerCase().includes(modelQueryNormalized) ||
@@ -478,7 +487,9 @@ export default function ChatInputActionsRow({
     );
   });
   const autoLabel = t("chat.modelAuto", "Auto");
-  const autoHint = t("chat.modelAutoHint", "Use agent default");
+  const autoHint = automaticModelRef
+    ? t("chat.modelTaskAutoHint", "Choose a model for the current task")
+    : t("chat.modelAutoHint", "Use agent default");
   const showAutoModel = !modelQueryNormalized
     ? true
     : autoLabel.toLowerCase().includes(modelQueryNormalized) ||
@@ -605,12 +616,14 @@ export default function ChatInputActionsRow({
             {showAutoModel ? (
               <button
                 type="button"
+                aria-label={autoLabel}
                 className={cx(
                   styles.modelMenuItem,
-                  !selectedModel && styles.modelMenuItemActive,
+                  (!selectedModel || selectedModel === automaticModelRef) &&
+                    styles.modelMenuItemActive,
                 )}
                 onClick={() => {
-                  onModelChange?.(null);
+                  onModelChange?.(automaticModelRef);
                   closePlusMenu();
                 }}
               >
@@ -638,7 +651,7 @@ export default function ChatInputActionsRow({
                     type="button"
                     className={styles.modelMenuSelect}
                     onClick={() => {
-                      onModelChange?.(active ? null : value);
+                      onModelChange?.(value);
                       closePlusMenu();
                     }}
                   >
@@ -762,7 +775,6 @@ export default function ChatInputActionsRow({
           onClick={() => openCompactPicker("mode")}
         >
           <span className={styles.mobileOverflowItemMain}>
-            <ModeIcon size={16} />
             <span>{t("chat.conversationMode.picker")}</span>
           </span>
           <span className={styles.mobileOverflowItemMeta}>
@@ -783,7 +795,6 @@ export default function ChatInputActionsRow({
           onClick={() => openCompactPicker("connector")}
         >
           <span className={styles.mobileOverflowItemMain}>
-            <Link2 size={16} />
             <span>{t("connectors.chatPicker")}</span>
             <PlusMenuCount count={selectedConnectors.length} />
           </span>
@@ -802,7 +813,6 @@ export default function ChatInputActionsRow({
           onClick={() => openCompactPicker("knowledge")}
         >
           <span className={styles.mobileOverflowItemMain}>
-            <BookOpen size={16} />
             <span>{t("chat.knowledgePicker")}</span>
             <PlusMenuCount count={selectedKnowledgeBaseIds.length} />
           </span>
@@ -821,7 +831,6 @@ export default function ChatInputActionsRow({
           onClick={() => openCompactPicker("skill")}
         >
           <span className={styles.mobileOverflowItemMain}>
-            <Sparkles size={16} />
             <span>{t("chat.skillPicker")}</span>
             <PlusMenuCount count={activeSkillSlugs.length} />
           </span>
@@ -840,7 +849,6 @@ export default function ChatInputActionsRow({
           onClick={() => openCompactPicker("expert")}
         >
           <span className={styles.mobileOverflowItemMain}>
-            <GraduationCap size={16} />
             <span>{t("chat.expertPicker")}</span>
             <PlusMenuCount
               count={mentionedExperts.length}
@@ -862,7 +870,6 @@ export default function ChatInputActionsRow({
           onClick={() => openCompactPicker("subagent")}
         >
           <span className={styles.mobileOverflowItemMain}>
-            <Bot size={16} />
             <span>{t("chat.subagentPicker")}</span>
             <PlusMenuCount
               count={mentionedSubagents.length}

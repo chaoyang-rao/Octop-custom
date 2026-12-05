@@ -16,6 +16,7 @@ import { useTranslation } from "react-i18next";
 import cx from "classnames";
 import {
   voiceApi,
+  type ActiveVoice,
   type VoicePreset,
   type VoiceProviderInput,
   type VoiceProviderRow,
@@ -40,7 +41,10 @@ export function VoiceSettingsPanel() {
   const { t } = useTranslation();
   const [presets, setPresets] = useState<VoicePreset[]>([]);
   const [providers, setProviders] = useState<VoiceProviderRow[]>([]);
-  const [active, setActive] = useState({ stt: "browser", tts: "browser" });
+  const [active, setActive] = useState<ActiveVoice>({
+    stt: "browser",
+    tts: "browser",
+  });
   const [loading, setLoading] = useState(true);
   const [configure, setConfigure] = useState<ConfigureState | null>(null);
   const [apiKey, setApiKey] = useState("");
@@ -369,6 +373,19 @@ export function VoiceSettingsPanel() {
           <section className={styles.section}>
             <h3 className={styles.sectionTitle}>{t("voice.sttSection")}</h3>
             <div className={styles.grid}>
+              {active.company_models?.stt &&
+                renderPresetCard(
+                  {
+                    id: "octop-company-stt",
+                    name: t("companion.modelServiceCompany"),
+                    kind: "openai",
+                    capability: "stt",
+                    description: active.company_models.stt,
+                    free: false,
+                    requires_key: false,
+                  },
+                  "stt",
+                )}
               {sttPresets.map((p) => renderPresetCard(p, "stt"))}
             </div>
           </section>
@@ -378,6 +395,19 @@ export function VoiceSettingsPanel() {
           <section className={styles.section}>
             <h3 className={styles.sectionTitle}>{t("voice.ttsSection")}</h3>
             <div className={styles.grid}>
+              {active.company_models?.tts &&
+                renderPresetCard(
+                  {
+                    id: "octop-company-tts",
+                    name: t("companion.modelServiceCompany"),
+                    kind: "openai",
+                    capability: "tts",
+                    description: active.company_models.tts,
+                    free: false,
+                    requires_key: false,
+                  },
+                  "tts",
+                )}
               {ttsPresets.map((p) => renderPresetCard(p, "tts"))}
             </div>
           </section>

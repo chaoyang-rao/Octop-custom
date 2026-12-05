@@ -36,6 +36,7 @@ import {
   type NavSection,
 } from "./sidebarNav";
 import { sectionsFromLayout, type SidebarNavLayout } from "./sidebarNavLayout";
+import { playNavGlyphOnFocus, playNavGlyphOnPointer } from "./sidebarNavIcons";
 import SidebarNavCustomizer from "./SidebarNavCustomizer";
 import styles from "./Sidebar.module.less";
 import { typeSize } from "../utils/mobileTypeScale";
@@ -121,7 +122,7 @@ interface SidebarProps {
   onToggle: () => void;
   isMobile?: boolean;
   fixedRail?: boolean;
-  brandInHistoryRail?: boolean;
+  sharedChatHeader?: boolean;
 }
 
 function NavItemButton({
@@ -176,6 +177,9 @@ function NavItemButton({
       <button
         type="button"
         className={styles.navItemMain}
+        aria-current={active ? "page" : undefined}
+        onPointerEnter={isMobile ? undefined : playNavGlyphOnPointer}
+        onFocus={isMobile ? undefined : playNavGlyphOnFocus}
         onClick={() => onNavigate(item.path)}
         style={{
           color: active
@@ -187,10 +191,9 @@ function NavItemButton({
         }}
       >
         <span
+          className={styles.navIcon}
+          aria-hidden="true"
           style={{
-            flexShrink: 0,
-            display: "flex",
-            alignItems: "center",
             color: active
               ? "var(--fn-sidebar-item-active-text)"
               : "var(--fn-text-tertiary)",
@@ -396,7 +399,7 @@ export default function Sidebar({
   onToggle,
   isMobile,
   fixedRail = false,
-  brandInHistoryRail = false,
+  sharedChatHeader = false,
 }: SidebarProps) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -816,7 +819,7 @@ export default function Sidebar({
     <div
       className={cx(
         fixedRail && styles.fixedNavRail,
-        fixedRail && brandInHistoryRail && styles.sharedTopRail,
+        fixedRail && sharedChatHeader && styles.sharedTopRail,
       )}
       style={{
         width: fixedRail
@@ -845,21 +848,20 @@ export default function Sidebar({
       }}
     >
       {fixedRail && (
-        <div className={styles.windowControlRow} aria-hidden="true" />
-      )}
-      {(!fixedRail || !brandInHistoryRail) && (
         <div
-          className={cx(styles.sidebarBrand, DESKTOP_DRAG_REGION_CLASS)}
+          className={cx(styles.windowControlRow, DESKTOP_DRAG_REGION_CLASS)}
+          aria-hidden="true"
+        />
+      )}
+      {!fixedRail && (
+        <div
+          className={DESKTOP_DRAG_REGION_CLASS}
           style={{
             display: "flex",
             alignItems: "center",
             gap: 6,
             minWidth: 0,
-            padding: fixedRail
-              ? "5px 0"
-              : isRailCollapsed
-              ? "12px 0"
-              : "14px 14px 10px",
+            padding: isRailCollapsed ? "12px 0" : "14px 14px 10px",
             justifyContent: isRailCollapsed ? "center" : "flex-start",
             flexShrink: 0,
           }}

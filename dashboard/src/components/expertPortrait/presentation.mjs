@@ -44,6 +44,23 @@ export function portraitFor(seed, avatars) {
     color: FALLBACK_HUES[Math.floor(n / SHAPES.length) % FALLBACK_HUES.length],
   };
 }
+export function resolveExpertPortraitFace(
+  member,
+  avatars,
+  primary = isPrimary(member),
+) {
+  if (primary) return primaryFace;
+  const choice = member?.avatar_shape
+    ? { shape: member.avatar_shape, color: member.avatar_color }
+    : member?.config?.avatar;
+  if (SHAPES.includes(choice?.shape))
+    return {
+      shape: choice.shape,
+      color: avatars.validColor(choice.color) ? choice.color : "black",
+    };
+  return portraitFor(member?.icon_url || member?.agent_id, avatars);
+}
+
 export function createExpertPresentation({
   React,
   avatars,
@@ -51,17 +68,6 @@ export function createExpertPresentation({
   usePrimaryLabels,
 }) {
   const h = React.createElement;
-  function memberFace(member) {
-    const choice = member?.avatar_shape
-      ? { shape: member.avatar_shape, color: member.avatar_color }
-      : member?.config?.avatar;
-    if (SHAPES.includes(choice?.shape))
-      return {
-        shape: choice.shape,
-        color: avatars.validColor(choice.color) ? choice.color : "black",
-      };
-    return portraitFor(member?.icon_url || member?.agent_id, avatars);
-  }
   function TeamPortrait({
     members = [],
     size = 48,
@@ -116,7 +122,7 @@ export function createExpertPresentation({
         const face =
           typeof member === "string"
             ? portraitFor(member, avatars)
-            : memberFace(member);
+            : resolveExpertPortraitFace(member, avatars);
         const primary = isPrimary(member);
         return h(
           "span",
@@ -133,7 +139,7 @@ export function createExpertPresentation({
             },
           },
           avatars.renderAvatar({
-            ...(primary ? primaryFace : face),
+            ...face,
             size: faceSize,
             motion: index === animatedIndex ? motion : "idle",
             className: primary ? "octop-primary-face" : undefined,
@@ -184,10 +190,10 @@ export function createExpertPresentation({
         primaryId: agent?.primary_agent_id,
       });
     const face = agent
-      ? memberFace(agent)
+      ? resolveExpertPortraitFace(agent, avatars, primary)
       : portraitFor(iconUrl || iconName, avatars);
     const portrait = avatars.renderAvatar({
-      ...(primary ? primaryFace : face),
+      ...face,
       size,
       motion: activity,
       className: primary ? `octop-primary-face ${className || ""}` : className,

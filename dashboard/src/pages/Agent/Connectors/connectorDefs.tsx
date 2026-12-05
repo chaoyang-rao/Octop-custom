@@ -2,6 +2,17 @@ import { Cable, Mail } from "lucide-react";
 
 import { getConnectorLogo } from "../../../assets/connectors";
 import type { ConnectorCatalogEntry } from "../../../api/modules/connectors";
+import {
+  BookOpen,
+  ClipboardCheck,
+  FileText,
+  HardDrive,
+  ListTodo,
+  Play,
+  Route,
+  Waypoints,
+  type LucideIcon,
+} from "../../../components/arcIcons";
 import styles from "./index.module.less";
 
 export const MAIL_PROVIDERS = [
@@ -52,6 +63,25 @@ export function connectorAccent(
   entry: Pick<ConnectorCatalogEntry, "kind" | "color">,
 ): string {
   return entry.color || "#1677ff";
+}
+
+const connectorCategoryIcons: Partial<Record<string, LucideIcon>> = {
+  knowledge: BookOpen,
+  media: Play,
+  office: FileText,
+  productivity: ListTodo,
+  professional: ClipboardCheck,
+  self_hosted: HardDrive,
+  travel: Route,
+};
+
+export function ConnectorCardIcon({ category }: { category?: string }) {
+  const Icon = connectorCategoryIcons[category ?? ""] ?? Waypoints;
+  return (
+    <span className={styles.connectorCardIcon} aria-hidden>
+      <Icon size={20} />
+    </span>
+  );
 }
 
 export function ConnectorLogo({

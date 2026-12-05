@@ -4,6 +4,10 @@ import { providerApi } from "../../../api/modules/provider";
 import { preferencesApi } from "../../../api/modules/preferences";
 import { octopThreadsApi } from "../../../api/modules/octopThreads";
 import {
+  DEPARTMENT_MEETINGS_REF,
+  meetingKnowledgeApi,
+} from "../../../api/modules/meetingKnowledge";
+import {
   knowledgeBasesApi,
   type KnowledgeBase,
   type KnowledgeCapability,
@@ -431,27 +435,47 @@ export function useChatComposerResources(
     const loadBases = (): Promise<KnowledgeBase[]> =>
       knowledgeBasesApi.list(resolvedAgentId);
 
-    void loadCapability()
-      .then((capability) => {
+    const onlineLibrary =
+      remoteBridge || currentUserId == null
+        ? Promise.resolve(undefined)
+        : meetingKnowledgeApi.access().catch(() => undefined);
+    const localLibraries = loadCapability()
+      .then((capability) => (capability.usable ? loadBases() : undefined))
+      .catch(() => undefined);
+    void Promise.all([localLibraries, onlineLibrary]).then(
+      ([local, online]) => {
         if (cancelled) return;
-        if (!capability.usable) {
+        const serverBase: KnowledgeBase | undefined =
+          online?.enabled && online.name
+            ? {
+                id: DEPARTMENT_MEETINGS_REF,
+                name: online.name,
+                description: "",
+                owner_user_id: 0,
+                default_open: false,
+                shared: false,
+                icon_name: "",
+                embedding_model: "",
+                embedding_dim: 0,
+                doc_count: 0,
+                max_documents: 0,
+                created_at: 0,
+                updated_at: 0,
+              }
+            : undefined;
+        if (!local && !serverBase) {
           if (pendingId) consumePendingAttachKnowledgeBaseId();
           knowledgeCatalogRef.current = null;
           setChatKnowledgeBases(undefined);
           setSelectedKnowledgeBaseIds([]);
           return;
         }
-        return loadBases().then((bases) => {
-          if (cancelled) return;
-          applyKnowledgeBases(bases, true);
-        });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        if (knowledgeCatalogRef.current?.agentId !== agentKey) {
-          setChatKnowledgeBases(undefined);
-        }
-      });
+        applyKnowledgeBases(
+          [...(serverBase ? [serverBase] : []), ...(local ?? [])],
+          true,
+        );
+      },
+    );
     return () => {
       cancelled = true;
     };

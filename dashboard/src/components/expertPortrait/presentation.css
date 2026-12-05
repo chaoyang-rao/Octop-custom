@@ -159,12 +159,12 @@
   min-height: 48px;
 }
 
-.octop-primary-face {
+:root {
   --octop-primary-body: #000;
   --octop-primary-eye: #fff;
 }
 
-html[data-theme="dark"] .octop-primary-face {
+html[data-theme="dark"] {
   --octop-primary-body: #fff;
   --octop-primary-eye: #000;
 }

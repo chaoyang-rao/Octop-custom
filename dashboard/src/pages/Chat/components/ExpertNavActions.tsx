@@ -1,8 +1,10 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Dropdown } from "antd";
 import type { MenuProps } from "antd";
 import {
   Eye,
+  Archive,
   EyeOff,
   MessageSquarePlus,
   MoreVertical,
@@ -10,6 +12,7 @@ import {
   PinOff,
 } from "../../../components/arcIcons";
 import styles from "../index.module.less";
+import ExpertSessionArchiveModal from "./ExpertSessionArchiveModal";
 
 /** Small pin shown on a pinned expert row. The action itself stays in the menu. */
 export function ExpertPinMark({ pinned }: { pinned: boolean }) {
@@ -30,6 +33,7 @@ export default function ExpertNavActions({
   onNewChat,
   onHide,
   onUnhide,
+  agentId,
 }: {
   variant: "classic" | "minimal";
   pinned: boolean;
@@ -37,8 +41,10 @@ export default function ExpertNavActions({
   onNewChat: () => void;
   onHide?: () => void;
   onUnhide?: () => void;
+  agentId?: string;
 }) {
   const { t } = useTranslation();
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const moreClass =
     variant === "minimal" ? styles.minimalAgentMoreBtn : styles.agentMoreBtn;
   const newChatClass =
@@ -56,6 +62,16 @@ export default function ExpertNavActions({
       },
     },
   ];
+  if (agentId)
+    items.push({
+      key: "archive-sessions",
+      icon: <Archive size={14} />,
+      label: t("conversationLibrary.batchArchive"),
+      onClick: ({ domEvent }) => {
+        domEvent.stopPropagation();
+        setArchiveOpen(true);
+      },
+    });
   if (onHide) {
     items.push({
       key: "hide",
@@ -106,6 +122,13 @@ export default function ExpertNavActions({
           <MoreVertical size={14} strokeWidth={2} aria-hidden />
         </button>
       </Dropdown>
+      {agentId && archiveOpen && (
+        <ExpertSessionArchiveModal
+          agentId={agentId}
+          open
+          onClose={() => setArchiveOpen(false)}
+        />
+      )}
     </span>
   );
 }

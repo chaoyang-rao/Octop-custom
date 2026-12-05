@@ -29,6 +29,15 @@ vi.mock("../../components/expertPortrait", () => ({
 vi.mock("../../hooks/useServerTimezone", () => ({
   useServerTimezone: () => "Asia/Shanghai",
 }));
+vi.mock("../../api/modules/trajectory", () => ({
+  trajectoryApi: {
+    history: vi.fn(async () => ({
+      events: [],
+      has_more: false,
+      next_before_seq: null,
+    })),
+  },
+}));
 vi.mock("../../api/modules/tasks", () => ({
   taskQueueApi: {
     list: vi.fn(),

@@ -13,6 +13,70 @@ from octop.i18n import tr
 from octop.infra.agents.middleware.response_policy import ResponsePolicyMiddleware
 
 
+def test_current_meeting_archive_evidence_reaches_model_without_rewriting_user_text():
+    message = HumanMessage(
+        "我刚刚开的会议，你有转写吗",
+        additional_kwargs={
+            "octop_feishu_meeting_evidence": [
+                {
+                    "meeting_id": "7715263934937811914",
+                    "status": "ended",
+                    "transcript_updates": 68,
+                    "transcript_path": "inbound/feishu-meetings/test/transcript.txt",
+                }
+            ]
+        },
+    )
+    request = ModelRequest(model=SimpleNamespace(), messages=[message], tools=[])
+    handler = MagicMock(return_value=ModelResponse(result=[]))
+    ResponsePolicyMiddleware(locale="zh", feishu_meetings=lambda: True).wrap_model_call(
+        request, handler
+    )
+    prepared = handler.call_args.args[0]
+    assert "7715263934937811914" in prepared.system_message.text
+    assert "inbound/feishu-meetings/test/transcript.txt" in prepared.system_message.text
+    assert prepared.messages == [message] and prepared.tools == []
+    assert message.text == "我刚刚开的会议，你有转写吗"
+
+
+def test_past_meeting_evidence_is_not_attached_to_an_unrelated_current_message():
+    old = HumanMessage(
+        "会议",
+        additional_kwargs={
+            "octop_feishu_meeting_evidence": [{"meeting_id": "old-private-meeting"}]
+        },
+    )
+    request = ModelRequest(model=SimpleNamespace(), messages=[old, HumanMessage("你好")], tools=[])
+    handler = MagicMock(return_value=ModelResponse(result=[]))
+    ResponsePolicyMiddleware(locale="zh", feishu_meetings=lambda: True).wrap_model_call(
+        request, handler
+    )
+    assert "old-private-meeting" not in handler.call_args.args[0].system_message.text
+
+
+def test_meeting_evidence_survives_a_memory_rewritten_current_message():
+    original = HumanMessage(
+        "刚才的会议有转写吗",
+        id="current",
+        additional_kwargs={
+            "octop_feishu_meeting_evidence": [
+                {"meeting_id": "actual-captured-meeting", "status": "ended"}
+            ]
+        },
+    )
+    rewritten = HumanMessage(
+        "刚才的会议有转写吗\n\n<memory-context>legacy minutes</memory-context>", id="current"
+    )
+    request = ModelRequest(
+        model=SimpleNamespace(), messages=[rewritten], state={"messages": [original]}, tools=[]
+    )
+    handler = MagicMock(return_value=ModelResponse(result=[]))
+    ResponsePolicyMiddleware(locale="zh", feishu_meetings=lambda: True).wrap_model_call(
+        request, handler
+    )
+    assert "actual-captured-meeting" in handler.call_args.args[0].system_message.text
+
+
 @pytest.mark.parametrize("locale", ["zh", "en"])
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.asyncio

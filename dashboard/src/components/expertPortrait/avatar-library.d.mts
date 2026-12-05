@@ -11,6 +11,7 @@ export const SHAPES: readonly {
   motion: string;
 }[];
 export const COLORS: readonly { id: string; name: string; hex: string }[];
+export function getColor(id: string): (typeof COLORS)[number];
 export const VIEWBOXES: Readonly<Record<string, string>>;
 export function avatarFrame(
   shape: string,

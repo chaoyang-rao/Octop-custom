@@ -26,6 +26,7 @@ import {
   Segmented,
   Select,
   Spin,
+  Space,
   Switch,
   Tag,
   Tooltip,
@@ -105,6 +106,8 @@ import { useIsMobile } from "../../hooks/useIsMobile";
 import { useListPanelCollapsed } from "../../hooks/useListPanelCollapsed";
 import { useServerTimezone } from "../../hooks/useServerTimezone";
 import PageShell from "../../layouts/PageShell";
+import MeetingRemoteLibrary from "./MeetingRemoteLibrary";
+import MeetingVaultAccess from "./MeetingVaultAccess";
 import { apiErrorMessage, isNotFoundApiError } from "../../utils/apiError";
 import { saveBlobAsFile } from "../../utils/saveBlobAsFile";
 import { createDetailRequestGate } from "../../utils/detailRequestGate";
@@ -2109,11 +2112,15 @@ export default function KnowledgeBasesPage() {
       subtitle={t("knowledgeBases.subtitle")}
       fill
       actions={
-        canConfigureKb ? (
-          <Button icon={<Settings size={15} />} onClick={openSettings}>
-            {t("knowledgeBases.settingsTitle")}
-          </Button>
-        ) : undefined
+        <Space wrap>
+          <MeetingRemoteLibrary />
+          <MeetingVaultAccess />
+          {canConfigureKb ? (
+            <Button icon={<Settings size={15} />} onClick={openSettings}>
+              {t("knowledgeBases.settingsTitle")}
+            </Button>
+          ) : undefined}
+        </Space>
       }
     >
       {loading ? (

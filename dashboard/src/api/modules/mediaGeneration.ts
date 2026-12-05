@@ -39,6 +39,7 @@ export interface MediaProviderInput {
 }
 
 export interface MediaGenerationSettings {
+  company_models?: Partial<Record<"image" | "video", string>> | null;
   enabled: boolean;
   providers: MediaProviderSettings[];
   default_image_provider: string | null;

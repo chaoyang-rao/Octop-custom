@@ -19,6 +19,7 @@ from octop.infra.enterprise_resources.models import (
     ResourceSnapshot,
     StrictModel,
 )
+from octop.infra.enterprise_resources.starter_experts import create_starter_drafts
 from octop.infra.errors import ErrorCode
 from octop.infra.users.identity import User
 
@@ -28,6 +29,19 @@ class ResourceRoute(_CatalogRoute):
 
 
 router = APIRouter(route_class=ResourceRoute)
+
+
+@router.post(
+    "/enterprise/resources/admin/starter-experts",
+    response_model=ResourceAdminState,
+    summary="Prepare the operations, training and meeting expert drafts",
+    description="Administrator only. Adds missing disabled drafts without replacing existing resources, publishing, or changing member access.",
+)
+async def starter_experts(
+    response: Response, user: User = Depends(current_user), server: Any = Depends(get_server)
+) -> ResourceAdminState:
+    _no_store(response)
+    return await asyncio.to_thread(create_starter_drafts, ResourceCatalog(server), user)
 
 
 class ExpectedVersion(StrictModel):

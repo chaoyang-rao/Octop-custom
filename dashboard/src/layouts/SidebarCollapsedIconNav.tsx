@@ -3,6 +3,7 @@ import { Tooltip } from "antd";
 import cx from "classnames";
 import { prefetchRoute } from "../routes/prefetch";
 import type { NavItem } from "./sidebarNav";
+import { playNavGlyphOnFocus, playNavGlyphOnPointer } from "./sidebarNavIcons";
 import styles from "./Sidebar.module.less";
 
 export default function SidebarCollapsedIconNav({
@@ -44,10 +45,14 @@ export default function SidebarCollapsedIconNav({
               className={styles.collapsedNavButton}
               aria-label={t(item.labelKey)}
               aria-current={active ? "page" : undefined}
+              onPointerEnter={playNavGlyphOnPointer}
+              onFocus={playNavGlyphOnFocus}
               onClick={() => onNavigate(item.path)}
               onMouseEnter={() => prefetchRoute(item.path)}
             >
-              {item.icon}
+              <span className={styles.navIcon} aria-hidden="true">
+                {item.icon}
+              </span>
               {showUpdateBadge ? (
                 <span
                   className={cx(

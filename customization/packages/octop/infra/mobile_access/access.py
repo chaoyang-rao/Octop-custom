@@ -45,6 +45,7 @@ def authorize_device_path(session: DeviceSession, path: str, method: str) -> Non
                     path
                     in {
                         "/api/enterprise/session",
+                        "/api/enterprise/meeting-knowledge/access",
                         "/api/enterprise/mcp/catalog",
                         "/api/enterprise/resources/catalog",
                         "/api/enterprise/client-updates/catalog",
@@ -59,6 +60,12 @@ def authorize_device_path(session: DeviceSession, path: str, method: str) -> Non
                         "/api/enterprise/companion/inference/v1/models",
                     }
                     or bool(re.fullmatch(r"/api/enterprise/resources/bundles/[0-9a-f]{64}", path))
+                    or bool(
+                        re.fullmatch(
+                            r"/api/enterprise/companion/inference/v1/tasks/[A-Za-z0-9_=-]{1,2048}",
+                            path,
+                        )
+                    )
                     or bool(
                         re.fullmatch(
                             r"/api/enterprise/mcp/accounts/(?:aftersales-quality|quota-workbench)",
@@ -87,8 +94,17 @@ def authorize_device_path(session: DeviceSession, path: str, method: str) -> Non
                     "/api/enterprise/im/feishu/verify",
                     "/api/enterprise/client-updates/report",
                     "/api/enterprise/feedback",
+                    "/api/enterprise/meeting-knowledge/transcripts",
+                    "/api/enterprise/meeting-knowledge/search",
+                    "/api/enterprise/meeting-knowledge/vault-token",
+                    "/api/enterprise/meeting-knowledge/vault-token/revoke",
                     "/api/enterprise/companion/inference/v1/chat/completions",
                     "/api/enterprise/companion/inference/v1/responses",
+                    "/api/enterprise/companion/inference/v1/embeddings",
+                    "/api/enterprise/companion/inference/v1/images/generations",
+                    "/api/enterprise/companion/inference/v1/services/aigc/video-generation/video-synthesis",
+                    "/api/enterprise/companion/inference/v1/audio/speech",
+                    "/api/enterprise/companion/inference/v1/audio/transcriptions",
                 }
             )
         ):

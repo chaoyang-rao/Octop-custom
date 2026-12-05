@@ -14,7 +14,8 @@ from octop.infra.gateway.slash.dispatcher import SlashDispatcher
 
 
 @pytest.mark.asyncio
-async def test_im_call_merges_default_open_mcp_servers() -> None:
+@pytest.mark.parametrize("with_meeting_evidence", [False, True])
+async def test_im_call_merges_default_open_mcp_servers(with_meeting_evidence: bool) -> None:
     captured: dict[str, object] = {}
 
     async def fake_project_stream(_mgr, _aid, request, **_kwargs):
@@ -62,6 +63,18 @@ async def test_im_call_merges_default_open_mcp_servers() -> None:
         channel_subject=ChannelSubject(subject_id="u1"),
         content=[TextContent(text="hello")],
     )
+    if with_meeting_evidence:
+        msg.metadata.update(
+            chat_type="p2p",
+            feishu_meeting_evidence=[
+                {
+                    "meeting_id": "123",
+                    "status": "ended",
+                    "transcript_updates": 68,
+                    "transcript_key": "feishu-meetings/app/inviter/123/transcript.txt",
+                }
+            ],
+        )
 
     with patch(
         "octop.infra.gateway.process.processor.project_stream",
@@ -75,6 +88,13 @@ async def test_im_call_merges_default_open_mcp_servers() -> None:
     )
     agent_manager.prepare_chat_mcp.assert_awaited_once()
     assert captured["request"]["mcp_servers"] == ["docs__1"]
+    if with_meeting_evidence:
+        user = captured["request"]["messages"][0]
+        evidence = user.additional_kwargs["octop_feishu_meeting_evidence"][0]
+        assert evidence["transcript_path"].endswith(
+            "/inbound/feishu-meetings/app/inviter/123/transcript.txt"
+        )
+        assert user.text == "hello"
 
 
 @pytest.mark.asyncio

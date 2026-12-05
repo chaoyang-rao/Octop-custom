@@ -516,6 +516,29 @@ class EnterpriseClient:
         snapshot = await self._remote("GET", CENTER_PATH + "/mcp/catalog", token=state["token"])
         return str(state["subject"]), snapshot
 
+    async def submit_meeting_record(self, user: User, body: dict[str, Any]) -> dict[str, Any]:
+        """Send captured meeting data using this member's revocable identity grant."""
+        await self.authorize(user, force=True)
+        state = await asyncio.to_thread(self._state, user.id)
+        return await self._remote(
+            "POST", CENTER_PATH + "/meeting-knowledge/transcripts", token=state["token"], body=body
+        )
+
+    async def meeting_vault_request(
+        self, user: User, operation: str, body: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        method, path = {
+            "access": ("GET", "/access"),
+            "token": ("POST", "/vault-token"),
+            "revoke": ("POST", "/vault-token/revoke"),
+            "search": ("POST", "/search"),
+        }[operation]
+        await self.authorize(user, force=True)
+        state = await asyncio.to_thread(self._state, user.id)
+        return await self._remote(
+            method, CENTER_PATH + "/meeting-knowledge" + path, token=state["token"], body=body
+        )
+
     async def fetch_resource_catalog(self, user: User) -> tuple[str, dict[str, Any]]:
         current = await self.authorize(user, force=True)
         if not any(user_has_permission(current, key) for key in ("experts", "skills")):

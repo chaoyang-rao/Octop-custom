@@ -24,6 +24,7 @@ export interface VoiceProviderRow {
 }
 
 export interface ActiveVoice {
+  company_models?: Partial<Record<"stt" | "tts", string>>;
   stt: string;
   tts: string;
   /** True when the active STT provider streams results over WebSocket. */

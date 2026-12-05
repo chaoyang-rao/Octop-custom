@@ -9,7 +9,11 @@ import { useAgent } from "../../context/AgentContext";
 import "./avatars.css";
 import "./presentation.css";
 import "./integration.css";
-export { randomAvatar, primaryExpertForTeam } from "./presentation.mjs";
+export {
+  randomAvatar,
+  primaryExpertForTeam,
+  resolveExpertPortraitFace,
+} from "./presentation.mjs";
 export const avatarUi = createExpertAvatars({ React });
 function usePrimaryLabels() {
   const { t } = useTranslation();

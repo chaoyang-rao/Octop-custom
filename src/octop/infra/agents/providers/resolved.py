@@ -23,7 +23,9 @@ def _provider_extra(provider: Any) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def list_resolved_models(providers: list[Any]) -> list[dict[str, Any]]:
+def list_resolved_models(
+    providers: list[Any], *, user_id: int | None = None
+) -> list[dict[str, Any]]:
     """Return chat-eligible enabled models for providers with credentials.
 
     Embedding-only models (``embedding: true`` / ``task: embedding`` / ONNX
@@ -32,6 +34,11 @@ def list_resolved_models(providers: list[Any]) -> list[dict[str, Any]]:
     """
     resolved: list[dict[str, Any]] = []
     for provider in providers:
+        if user_id is not None:
+            from octop.infra.users.groups import managed_model_owner_allowed
+
+            if not managed_model_owner_allowed(provider, user_id):
+                continue
         if not provider.enabled or not provider.api_key:
             continue
         provider_name = str(getattr(provider, "name", "") or "")

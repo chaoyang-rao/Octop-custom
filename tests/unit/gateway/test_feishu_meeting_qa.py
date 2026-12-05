@@ -12,11 +12,140 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from octop_gateway.channels.feishu import FeishuChannel, FeishuConfig
 from octop_gateway.channels.feishu_meetings import FeishuMeetingRuntime
+from octop_gateway.media import MediaBackend
 from octop_gateway.models import ChannelSubject, FileContent, MessageEvent
 
 
 async def _noop(message):
     yield MessageEvent.completed()
+
+
+class _ArchiveBackend(MediaBackend):
+    def __init__(self):
+        self.files = {}
+
+    async def save(self, data, key):
+        self.files[key] = data
+
+    async def read(self, key):
+        if key not in self.files:
+            raise FileNotFoundError(key)
+        return self.files[key]
+
+    async def exists(self, key):
+        return key in self.files
+
+
+def _meeting_query(channel, sender="ou_inviter"):
+    return channel.parse_inbound(
+        {
+            "message_id": "query",
+            "chat_id": "oc_private",
+            "chat_type": "p2p",
+            "message_type": "text",
+            "content": json.dumps({"text": "我刚刚开的会议，你有转写吗"}),
+            "sender": {"sender_id": sender},
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_received_transcript_survives_end_and_channel_restart(channel):
+    backend = _ArchiveBackend()
+    channel.set_media_backend(backend)
+    session = _session(channel)
+    lines = [_event(f"第{i}句原文", key=str(i)) for i in range(70)]
+    lines.append(_event("第0句修订原文", key="0"))
+    ended = {
+        "payload": {
+            "meeting": {"id": session.meeting_id},
+            "participant_left_items": [{"leave_reason": 2}],
+        }
+    }
+    _http(channel, {"code": 0, "data": {"events": lines}}, {"code": 0, "data": {"events": [ended]}})
+    assert await channel._meetings.poll_once(session)
+    assert not await channel._meetings.poll_once(session)
+    restarted = FeishuChannel(_noop, FeishuConfig(app_id="qa-test-app", app_secret="test"))
+    restarted.set_media_backend(backend)
+    query = _meeting_query(restarted)
+    await restarted._preprocess_inbound(query)
+    evidence = query.metadata.get("feishu_meeting_evidence")
+    assert evidence and evidence[0]["meeting_id"] == session.meeting_id
+    assert evidence[0]["status"] == "ended" and evidence[0]["sentence_count"] == 70
+    transcript = (await backend.read(evidence[0]["transcript_key"])).decode()
+    assert "第0句修订原文" in transcript and "第69句原文" in transcript
+    assert "第0句原文" not in transcript
+
+
+@pytest.mark.asyncio
+async def test_meeting_archive_is_not_visible_to_another_sender_or_app(channel):
+    backend = _ArchiveBackend()
+    channel.set_media_backend(backend)
+    session = _session(channel)
+    _http(channel, {"code": 0, "data": {"events": [_event("实际转写")]}})
+    await channel._meetings.poll_once(session)
+    other_sender = _meeting_query(channel, "ou_other")
+    await channel._preprocess_inbound(other_sender)
+    assert not other_sender.metadata.get("feishu_meeting_evidence")
+    other_app = FeishuChannel(_noop, FeishuConfig(app_id="another-app", app_secret="test"))
+    other_app.set_media_backend(backend)
+    query = _meeting_query(other_app)
+    await other_app._preprocess_inbound(query)
+    assert not query.metadata.get("feishu_meeting_evidence")
+
+
+@pytest.mark.asyncio
+async def test_rejoining_same_meeting_preserves_earlier_received_lines(channel):
+    backend = _ArchiveBackend()
+    channel.set_media_backend(backend)
+    first = _session(channel)
+    _http(channel, {"code": 0, "data": {"events": [_event("重启前的原文", key="before")]}})
+    await channel._meetings.poll_once(first)
+    channel._meetings.end(first.meeting_id)
+    second = _session(channel)
+    _http(channel, {"code": 0, "data": {"events": [_event("重启后的原文", key="after")]}})
+    await channel._meetings.poll_once(second)
+    query = _meeting_query(channel)
+    await channel._preprocess_inbound(query)
+    entry = query.metadata["feishu_meeting_evidence"][0]
+    transcript = (await backend.read(entry["transcript_key"])).decode()
+    assert entry["sentence_count"] == 2
+    assert "重启前的原文" in transcript and "重启后的原文" in transcript
+
+
+@pytest.mark.asyncio
+async def test_storage_failure_does_not_stop_receiving_or_claim_a_saved_transcript(channel):
+    backend = _ArchiveBackend()
+    backend.save = AsyncMock(side_effect=OSError("disk unavailable"))
+    channel.set_media_backend(backend)
+    session = _session(channel)
+    _http(channel, {"code": 0, "data": {"events": [_event("真实收到的文字")]}})
+    assert await channel._meetings.poll_once(session)
+    query = _meeting_query(channel)
+    await channel._preprocess_inbound(query)
+    evidence = query.metadata["feishu_meeting_evidence"][0]
+    assert evidence["admitted"] and evidence["transcript_updates"] == 1
+    assert not evidence["saved"] and "transcript_key" not in evidence
+    assert not session.closed
+
+
+@pytest.mark.asyncio
+async def test_final_packet_keeps_received_text_without_starting_a_late_answer(channel):
+    backend = _ArchiveBackend()
+    channel.set_media_backend(backend)
+    session = _session(channel)
+    event = _event("小通，这是最后一句", key="last")
+    event["payload"]["meeting"].update(
+        start_time=str(int(time.time()) - 60), end_time=str(int(time.time()) - 1)
+    )
+    _http(channel, {"code": 0, "data": {"events": [event]}})
+    assert not await channel._meetings.poll_once(session)
+    query = _meeting_query(channel)
+    await channel._preprocess_inbound(query)
+    entry = query.metadata["feishu_meeting_evidence"][0]
+    assert entry["status"] == "ended" and entry["sentence_count"] == 1
+    assert "这是最后一句" in (await backend.read(entry["transcript_key"])).decode()
+    channel._enqueue_callback.assert_not_called()
 
 
 @pytest.fixture
@@ -350,6 +479,35 @@ async def test_reinvite_can_attach_only_after_application_identity_read_succeeds
     assert await channel._meetings.attach_if_present(mid, "ou_inviter") is True
     assert mid in channel._meetings.sessions
     assert http.get.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end_offset,expected", [(0, True), (20, False)])
+async def test_reinvite_uses_the_same_meeting_end_rule_as_live_polling(
+    channel, end_offset, expected
+):
+    stamp = int(time.time()) - 30
+    _http(
+        channel,
+        {
+            "code": 0,
+            "data": {
+                "events": [
+                    {
+                        "payload": {
+                            "meeting": {
+                                "id": "11111111111111111",
+                                "start_time": str(stamp),
+                                "end_time": str(stamp + end_offset),
+                            }
+                        }
+                    }
+                ]
+            },
+        },
+    )
+    channel._meetings._poll = AsyncMock()
+    assert await channel._meetings.attach_if_present("11111111111111111", "ou_inviter") is expected
 
 
 @pytest.mark.asyncio

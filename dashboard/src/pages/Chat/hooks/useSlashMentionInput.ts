@@ -28,6 +28,7 @@ import {
   skillComposerToken,
 } from "../utils/skillSlash";
 import { useWorkspaceFileMention } from "./useWorkspaceFileMention";
+import type { KnowledgeBase } from "../../../api/modules/knowledgeBases";
 
 export type SlashMenuItem = {
   command: string;
@@ -58,6 +59,9 @@ interface UseSlashMentionInputParams {
   availableSubagents?: AgentSubagentSummary[];
   agentId?: string | null;
   selectedConnectors: string[];
+  availableKnowledgeBases?: KnowledgeBase[];
+  selectedKnowledgeBaseIds?: string[];
+  onKnowledgeBaseIdsChange?: (ids: string[]) => void;
   onConnectorsChange?: (names: string[]) => void;
   onSend: (text: string) => void;
   onNewChat: () => void;
@@ -81,6 +85,9 @@ export function useSlashMentionInput({
   availableSubagents = [],
   agentId,
   selectedConnectors,
+  availableKnowledgeBases,
+  selectedKnowledgeBaseIds,
+  onKnowledgeBaseIdsChange,
   onConnectorsChange,
   onSend,
   onNewChat,
@@ -126,7 +133,10 @@ export function useSlashMentionInput({
         mentionAgents,
         availableSubagents,
         mentionFiles,
-        { filesFirst: isPathLikeMentionQuery(mentionQuery) },
+        {
+          filesFirst: isPathLikeMentionQuery(mentionQuery),
+          knowledgeBases: availableKnowledgeBases,
+        },
       ),
     [
       mentionQuery,
@@ -134,6 +144,7 @@ export function useSlashMentionInput({
       mentionAgents,
       availableSubagents,
       mentionFiles,
+      availableKnowledgeBases,
     ],
   );
 
@@ -331,6 +342,11 @@ export function useSlashMentionInput({
       const before = text.slice(0, mentionAtIndex);
       const after = text.slice(mentionAtIndex + mentionQuery.length + 1);
       setText(`${before}${after}`.trimStart());
+      if (pick.kind === "knowledge" && onKnowledgeBaseIdsChange) {
+        onKnowledgeBaseIdsChange([
+          ...new Set([...(selectedKnowledgeBaseIds ?? []), pick.id]),
+        ]);
+      }
       if (pick.kind === "connector" && onConnectorsChange) {
         onConnectorsChange(
           selectedConnectors.includes(pick.name)
@@ -346,6 +362,8 @@ export function useSlashMentionInput({
       mentionQuery,
       setText,
       onConnectorsChange,
+      onKnowledgeBaseIdsChange,
+      selectedKnowledgeBaseIds,
       selectedConnectors,
       textareaRef,
       focusAt,

@@ -202,12 +202,13 @@ async def test_chat_device_can_read_voice_capability_and_transcribe_but_not_mana
     app, *_ = app_server
     fake = SimpleNamespace(
         get_active=lambda: {"stt": "fixture", "tts": "fixture"},
+        managed_models=lambda: {},
         realtime_stt_config=lambda: None,
         transcribe=AsyncMock(
             return_value=SimpleNamespace(text="fixture transcript", confidence=1.0)
         ),
     )
-    monkeypatch.setattr(voice, "_voice_manager", lambda server: fake)
+    monkeypatch.setattr(voice, "_voice_manager", lambda server, user=None: fake)
     app.include_router(voice.router, prefix="/api/voice")
     app.include_router(voice.admin_router, prefix="/api/admin/voice/providers")
     _, result = await paired(service, ["chat"])

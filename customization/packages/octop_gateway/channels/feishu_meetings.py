@@ -10,13 +10,14 @@ import logging
 import re
 import time
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, ClassVar
 from weakref import WeakValueDictionary
 
 import aiohttp
 
+from octop_gateway.channels.feishu_transcripts import MeetingTranscriptArchive
 from octop_gateway.models import ChannelSubject, InboundMessage, MessageEventType, TextContent
 from octop_gateway.utils import close_event_stream
 
@@ -48,6 +49,11 @@ def _timestamp(value: Any) -> float:
             return 0.0
 
 
+def _meeting_has_ended(meeting: dict[str, Any]) -> bool:
+    start = _timestamp(meeting.get("start_time"))
+    return start > 0 and _timestamp(meeting.get("end_time")) > start
+
+
 @dataclass
 class MeetingLine:
     key: str
@@ -76,6 +82,14 @@ class MeetingSession:
     failure_notified: bool = False
     transcript_updates: int = 0
     waiting_logged: bool = False
+    transcript: OrderedDict[str, MeetingLine] = field(default_factory=OrderedDict)
+    archive_loaded: bool = False
+    revision: int = 1
+    saved_revision: int = 0
+    first_joined_at: float = 0.0
+    meeting_started_at: float = 0.0
+    stopped_at: float = 0.0
+    end_reason: str = ""
 
 
 class FeishuMeetingRuntime:
@@ -86,6 +100,9 @@ class FeishuMeetingRuntime:
     def __init__(self, channel: FeishuChannel) -> None:
         self.channel = channel
         self.sessions: dict[str, MeetingSession] = {}
+        self._archive = MeetingTranscriptArchive(channel._config.app_id)
+        self._archive_lock = asyncio.Lock()
+        self._poll_tasks: set[asyncio.Task[None]] = set()
 
     def has_owner(self, meeting_id: str) -> bool:
         return (self.channel._config.app_id, meeting_id) in self._owners
@@ -102,6 +119,8 @@ class FeishuMeetingRuntime:
         self._owners[key] = self
         if poll:
             session.task = asyncio.create_task(self._poll(session), name=f"feishu-meeting-{meeting_id}")
+            self._poll_tasks.add(session.task)
+            session.task.add_done_callback(self._poll_tasks.discard)
         logger.info("Feishu meeting Q&A listener enabled: meeting_id=%s", meeting_id)
         return session
 
@@ -110,6 +129,9 @@ class FeishuMeetingRuntime:
         if session is None:
             return
         session.closed = True
+        session.end_reason = reason
+        session.stopped_at = time.time()
+        session.revision += 1
         session.pending.clear()
         session.context.clear()
         if session.task and session.task is not asyncio.current_task():
@@ -129,12 +151,15 @@ class FeishuMeetingRuntime:
         )
 
     async def stop(self) -> None:
-        tasks: list[asyncio.Task[Any]] = [s.task for s in self.sessions.values() if s.task]
+        sessions = list(self.sessions.values())
+        tasks: list[asyncio.Task[Any]] = list(self._poll_tasks)
         tasks.extend(task for s in self.sessions.values() for task in s.turns)
         for meeting_id in list(self.sessions):
             self.end(meeting_id, reason="channel_stopped")
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        for session in sessions:
+            await self.persist(session)
 
     def end_for_app(self, meeting_id: str) -> None:
         owner = self._owners.get((self.channel._config.app_id, meeting_id))
@@ -144,6 +169,7 @@ class FeishuMeetingRuntime:
     async def _poll(self, session: MeetingSession) -> None:
         failures = 0
         try:
+            await self.persist(session)
             while self.channel._running and not session.closed:
                 self.flush_questions(session)
                 try:
@@ -164,6 +190,7 @@ class FeishuMeetingRuntime:
             raise
         finally:
             self.end(session.meeting_id, reason="poll_finished")
+            await self.persist(session)
 
     async def poll_once(self, session: MeetingSession) -> bool:
         if session.closed:
@@ -200,15 +227,18 @@ class FeishuMeetingRuntime:
         data = body.get("data") or {}
         if not session.admitted:
             logger.info("Feishu meeting events connected: meeting_id=%s", session.meeting_id)
+            session.revision += 1
         session.admitted = True
         self.consume(session, data.get("events") or [])
         next_token = str(data.get("page_token") or "")
         session.has_more = bool(data.get("has_more") and next_token and next_token != session.page_token)
         if next_token:
             session.page_token = next_token
+        await self.persist(session)
         return not session.closed
 
     def consume(self, session: MeetingSession, events: list[dict[str, Any]]) -> None:
+        terminal_reason: str | None = None
         for event in events:
             if session.closed:
                 return
@@ -217,20 +247,18 @@ class FeishuMeetingRuntime:
             if str(meeting.get("id") or "") != session.meeting_id:
                 continue
             start = _timestamp(meeting.get("start_time"))
+            if start > 0 and session.meeting_started_at != start:
+                session.meeting_started_at = start
+                session.revision += 1
             # Ongoing VC snapshots can repeat start_time in the end_time field.
-            if start > 0 and _timestamp(meeting.get("end_time")) > start:
-                self.end(session.meeting_id, reason="meeting_end_time")
-                return
+            if _meeting_has_ended(meeting):
+                terminal_reason = "meeting_end_time"
             for item in payload.get("participant_left_items") or []:
                 participant = item.get("participant") or {}
                 if str(item.get("leave_reason")) == "2" or (
                     self.channel._bot_open_id and meeting_open_id(participant.get("id")) == self.channel._bot_open_id
                 ):
-                    self.end(
-                        session.meeting_id,
-                        reason="meeting_ended" if str(item.get("leave_reason")) == "2" else "bot_left",
-                    )
-                    return
+                    terminal_reason = "meeting_ended" if str(item.get("leave_reason")) == "2" else "bot_left"
             event_id = str(
                 event.get("event_id") or hashlib.sha256(json.dumps(event, sort_keys=True).encode()).hexdigest()
             )
@@ -284,15 +312,100 @@ class FeishuMeetingRuntime:
                         _timestamp(item.get(time_key) or event.get("event_time")),
                     )
                     session.context[key] = line
+                    if kind == "transcript":
+                        session.transcript[key] = line
+                        session.revision += 1
                     while len(session.context) > 40:
                         session.context.popitem(last=False)
-                    if key in session.asked or line.timestamp < session.started_at - 2 or not self._addressed(text):
+                    if (
+                        terminal_reason
+                        or key in session.asked
+                        or line.timestamp < session.started_at - 2
+                        or not self._addressed(text)
+                    ):
                         session.pending.pop(key, None)
                         continue
                     if kind == "chat":
                         self._enqueue_question(session, line)
                     else:
                         session.pending[key] = (line, time.monotonic() + _SETTLE_SECONDS)
+        if terminal_reason:
+            # Final platform packets may contain both end state and last sentences.
+            self.end(session.meeting_id, reason=terminal_reason)
+
+    def _record(self, session: MeetingSession) -> dict[str, Any]:
+        ended = session.end_reason in {"meeting_end_time", "meeting_ended", "meeting_ended_event"}
+        status = "ended" if ended else "stopped" if session.closed else "active" if session.admitted else "joining"
+        return {
+            "app_id": self.channel._config.app_id,
+            "inviter_id": session.inviter_id,
+            "meeting_id": session.meeting_id,
+            "joined_at": session.first_joined_at or session.started_at,
+            "meeting_started_at": session.meeting_started_at or session.started_at,
+            "stopped_at": session.stopped_at,
+            "end_reason": session.end_reason,
+            "status": status,
+            "admitted": session.admitted,
+            "transcript_updates": session.transcript_updates,
+            "saved_at": time.time(),
+            "lines": [asdict(line) for line in session.transcript.values()],
+        }
+
+    async def persist(self, session: MeetingSession) -> None:
+        backend = self.channel.media_backend
+        if backend is None or not session.inviter_id:
+            return
+        try:
+            async with self._archive_lock, asyncio.timeout(15):
+                if not session.archive_loaded:
+                    previous = await self._archive.load(backend, session.inviter_id, session.meeting_id)
+                    if previous:
+                        old = OrderedDict((row["key"], MeetingLine(**row)) for row in previous["lines"])
+                        old.update(session.transcript)
+                        session.transcript = old
+                        session.transcript_updates += int(previous.get("transcript_updates") or 0)
+                        session.first_joined_at = float(previous["joined_at"])
+                        if not session.meeting_started_at:
+                            session.meeting_started_at = float(previous["meeting_started_at"])
+                    session.archive_loaded = True
+                if session.revision != session.saved_revision:
+                    revision = session.revision
+                    await self._archive.save(backend, self._record(session))
+                    session.saved_revision = revision
+        except Exception:
+            # Storage is supplied by the host; its failures must not kill live Q&A.
+            logger.warning("Feishu meeting transcript persistence failed: meeting_id=%s", session.meeting_id)
+
+    async def attach_evidence(self, message: InboundMessage) -> None:
+        if message.metadata.get("meeting_id") or message.metadata.get("chat_type") != "p2p":
+            return
+        if not re.search(r"会议|转写|转录|逐字稿|\bmeeting\b|\btranscript", message.text, re.IGNORECASE):
+            return
+        inviter = str(message.metadata.get("sender_id") or "")
+        backend = self.channel.media_backend
+        if not inviter:
+            return
+        live = []
+        for session in list(self.sessions.values()):
+            if session.inviter_id == inviter:
+                await self.persist(session)
+                entry = self._archive.summary(self._record(session))
+                entry["saved"] = session.saved_revision == session.revision
+                if not entry["saved"]:
+                    entry.pop("transcript_key", None)
+                live.append(entry)
+        evidence = []
+        try:
+            if backend is not None:
+                async with self._archive_lock:
+                    evidence = await self._archive.recent(backend, inviter)
+        except Exception:
+            logger.warning("Feishu meeting transcript lookup failed")
+        ids = {row["meeting_id"] for row in live}
+        evidence = [*live, *[row for row in evidence if row["meeting_id"] not in ids]]
+        evidence.sort(key=lambda row: float(row.get("joined_at") or 0), reverse=True)
+        if evidence:
+            message.metadata["feishu_meeting_evidence"] = evidence[:5]
 
     def _addressed(self, text: str) -> bool:
         if text.startswith("/ask "):
@@ -488,7 +601,10 @@ class FeishuMeetingRuntime:
                     if response.status != 200 or body.get("code") != 0:
                         return False
                     for event in (body.get("data") or {}).get("events") or []:
-                        if _timestamp(((event.get("payload") or {}).get("meeting") or {}).get("end_time")):
+                        payload = event.get("payload") or {}
+                        if _meeting_has_ended(payload.get("meeting") or {}) or any(
+                            str(item.get("leave_reason")) == "2" for item in payload.get("participant_left_items") or []
+                        ):
                             return False
             self.open_session(meeting_id, inviter_id)
             return self.has_owner(meeting_id)

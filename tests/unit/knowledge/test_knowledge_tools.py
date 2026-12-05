@@ -10,6 +10,7 @@ import pytest
 from langgraph.config import var_child_runnable_config
 
 from octop.config import DatabaseConfig, OctopConfig
+from octop.infra.knowledge.default_open import DEPARTMENT_MEETINGS_REF
 from octop.infra.knowledge.plane import postgres_database
 from octop.infra.knowledge.tools import KnowledgeToolServices, build_knowledge_tools
 
@@ -120,3 +121,35 @@ async def test_search_knowledge_empty_hits_message() -> None:
     ):
         out = await tool.ainvoke({"query": "nothing"})
     assert "No relevant passages found" in out
+
+
+@pytest.mark.asyncio
+async def test_selected_company_and_local_bases_retrieve_in_one_turn() -> None:
+    meetings = AsyncMock(return_value="Server result with source")
+    local = AsyncMock(return_value="Local result")
+    services = SimpleNamespace(search_department_meetings=meetings)
+    tool = _tool_by_name(build_knowledge_tools(services), "search_knowledge")
+    with (
+        _configurable(
+            user="7",
+            octop_authenticated_user_id=7,
+            knowledge_base_ids=["local-1", DEPARTMENT_MEETINGS_REF],
+        ),
+        patch("octop.infra.knowledge.tools.retrieve_context", local),
+    ):
+        out = await tool.ainvoke({"query": "joint query"})
+    assert "Local result" in out and "Server result with source" in out
+    assert local.await_args.kwargs["knowledge_base_ids"] == ["local-1"]
+    meetings.assert_awaited_once_with(7, "joint query")
+
+
+@pytest.mark.asyncio
+async def test_company_selection_cannot_borrow_another_members_identity() -> None:
+    meetings = AsyncMock()
+    services = SimpleNamespace(search_department_meetings=meetings)
+    tool = _tool_by_name(build_knowledge_tools(services), "search_knowledge")
+    with _configurable(
+        user="7", octop_authenticated_user_id=8, knowledge_base_ids=[DEPARTMENT_MEETINGS_REF]
+    ):
+        await tool.ainvoke({"query": "private issue"})
+    meetings.assert_not_awaited()
