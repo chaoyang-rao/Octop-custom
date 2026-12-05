@@ -67,6 +67,7 @@ coverage.xml
 
 # Node / frontend
 node_modules/
+/desktop-companion/windows/node_modules
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
