@@ -821,6 +821,7 @@ export default function MinimalAgentSessionNav({
                 <AgentUnreadBadge count={agent.unread_count ?? 0} />
               </button>
               <ExpertNavActions
+                agentId={!agent.bridge ? agent.agent_id : undefined}
                 variant="minimal"
                 pinned={isPinned(agent.agent_id)}
                 onTogglePin={() => togglePin(agent.agent_id)}

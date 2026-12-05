@@ -237,7 +237,7 @@ export default function MainLayout() {
               onToggle={toggleCollapsed}
               isMobile={isMobile}
               fixedRail={fixedNavRail}
-              brandInHistoryRail={isChatRoute && chatSidebarOpen}
+              sharedChatHeader={isChatRoute && chatSidebarOpen}
             />
             {!isMobile && !fixedNavRail && (
               <RailEdgeControl

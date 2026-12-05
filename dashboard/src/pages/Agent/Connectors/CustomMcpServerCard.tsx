@@ -2,7 +2,6 @@ import type { CSSProperties } from "react";
 import { Alert, App, Button, Input, Select, Switch } from "antd";
 import {
   Activity,
-  Cable,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -13,6 +12,7 @@ import cx from "classnames";
 
 import type { CustomMcpTransport } from "../../../api/modules/connectors";
 import { SharedResourceBadge } from "../../../components/SharedResourceBadge";
+import { ConnectorCardIcon } from "./connectorDefs";
 import {
   accentForServerName,
   friendlyServerLabel,
@@ -112,9 +112,7 @@ export function CustomMcpServerCard({
     >
       <div className={styles.customMcpServerTop}>
         <div className={styles.customMcpServerIdentity}>
-          <span className={styles.customMcpServerIcon}>
-            <Cable size={22} aria-hidden />
-          </span>
+          <ConnectorCardIcon />
           <div className={styles.customMcpServerMeta}>
             <span className={styles.customMcpServerNameRow}>
               <span className={styles.customMcpServerName} title={label}>

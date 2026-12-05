@@ -55,6 +55,35 @@ const baseProps = {
 };
 
 describe("ChatInputActionsRow plus menu", () => {
+  it("sends the scoped company AUTO ref instead of falling back to a pinned expert model", async () => {
+    const onModelChange = vi.fn();
+    render(
+      <MemoryRouter>
+        <ChatInputActionsRow
+          {...baseProps}
+          onModelChange={onModelChange}
+          selectedModel="Provider/compact-model"
+          defaultModel="Provider/compact-model"
+          availableModels={[
+            ...models,
+            {
+              provider_id: 2,
+              provider_name: "词元内置-2",
+              provider_kind: "enterprise",
+              model: "auto",
+              name: "AUTO",
+              context_window: 1_000_000,
+            },
+          ]}
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByTestId("composer-model-shortcut"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Auto", exact: true }),
+    );
+    expect(onModelChange).toHaveBeenCalledWith("词元内置-2/auto");
+  });
   it.each([false, true])(
     "places the model selector innermost in the right actions on mobile=%s",
     (isMobile) => {

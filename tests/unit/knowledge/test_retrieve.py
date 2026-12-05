@@ -47,7 +47,7 @@ def test_retrieve_context_filters_unreadable_knowledge_base(tmp_path, monkeypatc
     services.settings_repo.set("knowledge_embedding_model", "test-model")
     monkeypatch.setattr(retrieve_module, "assert_knowledge_usable", lambda *_args: None)
     monkeypatch.setattr(
-        retrieve_module, "embed_knowledge_texts", lambda _services, _texts: [[1.0, 0.0]]
+        retrieve_module, "embed_knowledge_texts", lambda _services, _texts, *, user_id: [[1.0, 0.0]]
     )
 
     context = asyncio.run(

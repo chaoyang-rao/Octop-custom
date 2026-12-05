@@ -7,7 +7,6 @@ import cx from "classnames";
 import SearchablePickerPanel, {
   pickerStyles,
 } from "../../../components/ChatPicker/SearchablePickerPanel";
-import { ConnectorLogo } from "../../Agent/Connectors/connectorDefs";
 import styles from "../index.module.less";
 
 export interface ChatConnectorOption {
@@ -64,9 +63,6 @@ export default function ConnectorPickerPopover({
               active && styles.connectorPickerItemActive,
             )}
           >
-            <span className={styles.connectorPickerAvatar}>
-              <ConnectorLogo kind={connector.kind} size={18} />
-            </span>
             <span className={pickerStyles.itemText}>
               <span className={pickerStyles.itemName}>{connector.label}</span>
               {connector.default_open ? (
@@ -77,6 +73,7 @@ export default function ConnectorPickerPopover({
             </span>
             <Switch
               size="small"
+              aria-label={connector.label}
               className={styles.connectorPickerSwitch}
               checked={active}
               onChange={(checked) => {

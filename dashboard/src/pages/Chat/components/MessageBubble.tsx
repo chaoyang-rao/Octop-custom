@@ -1,4 +1,12 @@
-import { memo, useMemo, useState, useCallback, useRef, useEffect } from "react";
+import {
+  memo,
+  useMemo,
+  useState,
+  useCallback,
+  useRef,
+  useEffect,
+  type CSSProperties,
+} from "react";
 import { Image, Tooltip } from "antd";
 import { message as antMessage } from "@/utils/antdMessage";
 
@@ -45,7 +53,10 @@ import { MessageFileCard } from "./MessageFileCard";
 import AskQuestionCard from "./AskQuestionCard";
 import HitlApprovalCard from "./HitlApprovalCard";
 import MessageSender, { ExpertMessageAvatar } from "./MessageSender";
-import type { AvatarMotion } from "../../../components/expertPortrait/avatar-library.mjs";
+import {
+  getColor,
+  type AvatarMotion,
+} from "../../../components/expertPortrait/avatar-library.mjs";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useAgent } from "../../../context/AgentContext";
 import {
@@ -53,7 +64,10 @@ import {
   isTeamHostSpeaker as isTeamHostSpeakerId,
 } from "../../../utils/teamAgent";
 import { rewritePeerSpeakerId } from "../../../utils/remoteExpert";
-import { avatarUi } from "../../../components/expertPortrait";
+import {
+  avatarUi,
+  resolveExpertPortraitFace,
+} from "../../../components/expertPortrait";
 import { accountDisplayName } from "../utils/accountDisplayName";
 import { AccountAvatar } from "../../../components/accountAvatar";
 import {
@@ -738,6 +752,18 @@ function MessageBubble({
   }
 
   const isUser = message.role === "user";
+  const conversationExpert = isUser
+    ? !agentId || activeAgent?.agent_id === agentId
+      ? activeAgent
+      : agents.find((item) => item.agent_id === agentId)
+    : undefined;
+  const userBubbleColor =
+    conversationExpert && !isTeamAgent(conversationExpert)
+      ? getColor(resolveExpertPortraitFace(conversationExpert, avatarUi).color)
+      : undefined;
+  const primaryBubble =
+    userBubbleColor !== undefined &&
+    conversationExpert?.is_team_primary === true;
   const showUserComposerTags =
     isUser && !isEditing && hasUserComposerTags(message.composerContext);
   const isStreaming = message.status === "streaming";
@@ -900,14 +926,18 @@ function MessageBubble({
               ) : (
                 <div
                   className={styles.userText}
-                  {...(!isTeamRoom && activeAgent?.avatar_shape
-                    ? {
-                        "data-expert-color": activeAgent.avatar_color || "ink",
-                        style: avatarUi.bubbleStyle(
-                          activeAgent.avatar_color || "ink",
-                        ),
-                      }
-                    : {})}
+                  data-expert-color={
+                    primaryBubble ? "primary" : userBubbleColor?.id
+                  }
+                  style={
+                    userBubbleColor
+                      ? ({
+                          "--chat-expert-bubble-color": primaryBubble
+                            ? "var(--octop-primary-body)"
+                            : userBubbleColor.hex,
+                        } as CSSProperties)
+                      : undefined
+                  }
                 >
                   {imageAttachments.length > 0 && (
                     <ImageGallery images={imageAttachments} agentId={agentId} />

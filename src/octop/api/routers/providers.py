@@ -304,7 +304,7 @@ async def list_resolved_models(
     from octop.infra.enterprise_resources.inference_node import builtin_models_for
 
     await builtin_models_for(server).try_ensure(user)
-    models = _list_resolved_models(server.services.provider_repo.list_all())
+    models = _list_resolved_models(server.services.provider_repo.list_all(), user_id=user.id)
     return GroupAccess(server.services.repos).filter_rows(
         models,
         user_id=user.id,

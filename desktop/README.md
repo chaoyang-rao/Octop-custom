@@ -100,9 +100,9 @@ Linux also needs GTK4 + WebKitGTK 6 to link. macOS 12+.
 
 | File | Used for | Rule |
 |------|----------|------|
-| `src/build/appicon.png` | Windows `.ico`, Linux | Full-bleed 512x512 artwork |
+| `src/build/appicon.png` | Windows `.ico`, Windows/Linux app icon | Full-bleed 512x512 artwork |
 | `src/build/appicon-macos.png` | macOS `.icns` | 1024x1024 canvas, artwork 824x824 centred |
-| `src/assets/tray-icon.png` | Tray + app icon on Windows/Linux | Full-bleed |
+| `src/assets/tray-icon.png` | Windows/Linux tray | Full-bleed |
 | `src/assets/tray-icon-template.png` | macOS menu bar | 88px canvas, 64px black-on-transparent glyph |
 
 macOS sizes both surfaces to a fixed box, so the padding has to live in the

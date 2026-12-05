@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261203.4"
+        default: "custom-1.0.3b3-20261206.1"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261203.4' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261206.1' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -507,19 +507,19 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 120304 / 哆啦 0.10.25。
+          Octop Custom 120601 / 哆啦 0.10.26。
 
-          - 保留空闲安装，下载完成后增加“立即安装”。修复旧更新任务及迟到轮询清掉新安装安排的问题，主动取消后不会恢复。明确确认后可中断本机当前任务；仍执行签名校验、成员授权复核、数据备份和失败回滚。配置保存与运行时维护期间暂缓替换。
-          - 修复同一飞书机器人重复绑定不同本地账号、专家造成消息被旧账号接收的问题。新重复绑定会被拒绝，既有冲突显示原因，保留配置与历史记录。继续沿用 120302 的发送者身份核验。
-          - 小通单聊的派工结果由小通协调汇总；新旧内部回执不再显示成另一位专家直接发言，历史数据与任务详情保留。团队会话继续按实际成员显示回复。
-          - 合并聊天内文件预览，保留侧边栏预览及下载入口。SPMS 供应商积压对比改取各期末单日快照，缺失时标注缺失，不用整周累计代替。
-          - 已配置飞书通道的专家能够识别受邀入会及实时会议文字接入能力。修复会议占位结束时间误判和结构化身份解析；是否真正收到持续转录仍以新会议实测为准。
+          - 完整同步上游 59 个模型目录，保留原有停用设置。聊天选择“自动”后，简单任务优先轻量模型，复杂任务优先强模型；图片理解、生图及视频使用对应能力，手动选定模型优先。补全向量和语音接口，密钥留在企业服务器，成员沿用本人授权。
+          - 合并服务器会议知识库、自动收录链路及会议整理助手，按既有成员与部门授权检索。客户端可同时选择本机与服务器知识库，支持受限 Obsidian 接入；不自动扩大资料共享范围。
+          - 专家支持多选会话归档；保留历史与恢复入口。合并连接器选择和卡片、动态头像与主题气泡、24 个侧栏图标及描线动效、白底红色应用图标。
+          - 任务队列展示真实执行阶段、交接、工具与 Token 统计；补全会议转录接收和当前任务状态说明。
+          - 保留飞书企业登录、MCP 个人授权、专家和 Skill 自动同步、聊天文件预览，以及闲时安装、明确确认后的立即安装和失败回滚。
 
-          账号、已保存聊天、记忆、MCP 授权和个人配置保留。选择“立即安装”前请保存未发送内容。同一个飞书应用应只启用一个 Octop 通道；账号迁移后请停用旧的重复连接。供应商专家口径规则通过现有企业资源目录同步，保留原受众、本地修改及冲突处理。
+          账号、聊天、记忆、个人配置、MCP 授权和本地修改保留。企业客户端更新沿用管理员原有接收范围，成员仍需本人授权连接器。选择“立即安装”前请保存未发送内容。
 
-          包含 Windows x64、Mac Intel 和 M 芯片安装包、自动更新包及 SHA256SUMS。完整发行验证后只保留最新一套安装包；源码 Git 历史和用户数据备份保留。
+          包含 Windows x64、Mac Intel 和 M 芯片安装包、自动更新包、便携包及 SHA256SUMS。
 
-          [同事下载安装与飞书登录说明](https://github.com/chaoyang-rao/Octop-custom/blob/custom/main/docs/custom/company-first-login.md)
+          [同事下载安装与飞书登录说明](https://github.com/chaoyang-rao/Octop-custom/blob/custom/main/docs/custom/company-first-login.md) · [自动模型说明](https://github.com/chaoyang-rao/Octop-custom/blob/custom/main/docs/custom/builtin-model-routing.md)
           EOF
             gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft --prerelease --title "Octop Custom $RELEASE_TAG" --notes-file release-notes.md
           fi

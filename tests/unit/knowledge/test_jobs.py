@@ -104,7 +104,9 @@ def test_process_document_indexes_chunks_and_marks_ready(
     services = SimpleNamespace(knowledge_repo=repo, settings_repo=SettingsRepo(pool))
     monkeypatch.setattr(jobs, "assert_knowledge_usable", lambda *_args: None)
     monkeypatch.setattr(
-        jobs, "embed_knowledge_texts", lambda _services, texts: [[1.0, 0.0] for _ in texts]
+        jobs,
+        "embed_knowledge_texts",
+        lambda _services, texts, *, user_id: [[1.0, 0.0] for _ in texts],
     )
 
     jobs.process_document(services, kb.id, doc.id)
@@ -130,7 +132,9 @@ def test_process_document_indexes_ocr_text(tmp_path: Path, monkeypatch: pytest.M
     services = SimpleNamespace(knowledge_repo=repo, settings_repo=SettingsRepo(pool))
     monkeypatch.setattr(jobs, "assert_knowledge_usable", lambda *_args: None)
     monkeypatch.setattr(jobs, "optional_ocr_extractor", lambda _services: lambda _path: "发票")
-    monkeypatch.setattr(jobs, "embed_knowledge_texts", lambda _services, _texts: [[1.0, 0.0]])
+    monkeypatch.setattr(
+        jobs, "embed_knowledge_texts", lambda _services, _texts, *, user_id: [[1.0, 0.0]]
+    )
 
     jobs.process_document(services, kb.id, doc.id)
 

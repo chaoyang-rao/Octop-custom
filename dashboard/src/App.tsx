@@ -4,7 +4,7 @@ import zhCN from "antd/locale/zh_CN";
 import enUS from "antd/locale/en_US";
 import dayjs from "dayjs";
 import "dayjs/locale/zh-cn";
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import DesktopWindowControls from "./components/DesktopWindowControls";
 import {
   DesktopChromeProvider,
@@ -48,6 +48,8 @@ import "./styles/layout.css";
 import "./styles/form-override.css";
 import "./styles/spin-override.css";
 import "./styles/customizations.css";
+
+const EnterpriseKnowledge = lazy(() => import("./pages/KnowledgeBases"));
 
 const GlobalStyle = createGlobalStyle`
 * {
@@ -201,6 +203,30 @@ function ThemedApp() {
                 }
               />
               <Route path="/setup" element={<SetupPage />} />
+              <Route
+                path="/enterprise/meetings"
+                element={
+                  <AuthGuard loginPath="/login?enterprise=1">
+                    <AgentProvider disabled>
+                      <EnterpriseAdmin />
+                    </AgentProvider>
+                  </AuthGuard>
+                }
+              />
+              <Route
+                path="/enterprise/knowledge"
+                element={
+                  <AuthGuard loginPath="/login?enterprise=1">
+                    <AgentProvider disabled>
+                      <Suspense fallback={<OctopSpinner />}>
+                        <div style={{ height: "100dvh" }}>
+                          <EnterpriseKnowledge />
+                        </div>
+                      </Suspense>
+                    </AgentProvider>
+                  </AuthGuard>
+                }
+              />
               <Route path="/invite" element={<InvitePage />} />
               <Route
                 path="/*"

@@ -15,6 +15,7 @@ from octop.infra.agents.settings.media_generation import (
     MediaProviderSettings,
     MediaProviderUpdate,
 )
+from octop.infra.enterprise_resources.inference_node import managed_connection
 
 router = APIRouter()
 
@@ -47,6 +48,7 @@ class MediaGenerationSettingsResponse(BaseModel):
     default_image_provider: str | None
     default_video_provider: str | None
     configured: bool
+    company_models: dict[str, str] | None = None
 
 
 class MediaProviderBody(BaseModel):
@@ -146,10 +148,10 @@ async def list_media_provider_presets(
     response_model=MediaGenerationSettingsResponse,
 )
 async def get_media_generation_settings(
-    _: Any = Depends(require_permission("model_generation")),
+    user: Any = Depends(require_permission("model_generation")),
     server: Any = Depends(get_server),
 ) -> MediaGenerationSettingsResponse:
-    return _response(server.app_runtime.agent_registry.media_generation.load())
+    return _media_settings_response(server, user)
 
 
 @router.put(
@@ -163,16 +165,28 @@ async def get_media_generation_settings(
 )
 async def put_media_generation_settings(
     body: MediaGenerationSettingsBody,
-    _: Any = Depends(require_permission("model_generation")),
+    user: Any = Depends(require_permission("model_generation")),
     server: Any = Depends(get_server),
 ) -> MediaGenerationSettingsResponse:
-    view = await server.app_runtime.agent_registry.save_media_generation(
+    await server.app_runtime.agent_registry.save_media_generation(
         enabled=body.enabled,
         providers=[item.to_domain() for item in body.providers],
         default_image_provider=body.default_image_provider,
         default_video_provider=body.default_video_provider,
     )
-    return _response(view)
+    return _media_settings_response(server, user)
+
+
+def _media_settings_response(server: Any, user: Any) -> MediaGenerationSettingsResponse:
+    result = _response(server.app_runtime.agent_registry.media_generation.load())
+    company = managed_connection(server.services, user.id)
+    if company is not None:
+        result.company_models = {
+            kind: model
+            for kind in ("image", "video")
+            if (model := getattr(company.capabilities, kind))
+        }
+    return result
 
 
 @router.post(

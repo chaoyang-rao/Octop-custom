@@ -21,6 +21,10 @@ from octop.infra.gateway.media.attachment_hints import (
     hints_from_content_parts,
     materialize_image_part,
 )
+from octop.infra.gateway.media.inbound_store import (
+    inbound_rel_path,
+    resolve_inbound_attachment_path,
+)
 from octop.infra.gateway.media.ingress import AgentBackedMediaBackend
 from octop.infra.gateway.process.message_keys import images_from_message
 from octop.infra.utils.anydoc_convert import (
@@ -29,6 +33,50 @@ from octop.infra.utils.anydoc_convert import (
     truncate_for_chat,
 )
 from octop.infra.utils.locale import Locale, normalize_locale
+
+
+def meeting_evidence_kwargs(
+    msg: InboundMessage, media_backend: MediaBackend | None
+) -> dict[str, Any]:
+    """Map host-generated private meeting evidence to workspace paths for this turn."""
+    if msg.channel_type != "feishu" or msg.metadata.get("chat_type") != "p2p":
+        return {}
+    if not isinstance(media_backend, AgentBackedMediaBackend):
+        return {}
+    rows = msg.metadata.get("feishu_meeting_evidence")
+    if not isinstance(rows, list):
+        return {}
+    entries = []
+    for row in rows[:5]:
+        if not isinstance(row, dict):
+            continue
+        entry = {
+            k: row[k]
+            for k in [
+                "meeting_id",
+                "joined_at",
+                "stopped_at",
+                "status",
+                "admitted",
+                "transcript_updates",
+                "sentence_count",
+                "saved_at",
+                "end_reason",
+                "saved",
+            ]
+            if k in row
+        }
+        key = row.get("transcript_key")
+        if (
+            isinstance(key, str)
+            and key.startswith("feishu-meetings/")
+            and ".." not in key.split("/")
+        ):
+            entry["transcript_path"] = resolve_inbound_attachment_path(
+                media_backend._workspace, inbound_rel_path(key)
+            )
+        entries.append(entry)
+    return {"octop_feishu_meeting_evidence": entries} if entries else {}
 
 
 def coordinator_input_message_id(scope_id: str, resume_seq: int, text: str) -> str:

@@ -20,7 +20,7 @@ const variantClass: Record<ContextChipVariant, string> = {
 
 interface ContextChipProps {
   variant: ContextChipVariant;
-  icon: ReactNode;
+  icon?: ReactNode;
   label: string;
   onRemove?: () => void;
   /** Smaller read-only chips above user messages in history. */
@@ -42,7 +42,7 @@ export default function ContextChip({
         compact && styles.contextChipCompact,
       )}
     >
-      <span className={styles.contextChipIcon}>{icon}</span>
+      {icon ? <span className={styles.contextChipIcon}>{icon}</span> : null}
       <span className={styles.contextChipLabel}>{label}</span>
       {onRemove ? (
         <button

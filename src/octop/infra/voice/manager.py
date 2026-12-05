@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -14,6 +15,7 @@ from octop.infra.voice.presets import is_builtin_preset
 
 if TYPE_CHECKING:
     from octop.infra.crypto.sealed_repos import SealedVoiceProviderRepo
+    from octop.infra.enterprise_resources.inference_node import ManagedConnection
 
 
 @dataclass(frozen=True)
@@ -27,20 +29,59 @@ class VoiceManager:
     _KEY_STT = "active_stt_provider"
     _KEY_TTS = "active_tts_provider"
     _DEFAULT = "browser"
+    _COMPANY_NAMES = {"stt": "octop-company-stt", "tts": "octop-company-tts"}
 
     def __init__(
         self,
         *,
         settings_repo: SettingsRepo,
         voice_provider_repo: VoiceProviderRepo | SealedVoiceProviderRepo,
+        company: ManagedConnection | None = None,
     ) -> None:
         self._settings = settings_repo
         self._repo = voice_provider_repo
+        self._company = company
+
+    def _managed_row(self, name: str) -> VoiceProviderRow | None:
+        if self._company is None:
+            return None
+        for kind, company_name in self._COMPANY_NAMES.items():
+            model = getattr(self._company.capabilities, kind)
+            if name != company_name or not model:
+                continue
+            voice = self._company.capabilities.tts_voice if kind == "tts" else ""
+            return VoiceProviderRow(
+                id=0,
+                name=name,
+                kind="openai",
+                capability=kind,
+                base_url=self._company.base_url,
+                api_key=self._company.api_key,
+                extra_json=json.dumps({"model": model, "voice_id": voice}),
+                note=None,
+                enabled=1,
+                created_at=0,
+                updated_at=0,
+            )
+        return None
+
+    def managed_models(self) -> dict[str, str]:
+        return {
+            kind: str(row.get_extra()["model"])
+            for kind, name in self._COMPANY_NAMES.items()
+            if (row := self._managed_row(name)) is not None
+        }
 
     def get_active(self) -> dict[str, str]:
-        stt = self._settings.get(self._KEY_STT) or self._DEFAULT
-        tts = self._settings.get(self._KEY_TTS) or self._DEFAULT
-        return {"stt": stt, "tts": tts}
+        available = self.managed_models()
+        result = {}
+        for kind, key in (("stt", self._KEY_STT), ("tts", self._KEY_TTS)):
+            saved = self._settings.get(key)
+            company = self._COMPANY_NAMES[kind]
+            if saved == company and kind not in available:
+                saved = self._DEFAULT
+            result[kind] = saved or (company if kind in available else self._DEFAULT)
+        return result
 
     def set_active(self, *, stt: str | None = None, tts: str | None = None) -> dict[str, str]:
         current = self.get_active()
@@ -55,6 +96,8 @@ class VoiceManager:
         return current
 
     def _validate_provider_name(self, name: str, *, capability: str) -> None:
+        if name == self._COMPANY_NAMES.get(capability) and self._managed_row(name) is not None:
+            return
         if is_builtin_preset(name):
             if name == "edge" and capability == "stt":
                 raise OctopError(
@@ -78,6 +121,9 @@ class VoiceManager:
             )
 
     def resolve(self, name: str) -> ResolvedVoiceProvider:
+        managed = self._managed_row(name)
+        if managed is not None:
+            return ResolvedVoiceProvider(name=name, kind="openai", row=managed)
         if is_builtin_preset(name):
             return ResolvedVoiceProvider(name=name, kind=name, row=self._repo.get_by_name(name))
         row = self._repo.get_by_name(name)

@@ -88,6 +88,100 @@
   }
 }
 
+.navIcon {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .navIcon > svg[data-nav-drawing] {
+    --nav-draw-duration: 740ms;
+    animation: navDrawGesture var(--nav-draw-duration) ease-out;
+
+    [data-nav-stroke="outline"] {
+      stroke-dasharray: 1 1;
+      animation: navDrawOutline var(--nav-draw-duration) linear;
+    }
+
+    [data-nav-stroke="tip"] {
+      stroke: var(--fn-color-brand);
+      stroke-width: 2.5;
+      stroke-dasharray: 0.045 2;
+      animation: navDrawTip var(--nav-draw-duration) linear;
+    }
+
+    [data-nav-stroke="detail"] {
+      stroke-dasharray: 1 1;
+      animation: navDrawDetail var(--nav-draw-duration) linear;
+    }
+  }
+}
+
+@keyframes navDrawGesture {
+  14% {
+    transform: translate(-2px, 4px) rotate(-14deg) scale(0.84);
+  }
+  54% {
+    transform: translate(1px, -4px) rotate(9deg) scale(1.24);
+  }
+  79% {
+    transform: translateY(-1px) rotate(-4deg) scale(1.06);
+  }
+  93% {
+    transform: translateY(1px) scale(0.97);
+  }
+}
+
+@keyframes navDrawOutline {
+  0% {
+    stroke-dashoffset: 0;
+  }
+  14% {
+    stroke-dashoffset: 1;
+  }
+  74%,
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes navDrawTip {
+  0%,
+  14% {
+    opacity: 0;
+    stroke-dashoffset: 0;
+  }
+  21%,
+  66% {
+    opacity: 1;
+  }
+  74%,
+  100% {
+    opacity: 0;
+    stroke-dashoffset: -0.955;
+  }
+}
+
+@keyframes navDrawDetail {
+  0% {
+    opacity: 1;
+    stroke-dashoffset: 0;
+  }
+  14%,
+  63% {
+    opacity: 0;
+    stroke-dashoffset: 1;
+  }
+  72% {
+    opacity: 1;
+  }
+  94%,
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
 @property --octop-fixed-dock-thumb {
   syntax: "<color>";
   inherits: true;
@@ -136,7 +230,7 @@
     width: var(--fn-desktop-nav-target-size);
     height: var(--fn-desktop-nav-target-size);
 
-    > svg {
+    > .navIcon > svg {
       width: var(--fn-desktop-nav-icon-size);
       height: var(--fn-desktop-nav-icon-size);
     }
@@ -185,6 +279,11 @@
   cursor: pointer;
   text-align: left;
   transition: color var(--fn-transition-fast);
+
+  &:focus-visible {
+    outline: 2px solid var(--fn-color-brand);
+    outline-offset: -2px;
+  }
 }
 
 .chatRailExpandBtn {

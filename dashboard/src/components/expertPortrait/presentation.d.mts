@@ -1,3 +1,5 @@
+import type { OctopAgent } from "../../context/AgentContext";
+
 export function randomAvatar(random?: () => number): {
   shape: string;
   color: string;
@@ -5,6 +7,14 @@ export function randomAvatar(random?: () => number): {
 export function portraitFor(
   seed: unknown,
   avatars: any,
+): { shape: string; color: string };
+export function resolveExpertPortraitFace(
+  expert: OctopAgent,
+  avatars: {
+    validColor: (color: unknown) => boolean;
+    parseAvatarUrl: (url: unknown) => { shape: string; color: string } | null;
+  },
+  primary?: boolean,
 ): { shape: string; color: string };
 export function createExpertPresentation(options: any): any;
 

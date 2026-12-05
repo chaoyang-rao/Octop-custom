@@ -69,7 +69,7 @@ def _retrieve_context_sync(
     visible_bases: Sequence[Any] | None,
 ) -> str:
     assert_knowledge_usable(services.settings_repo.get, getattr(services, "provider_repo", None))
-    query_vectors = embed_knowledge_texts(services, [(query or "").strip()])
+    query_vectors = embed_knowledge_texts(services, [(query or "").strip()], user_id=user_id)
     if not query_vectors:
         return ""
 
@@ -81,6 +81,11 @@ def _retrieve_context_sync(
             else services.knowledge_repo.list_visible(user_id)
         )
     visible_by_id = {base.id: base for base in visible}
+    from octop.infra.knowledge.meeting_scope import scoped_meeting_bases
+
+    visible_by_id = {
+        base.id: base for base in scoped_meeting_bases(services, list(visible), user_id)
+    }
     selected_ids = _unique_ids(knowledge_base_ids)
 
     ranked: list[tuple[Any, Hit, Any]] = []

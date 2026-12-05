@@ -792,7 +792,20 @@ class OctopServer:
             from octop.infra.client_updates.node import updates_for
 
             updates_for(self).start()
+        from octop.infra.knowledge.meeting_node import meeting_node_for
+        from octop.infra.knowledge.meetings import meetings_for
         from octop.infra.mobile_access.push import push_for
+
+        registry.meeting_transcript_sink = meeting_node_for(self).capture
+        registry.meeting_knowledge_reader = meeting_node_for(self).search
+        if not self._client_update_pending:
+            if config.enterprise_center_enabled:
+                from octop.infra.enterprise_resources.inference import inference_for
+
+                inference_for(self).start()
+                meetings_for(self).start()
+            if config.enterprise_center_enabled or config.enterprise_authority_url:
+                meeting_node_for(self).start()
 
         gateway.ws_hub.set_user_frame_observer(push_for(self).emit)
         gateway.set_dashboard_task_admission(task_manager.admit_turn)
@@ -848,6 +861,9 @@ class OctopServer:
 
         sync_for(self).start()
         resources_for(self).start()
+        from octop.infra.knowledge.meeting_node import meeting_node_for
+
+        meeting_node_for(self).start()
         resume_pending_index_jobs(self.services)
         if rt.bridge_manager is not None:
             await rt.bridge_manager.resume_auto_connections()
@@ -940,6 +956,10 @@ class OctopServer:
             return
         try:
             client_updates = getattr(self, "_client_updates", None)
+            for name in ("_meeting_knowledge", "_meeting_transcript_node", "_companion_inference"):
+                meeting_worker = getattr(self, name, None)
+                if meeting_worker is not None:
+                    await meeting_worker.stop()
             if client_updates is not None:
                 await client_updates.stop()
             company_resources = getattr(self, "_enterprise_resources", None)

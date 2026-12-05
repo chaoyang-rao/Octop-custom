@@ -4,24 +4,27 @@ import { message } from "@/utils/antdMessage";
 
 import {
   Activity,
-  Blocks,
   CheckCircle2,
   ClipboardPaste,
   Copy,
   Download,
   ExternalLink,
-  Link2,
   Plug,
   Plus,
   RefreshCw,
   Sparkles,
-  Wrench,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 
 import PageShell from "../../../layouts/PageShell";
 import TabBar, { type TabBarItem } from "../../../components/TabLabel/TabBar";
+import {
+  Link2,
+  Puzzle,
+  ShieldCheck,
+  Waypoints,
+} from "../../../components/arcIcons";
 import StreamSetupGuide from "../../../components/StreamSetupGuide/StreamSetupGuide";
 import { OctopEmptyMascot } from "../../../components/EmptyState/OctopEmptyMascot";
 import {
@@ -2353,9 +2356,9 @@ type ConnectorTab = "enabled" | "builtin" | "custom" | "enterprise";
 
 const CONNECTOR_TABS: TabBarItem<ConnectorTab>[] = [
   { key: "enabled", labelKey: "connectors.tabEnabled", icon: Link2 },
-  { key: "builtin", labelKey: "connectors.tabBuiltin", icon: Blocks },
-  { key: "custom", labelKey: "connectors.tabCustom", icon: Wrench },
-  { key: "enterprise", labelKey: "enterpriseMcp.title", icon: Blocks },
+  { key: "builtin", labelKey: "connectors.tabBuiltin", icon: Puzzle },
+  { key: "custom", labelKey: "connectors.tabCustom", icon: Waypoints },
+  { key: "enterprise", labelKey: "enterpriseMcp.title", icon: ShieldCheck },
 ];
 
 export default function ConnectorsPage() {

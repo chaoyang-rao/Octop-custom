@@ -1,36 +1,10 @@
 import type { ReactNode } from "react";
-import { Cat } from "lucide-react";
-import {
-  Monitor,
-  MessageSquareText,
-  Timer,
-  ClipboardCheck,
-  SlidersHorizontal,
-  Waypoints,
-  Link2,
-  Database,
-  Cpu,
-  Library,
-  Users as UsersIcon,
-  Activity,
-  Share2,
-  Cloudy,
-  Sparkles,
-  Puzzle,
-  Package,
-  HardDrive,
-  GraduationCap,
-  Shield,
-  PanelsTopLeft,
-} from "../components/arcIcons";
 import type { OctopUser } from "../api/modules/auth";
 import { navAllowed, userCan } from "../utils/permissions";
+import { sidebarNavIcons } from "./sidebarNavIcons";
 
 export const EXPANDED_WIDTH = 220;
 export const COLLAPSED_WIDTH = 56;
-
-const iconSize = 16;
-const iconStroke = 1.8;
 
 const PERSONALIZATION_NAV_TABS = [
   { key: "skills", path: "/personalization/skills" },
@@ -165,13 +139,13 @@ export function buildNavSections(
     {
       key: "chat",
       path: "/chat",
-      icon: <MessageSquareText size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.chat,
       labelKey: "nav.chat",
     },
     {
       key: "conversations",
       path: "/conversations",
-      icon: <Library size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.conversations,
       labelKey: "nav.conversations",
     },
   ];
@@ -179,7 +153,7 @@ export function buildNavSections(
     topItems.push({
       key: "experts",
       path: "/experts",
-      icon: <GraduationCap size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.experts,
       labelKey: "nav.experts",
     });
   }
@@ -187,7 +161,7 @@ export function buildNavSections(
     topItems.push({
       key: "tasks",
       path: "/tasks",
-      icon: <Timer size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.tasks,
       labelKey: "nav.tasks",
     });
   }
@@ -195,7 +169,7 @@ export function buildNavSections(
     topItems.push({
       key: "task-queue",
       path: "/task-queue",
-      icon: <ClipboardCheck size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.taskQueue,
       labelKey: "nav.taskQueue",
     });
   }
@@ -203,7 +177,7 @@ export function buildNavSections(
     topItems.push({
       key: "token-usage",
       path: "/token-usage",
-      icon: <Activity size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.tokenUsage,
       labelKey: "nav.tokenUsage",
     });
   }
@@ -211,7 +185,7 @@ export function buildNavSections(
   topItems.push({
     key: "companion",
     path: "/companion?autostart=1",
-    icon: <Cat size={iconSize} strokeWidth={iconStroke} />,
+    icon: sidebarNavIcons.companion,
     labelKey: "nav.companion",
   });
 
@@ -220,7 +194,7 @@ export function buildNavSections(
     settingsItems.push({
       key: "personalization",
       path: personalizationNavPath(user),
-      icon: <Sparkles size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.personalization,
       labelKey: "nav.personalization",
     });
   }
@@ -228,7 +202,7 @@ export function buildNavSections(
     settingsItems.push({
       key: "channels",
       path: "/personalization/channels",
-      icon: <Waypoints size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.channels,
       labelKey: "nav.channels",
     });
   }
@@ -236,7 +210,7 @@ export function buildNavSections(
     settingsItems.push({
       key: "connectors",
       path: "/connectors",
-      icon: <Link2 size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.connectors,
       labelKey: "nav.connectors",
     });
   }
@@ -244,21 +218,21 @@ export function buildNavSections(
     settingsItems.push({
       key: "account-connections",
       path: "/account-connections",
-      icon: <Link2 size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.accountConnections,
       labelKey: "nav.accountConnections",
     });
   }
   settingsItems.push({
     key: "mobile-access",
     path: "/mobile-access",
-    icon: <Share2 size={iconSize} strokeWidth={iconStroke} />,
+    icon: sidebarNavIcons.mobileAccess,
     labelKey: "nav.mobileAccess",
   });
   if (navAllowed(user, "skill-packages")) {
     settingsItems.push({
       key: "skill-packages",
       path: "/skill-packages",
-      icon: <Package size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.skillPackages,
       labelKey: "nav.skillPackages",
     });
   }
@@ -266,7 +240,7 @@ export function buildNavSections(
     settingsItems.push({
       key: "knowledge-bases",
       path: "/knowledge-bases",
-      icon: <Database size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.knowledgeBases,
       labelKey: "nav.knowledgeBases",
     });
   }
@@ -274,7 +248,7 @@ export function buildNavSections(
     settingsItems.push({
       key: "bridge",
       path: "/bridge",
-      icon: <Cloudy size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.bridge,
       labelKey: "nav.bridge",
     });
   }
@@ -291,7 +265,7 @@ export function buildNavSections(
     controlItems.push({
       key: "workbench",
       path: "/workbench",
-      icon: <PanelsTopLeft size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.workbench,
       labelKey: "nav.workbench",
     });
   }
@@ -303,7 +277,7 @@ export function buildNavSections(
     controlItems.push({
       key: "remote-desktop",
       path: "/remote-desktop",
-      icon: <Monitor size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.remoteDesktop,
       labelKey: "nav.remoteDesktop",
     });
   }
@@ -312,7 +286,7 @@ export function buildNavSections(
     controlItems.push({
       key: "acp",
       path: "/acp",
-      icon: <Share2 size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.acp,
       labelKey: "nav.acp",
     });
   }
@@ -329,7 +303,7 @@ export function buildNavSections(
     adminItems.push({
       key: "admin-users",
       path: "/admin/users",
-      icon: <UsersIcon size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.adminUsers,
       labelKey: "nav.adminUsers",
     });
   }
@@ -337,7 +311,7 @@ export function buildNavSections(
     adminItems.push({
       key: "models",
       path: "/admin/models",
-      icon: <Cpu size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.models,
       labelKey: "nav.models",
     });
   }
@@ -345,7 +319,7 @@ export function buildNavSections(
     adminItems.push({
       key: "admin-storage",
       path: "/admin/backend",
-      icon: <HardDrive size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.adminStorage,
       labelKey: "nav.adminStorage",
     });
   }
@@ -353,7 +327,7 @@ export function buildNavSections(
     adminItems.push({
       key: "admin-plugins",
       path: "/admin/plugins",
-      icon: <Puzzle size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.adminPlugins,
       labelKey: "nav.adminPlugins",
     });
   }
@@ -361,7 +335,7 @@ export function buildNavSections(
     adminItems.push({
       key: "admin-security",
       path: "/admin/security",
-      icon: <Shield size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.adminSecurity,
       labelKey: "nav.security",
     });
   }
@@ -369,7 +343,7 @@ export function buildNavSections(
     adminItems.push({
       key: "admin-advanced",
       path: "/admin/advanced",
-      icon: <SlidersHorizontal size={iconSize} strokeWidth={iconStroke} />,
+      icon: sidebarNavIcons.adminAdvanced,
       labelKey: "nav.adminAdvanced",
     });
   }

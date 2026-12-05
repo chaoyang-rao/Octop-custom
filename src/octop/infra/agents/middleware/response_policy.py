@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -36,17 +37,22 @@ _NEGATED = re.compile(
 )
 
 
-def _current_user_text(request: ModelRequest[Any]) -> str:
+def _current_user_message(request: ModelRequest[Any]) -> HumanMessage | None:
     user = next((m for m in reversed(request.messages) if isinstance(m, HumanMessage)), None)
     if user is None:
-        return ""
+        return None
     original = user
     rows = request.state.get("messages")
     if user.id is not None and isinstance(rows, list):
         original = next(
             (m for m in reversed(rows) if isinstance(m, HumanMessage) and m.id == user.id), user
         )
-    if original.additional_kwargs.get("octop_internal_event"):
+    return original
+
+
+def _current_user_text(request: ModelRequest[Any]) -> str:
+    original = _current_user_message(request)
+    if original is None or original.additional_kwargs.get("octop_internal_event"):
         return ""
     display = original.additional_kwargs.get("octop_display_text")
     text = display if isinstance(display, str) else original.text
@@ -77,6 +83,7 @@ class ResponsePolicyMiddleware(AgentMiddleware[Any, Any]):
         self._prompt = tr("agents.response_policy", locale)
         self._rewrite_prompt = tr("agents.response_rewrite_focus", locale)
         self._meeting_prompt = tr("agents.feishu_meeting_capabilities", locale)
+        self._meeting_evidence_prompt = tr("agents.feishu_meeting_evidence", locale)
         self._feishu_meetings = feishu_meetings
 
     def _with_policy(
@@ -89,6 +96,18 @@ class ResponsePolicyMiddleware(AgentMiddleware[Any, Any]):
             guidance.append(self._rewrite_prompt)
         if feishu_meetings and self._meeting_prompt not in existing:
             guidance.append(self._meeting_prompt)
+        user = _current_user_message(request)
+        evidence = user.additional_kwargs.get("octop_feishu_meeting_evidence") if user else None
+        if (
+            feishu_meetings
+            and user is not None
+            and isinstance(evidence, list)
+            and evidence
+            and not user.additional_kwargs.get("octop_internal_event")
+        ):
+            block = self._meeting_evidence_prompt + "\n" + json.dumps(evidence, ensure_ascii=False)
+            if block not in existing:
+                guidance.append(block)
         if not guidance:
             return request
         return request.override(

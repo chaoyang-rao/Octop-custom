@@ -30,6 +30,7 @@ from octop.api.deps import (
     resolve_websocket_user,
 )
 from octop.i18n.domains.voice import realtime_error_message
+from octop.infra.enterprise_resources.inference_node import managed_connection
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.utils.locale import Locale, normalize_locale, resolve_request_locale
 from octop.infra.voice import realtime
@@ -40,10 +41,11 @@ router = APIRouter()
 admin_router = APIRouter()
 
 
-def _voice_manager(server: Any) -> VoiceManager:
+def _voice_manager(server: Any, user: Any = None) -> VoiceManager:
     return VoiceManager(
         settings_repo=server.services.settings_repo,
         voice_provider_repo=server.services.voice_provider_repo,
+        company=managed_connection(server.services, user.id) if user is not None else None,
     )
 
 
@@ -55,6 +57,9 @@ def _active_payload(mgr: VoiceManager) -> dict[str, Any]:
     """
     active: dict[str, Any] = dict(mgr.get_active())
     active["stt_realtime"] = mgr.realtime_stt_config() is not None
+    managed = mgr.managed_models()
+    if managed:
+        active["company_models"] = managed
     return active
 
 
@@ -127,19 +132,19 @@ async def list_voice_providers(
 
 @router.get("/active")
 async def get_active_voice(
-    _: Any = Depends(current_user),
+    user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    return _active_payload(_voice_manager(server))
+    return _active_payload(_voice_manager(server, user))
 
 
 @router.put("/active")
 async def set_active_voice(
     body: ActiveVoiceBody,
-    _: Any = Depends(require_permission("voice")),
+    user: Any = Depends(require_permission("voice")),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    mgr = _voice_manager(server)
+    mgr = _voice_manager(server, user)
     mgr.set_active(stt=body.stt, tts=body.tts)
     return _active_payload(mgr)
 
@@ -149,14 +154,14 @@ async def transcribe_audio(
     audio: UploadFile = File(...),
     language: str = Form(default="zh-CN"),
     provider: str | None = Form(default=None),
-    _: Any = Depends(current_user),
+    user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     data = await audio.read()
     if not data:
         raise OctopError(ErrorCode.SLASH_BAD_ARGS, "audio file is empty")
     mime = audio.content_type or "audio/webm"
-    result = await _voice_manager(server).transcribe(
+    result = await _voice_manager(server, user).transcribe(
         data,
         mime=mime,
         language=language,
@@ -168,10 +173,10 @@ async def transcribe_audio(
 @router.post("/tts")
 async def synthesize_speech(
     body: TTSBody,
-    _: Any = Depends(current_user),
+    user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> StreamingResponse:
-    mgr = _voice_manager(server)
+    mgr = _voice_manager(server, user)
 
     async def _stream() -> AsyncIterator[bytes]:
         async for chunk in mgr.synthesize(
@@ -270,7 +275,7 @@ async def stream_transcription(
         await websocket.close(code=4001, reason="missing token")
         return
     try:
-        await resolve_websocket_user(server, token)
+        user = await resolve_websocket_user(server, token)
     except OctopError as exc:
         await websocket.close(code=4001, reason=f"auth failed: {exc.code.value}")
         return
@@ -278,7 +283,7 @@ async def stream_transcription(
     await websocket.accept()
     lang = normalize_locale(locale) if locale else resolve_request_locale(websocket)
 
-    config = _voice_manager(server).realtime_stt_config()
+    config = _voice_manager(server, user).realtime_stt_config()
     if config is None:
         await _ws_error(websocket, ErrorCode.VOICE_REALTIME_UNAVAILABLE, lang)
         await websocket.close(code=4004, reason="realtime STT is not configured")

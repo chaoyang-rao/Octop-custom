@@ -1,0 +1,1 @@
+import{j as jsxRuntimeExports}from"./vendor-react.B7-SCBrN.js";import{a1 as ExpertIcon}from"./index.Bg6eR9cC.js";function ExpertAgentAvatar({agentId,iconName,iconUrl,size=32,className,motion}){return jsxRuntimeExports.jsx(ExpertIcon,{agentId,iconUrl,iconName,size,className,motion})}export{ExpertAgentAvatar as E};

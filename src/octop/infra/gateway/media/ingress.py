@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from octop_gateway.media import MediaBackend
@@ -14,13 +15,22 @@ from octop.infra.gateway.media.inbound_store import inbound_rel_path, validate_i
 class AgentBackedMediaBackend(MediaBackend):
     """octop-gateway ``MediaBackend`` adapter backed by ``agent.workspace``."""
 
-    def __init__(self, workspace: BackendWorkspace, *, max_bytes: int | None = None) -> None:
+    def __init__(
+        self,
+        workspace: BackendWorkspace,
+        *,
+        max_bytes: int | None = None,
+        on_saved: Callable[[bytes, str], Awaitable[None]] | None = None,
+    ) -> None:
         self._workspace = workspace
         self._max_bytes = max_bytes
+        self._on_saved = on_saved
 
     async def save(self, data: bytes, key: str) -> None:
         validate_inbound_size(data, max_bytes=self._max_bytes)
         await self._workspace.aupload_bytes(inbound_rel_path(key), data)
+        if self._on_saved is not None:
+            await self._on_saved(data, key)
 
     async def read(self, key: str) -> bytes:
         rel = inbound_rel_path(key)

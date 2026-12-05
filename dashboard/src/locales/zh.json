@@ -1535,6 +1535,7 @@
     "dislike": "没帮助",
     "selectModel": "模型",
     "modelAuto": "自动",
+    "modelTaskAutoHint": "按当前任务选择模型，手动指定优先",
     "modelAutoHint": "使用智能体默认模型",
     "reasoningMode": "思考模式",
     "reasoningAuto": "自动",
@@ -2043,7 +2044,9 @@
     "teamWorkRunning": "专家处理中（已返回 {{done}}/{{total}}），小通汇总后本轮才结束。",
     "teamWorkSummary": "小通正在核对并整理最终答复，本轮尚未结束。",
     "teamWorkWaiting": "本轮尚未结束，正在等待确认或补充信息。",
-    "teamWorkStop": "停止本轮协作"
+    "teamWorkStop": "停止本轮协作",
+    "localKnowledge": "本机",
+    "companyKnowledge": "企业服务器"
   },
   "tools": {
     "unknown": "未知工具",
@@ -2101,7 +2104,8 @@
     "search_arxiv": "查询 arXiv 论文",
     "conversation_history": "读取对话历史",
     "expert_tasks": "专家任务调度",
-    "team_overview": "实时快速概览"
+    "team_overview": "实时快速概览",
+    "search_department_meetings": "检索部门会议知识"
   },
   "toolSettings": {
     "title": "工具设置",
@@ -7924,6 +7928,33 @@
     }
   },
   "taskQueue": {
+    "executionStats": {
+      "title": "执行统计",
+      "loading": "正在读取执行统计…",
+      "unavailable": "本次暂无执行统计",
+      "tools": "调用 {{count}} 次工具",
+      "cache": "缓存命中 {{tokens}} Token",
+      "input": "输入 {{tokens}} Token",
+      "output": "输出 {{tokens}} Token"
+    },
+    "flow": {
+      "overview": "队列状态概览",
+      "overviewStates": {
+        "queued": "待执行",
+        "running": "执行中",
+        "waiting": "待确认"
+      },
+      "progress": "执行进展",
+      "pending": "尚未开始",
+      "queued": "进入队列",
+      "execution": "执行阶段",
+      "result": "任务结果",
+      "handoff": "交接",
+      "returned": "已回传",
+      "awaitingReturn": "待回传",
+      "returnedTo": "已回传给 {{origin}}",
+      "awaitingReturnTo": "待回传给 {{origin}}"
+    },
     "coordinationStop": "停止协调",
     "coordinationStopHint": "停止主脑复核及尚未完成的成员任务，已完成成果保留。",
     "executorStatus": "专家执行",
@@ -8199,7 +8230,17 @@
       "sensitive_file_omitted": "已跳过敏感或不安全的文件。"
     },
     "actionFailed": "操作未完成，请重试。",
-    "finishApprovalBeforeQuote": "请先完成当前审批或取消引用，再继续回复。"
+    "finishApprovalBeforeQuote": "请先完成当前审批或取消引用，再继续回复。",
+    "batchArchive": "批量归档会话",
+    "batchArchiveHint": "勾选此专家的会话后一次归档；聊天内容保留，可在会话库的“已归档”中恢复。跨页选择会保留。",
+    "archiveSelected": "归档已选 {{count}} 条",
+    "clearSelection": "清空选择",
+    "batchArchived": "已归档 {{count}} 条会话",
+    "project": "项目",
+    "previousPage": "上一页",
+    "nextPage": "下一页",
+    "searchConversations": "搜索此专家的会话",
+    "selectConversation": "选择会话：{{title}}"
   },
   "scopedMemory": {
     "title": "跨会话记忆",
@@ -8447,6 +8488,23 @@
     "manageHint": "资源保存在桌宠自己的本机目录。企业发布的更新自动同步，成员个人授权与本地修改保留；可用专家由企业超级管理员决定。",
     "deviceName": "哆啦（Mac）",
     "modelServiceTitle": "企业词元模型服务",
+    "modelServiceSync": "同步上游目录",
+    "modelServiceMapped": "已映射 {{count}} 个上游模型",
+    "modelServiceSyncHint": "每5分钟同步上游；保留停用选择及个人配置。自动按任务需求选择对话模型，生成请求调用对应模型。",
+    "modelServiceUnpublished": "不下发",
+    "modelServiceCatalogue": "查看全部上游模型",
+    "modelServiceModelId": "模型 ID",
+    "modelServiceTask": "用途",
+    "modelTask": {
+      "chat": "对话",
+      "image": "生图",
+      "video": "视频",
+      "embedding": "向量",
+      "rerank": "重排",
+      "stt": "语音识别",
+      "tts": "语音合成"
+    },
+    "modelServiceSaveFirst": "请先保存当前修改，再同步目录。",
     "modelServiceHint": "飞书授权成员登录 Octop 或哆啦后自动获得词元模型连接。调用经过企业服务转发，共享模型密钥只保存在服务端；原有 Token 额度与成员权限继续生效。",
     "modelServiceEnabled": "启用企业内置模型",
     "modelServiceOrigin": "服务端上游 API 地址",
@@ -8459,6 +8517,14 @@
     "modelServiceParallel": "每位成员最多同时请求数",
     "modelServiceSaved": "哆啦模型服务已保存",
     "saveModelService": "保存模型服务",
+    "modelServiceAdditional": "下发其他类型模型",
+    "modelServiceCompany": "企业内置模型",
+    "modelServiceAdditionalHint": "从上游目录选择对应能力；留空表示不下发。上游密钥只保存在企业服务器。",
+    "modelServiceImage": "生图模型",
+    "modelServiceVideo": "视频模型",
+    "modelServiceStt": "语音识别模型",
+    "modelServiceTts": "语音合成模型",
+    "modelServiceVoiceName": "合成音色（可选）",
     "modelServicePrivacy": "授权中心仅记录模型和 Token 用量，不集中保存对话正文。模型请求会发送至配置的词元 API；聊天记录保存在成员本机。",
     "modelServiceLoadFailed": "模型服务加载失败",
     "independentHint": "首次会自动准备桌宠组件。打开后可关闭 Octop，桌宠仍会独立运行。",
@@ -8732,5 +8798,43 @@
     "reply": "管理员回复",
     "saved": "处理结果已保存",
     "saveFailed": "保存失败，编辑内容已保留。"
+  },
+  "meetingKnowledge": {
+    "onlineLibrary": "在线",
+    "libraryCount": "{{count}} 份服务器文档 · 只读",
+    "libraryEmpty": "服务器尚无会议文档",
+    "backToLibrary": "返回会议文档",
+    "title": "会议知识沉淀",
+    "name": "部门知识库名称",
+    "destination": "存入 Octop 知识库",
+    "selectBase": "选择你管理的专用知识库",
+    "groups": "共享给部门分组",
+    "members": "另外选择成员",
+    "enable": "启用服务器自动整理",
+    "serverHint": "仅选定部门分组和成员可提交、查看会议。服务器保留原始转录；索引完成后才显示入库完成。模型消耗计入整理管理员账号。",
+    "prepareBase": "请先在服务器启用知识索引并创建专用知识库，再回此处选择。",
+    "openBase": "配置服务器知识库",
+    "obsidian": "连接 Obsidian",
+    "obsidianHint": "会议文档保存在服务器。插件放入 Obsidian 的 .obsidian/plugins/ 后启用，填写企业授权中心 HTTPS 地址及本人只读授权。每分钟同步到“Octop会议”目录；不上传个人笔记，本地修改冲突时另存服务器版本。",
+    "plugin": "下载 Obsidian 插件",
+    "createToken": "创建本人只读授权（30 天）",
+    "revokeToken": "撤销此授权",
+    "tokenHint": "仅用于读取会议库，不能调用模型或管理账号。请复制到自己的插件中，勿分享。关闭后不再显示。",
+    "meeting": "会议标识",
+    "status": "处理状态",
+    "sources": "接收来源数",
+    "sentences": "转录句数",
+    "updated": "最近更新",
+    "view": "查看纪要",
+    "failed": "操作未完成，请检查知识库、成员权限和模型服务后重试。",
+    "prepareExperts": "创建运营、培训和会议专家草稿",
+    "states": {
+      "pending": "等待会议结束",
+      "processing": "正在整理",
+      "indexing": "正在建立知识索引",
+      "ready": "入库完成",
+      "failed": "整理失败，原文已保留",
+      "index_failed": "索引失败，文档已保留"
+    }
   }
 }

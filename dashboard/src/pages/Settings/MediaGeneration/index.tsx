@@ -453,6 +453,26 @@ export function MediaGenerationSettingsPanel() {
 
   return (
     <>
+      {config.company_models &&
+        (config.company_models.image || config.company_models.video) && (
+          <Alert
+            showIcon
+            type="info"
+            message={t("companion.modelServiceCompany")}
+            description={[
+              config.company_models.image &&
+                t("companion.modelServiceImage") +
+                  " · " +
+                  config.company_models.image,
+              config.company_models.video &&
+                t("companion.modelServiceVideo") +
+                  " · " +
+                  config.company_models.video,
+            ]
+              .filter(Boolean)
+              .join(" / ")}
+          />
+        )}
       <Card className={styles.routePanel}>
         <div className={styles.routeHeader}>
           <div className={styles.routeHeading}>

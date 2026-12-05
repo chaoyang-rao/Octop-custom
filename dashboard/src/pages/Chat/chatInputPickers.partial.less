@@ -678,6 +678,7 @@
   align-items: center;
   gap: 10px;
   width: 100%;
+  min-height: 40px;
   box-sizing: border-box;
   padding: 8px 12px;
   background: transparent;
@@ -700,31 +701,6 @@
 .connectorPickerSwitch {
   flex-shrink: 0;
   margin-left: auto;
-}
-
-.connectorPickerAvatar {
-  flex-shrink: 0;
-  width: 32px;
-  height: 32px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  overflow: hidden;
-  background: var(--fn-bg-subtle, #f3f4f6);
-}
-
-.knowledgePickerAvatar {
-  flex-shrink: 0;
-  width: 32px;
-  height: 32px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  overflow: hidden;
-  color: #0284c7;
-  background: rgba(14, 165, 233, 0.12);
 }
 
 .shortcutPickerIcon {
@@ -782,12 +758,6 @@
   font-weight: 600;
   line-height: 1;
   overflow: hidden;
-}
-
-.skillPickerAvatarImg {
-  width: 18px;
-  height: 18px;
-  object-fit: contain;
 }
 
 .skillPickerText {
@@ -1097,10 +1067,6 @@
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
-
-  svg {
-    flex-shrink: 0;
-  }
 }
 
 .mobileOverflowItemMeta {

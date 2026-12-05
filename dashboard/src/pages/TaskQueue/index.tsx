@@ -41,7 +41,15 @@ import { workflowGraphError } from "./workflowValidation";
 import { saveBlobAsFile } from "../../utils/saveBlobAsFile";
 import { ExpertPortrait } from "../../components/expertPortrait";
 import TaskDispatchDetails from "./TaskDispatchDetails";
+import TaskExecutionSummary from "./TaskExecutionSummary";
 import { CoordinationStatusTag } from "./TaskCoordinationDetails";
+import {
+  QueueActivity,
+  StateMark,
+  TaskLifecycle,
+  TaskQueueTrack,
+  terminalTaskStates,
+} from "./TaskFlow";
 import {
   taskCreateFromDraft,
   taskActionError,
@@ -52,7 +60,7 @@ import {
   type TaskDraft,
 } from "./dispatchPresentation";
 
-const terminal = new Set(["completed", "failed", "cancelled", "interrupted"]);
+const terminal = terminalTaskStates;
 const stateColors: Record<string, string> = {
   queued: "blue",
   running: "processing",
@@ -81,6 +89,12 @@ export default function TaskQueue() {
   }));
   const agentName = (id: string) =>
     owned.find((agent) => agent.agent_id === id)?.name ?? id;
+  const originName = (task: QueuedTask) => {
+    const dispatch = task.dispatch;
+    if (!dispatch?.origin_thread_id) return undefined;
+    return owned.find((agent) => agent.agent_id === dispatch.origin_agent_id)
+      ?.name;
+  };
   const renderExpert = (id: string) => {
     const expert = owned.find((agent) => agent.agent_id === id);
     return (
@@ -370,8 +384,11 @@ export default function TaskQueue() {
       showError(error);
     }
   };
-  const status = (state: string) => (
-    <Tag color={stateColors[state]}>
+  const status = (state: string, mark = false) => (
+    <Tag
+      color={stateColors[state]}
+      icon={mark ? <StateMark state={state} /> : undefined}
+    >
       {t(`taskQueue.states.${state}`, state)}
     </Tag>
   );
@@ -404,17 +421,20 @@ export default function TaskQueue() {
           title: t("taskQueue.status"),
           dataIndex: "state",
           render: (_, task) => (
-            <Space wrap size={4}>
-              {task.dispatch?.coordination && (
-                <Typography.Text type="secondary">
-                  {t("taskQueue.executorStatus")}
-                </Typography.Text>
-              )}
-              {status(task.state)}
-              {task.dispatch?.coordination && (
-                <CoordinationStatusTag scope={task.dispatch.coordination} />
-              )}
-            </Space>
+            <div>
+              <Space wrap size={4}>
+                {task.dispatch?.coordination && (
+                  <Typography.Text type="secondary">
+                    {t("taskQueue.executorStatus")}
+                  </Typography.Text>
+                )}
+                {status(task.state, true)}
+                {task.dispatch?.coordination && (
+                  <CoordinationStatusTag scope={task.dispatch.coordination} />
+                )}
+              </Space>
+              <TaskQueueTrack task={task} origin={originName(task)} />
+            </div>
           ),
         },
         {
@@ -601,7 +621,16 @@ export default function TaskQueue() {
         )}
         <Tabs
           items={[
-            { key: "tasks", label: t("taskQueue.tasks"), children: taskTable },
+            {
+              key: "tasks",
+              label: t("taskQueue.tasks"),
+              children: (
+                <>
+                  <QueueActivity tasks={tasks} />
+                  {taskTable}
+                </>
+              ),
+            },
             {
               key: "workflows",
               label: t("taskQueue.workflows"),
@@ -727,7 +756,7 @@ export default function TaskQueue() {
                     {
                       title: t("taskQueue.status"),
                       dataIndex: "state",
-                      render: status,
+                      render: (state: string) => status(state),
                     },
                     {
                       title: t("taskQueue.created"),
@@ -1154,9 +1183,15 @@ export default function TaskQueue() {
                   {t("taskQueue.executorStatus")}
                 </Typography.Text>
               )}
-              {status(selected.state)}
+              {status(selected.state, true)}
               {renderExpert(selected.agent_id)}
             </Space>
+            <TaskLifecycle
+              task={selected}
+              expert={agentName(selected.agent_id)}
+              origin={originName(selected)}
+              formatTime={formatTime}
+            />
             {selected.error_code && (
               <Alert
                 type="warning"
@@ -1178,6 +1213,12 @@ export default function TaskQueue() {
               >
                 {t("taskQueue.openConversation")}
               </Button>
+            )}
+            {terminal.has(selected.state) && (
+              <TaskExecutionSummary
+                key={`${selected.id}/${selected.attempt}`}
+                task={selected}
+              />
             )}
             {selected.dispatch && (
               <TaskDispatchDetails

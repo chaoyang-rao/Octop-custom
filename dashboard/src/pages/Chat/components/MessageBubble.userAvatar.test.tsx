@@ -3,12 +3,21 @@ import { describe, expect, it, vi } from "vitest";
 import MessageBubble from "./MessageBubble";
 import type { ChatMessage } from "../hooks/useChat";
 import type { OctopUser } from "../../../api/modules/auth";
+import type { OctopAgent } from "../../../context/AgentContext";
 
 const currentUser: Partial<OctopUser> = {
   username: "ada",
   display_name: "Ada",
   avatar_icon: "business",
   avatar_url: null,
+};
+
+const agentContext: {
+  activeAgent: Partial<OctopAgent>;
+  agents: Partial<OctopAgent>[];
+} = {
+  activeAgent: { agent_id: "host", name: "助手", icon_name: "bot" },
+  agents: [],
 };
 
 vi.mock("react-i18next", () => ({
@@ -41,10 +50,7 @@ vi.mock("../../../context/VoiceOutputContext", () => ({
 }));
 
 vi.mock("../../../context/AgentContext", () => ({
-  useAgent: () => ({
-    activeAgent: { agent_id: "host", name: "助手", icon_name: "bot" },
-    agents: [],
-  }),
+  useAgent: () => agentContext,
 }));
 
 function userMessage(extra: Partial<ChatMessage> = {}): ChatMessage {
@@ -93,5 +99,64 @@ describe("MessageBubble user avatar", () => {
       "/api/users/7/avatar",
     );
     expect(sender.querySelector("svg")).toBeNull();
+  });
+});
+
+describe("MessageBubble expert color", () => {
+  it("uses the conversation expert's rendered avatar color during a route change", () => {
+    agentContext.activeAgent = {
+      agent_id: "previous",
+      avatar_shape: "blob",
+      avatar_color: "red",
+    };
+    agentContext.agents = [
+      { agent_id: "blue", icon_url: "/expert-avatars/v3/star-blue.svg" },
+      {
+        agent_id: "cyan",
+        config: { avatar: { shape: "blob", color: "jade" } },
+      },
+    ];
+    const msg = userMessage();
+    const { rerender } = render(<MessageBubble message={msg} agentId="blue" />);
+    const bubble = screen.getByText("hello there").parentElement;
+    expect(bubble).toHaveAttribute("data-expert-color", "blue");
+    expect(bubble?.style.getPropertyValue("--chat-expert-bubble-color")).toBe(
+      "#1084FE",
+    );
+
+    rerender(<MessageBubble message={msg} agentId="cyan" />);
+    expect(screen.getByText("hello there").parentElement).toHaveAttribute(
+      "data-expert-color",
+      "cyan",
+    );
+  });
+
+  it("uses the primary expert's theme color and keeps a team bubble neutral", () => {
+    agentContext.activeAgent = {
+      agent_id: "host",
+      avatar_shape: "star",
+      avatar_color: "violet",
+      is_team_primary: true,
+    };
+    agentContext.agents = [
+      {
+        agent_id: "team",
+        kind: "team",
+        avatar_shape: "star",
+        avatar_color: "violet",
+      },
+    ];
+    const msg = userMessage();
+    const { rerender } = render(<MessageBubble message={msg} agentId="host" />);
+    const bubble = screen.getByText("hello there").parentElement;
+    expect(bubble).toHaveAttribute("data-expert-color", "primary");
+    expect(bubble?.style.getPropertyValue("--chat-expert-bubble-color")).toBe(
+      "var(--octop-primary-body)",
+    );
+
+    rerender(<MessageBubble message={msg} agentId="team" />);
+    expect(screen.getByText("hello there").parentElement).not.toHaveAttribute(
+      "data-expert-color",
+    );
   });
 });

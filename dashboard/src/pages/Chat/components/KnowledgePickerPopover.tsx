@@ -9,8 +9,8 @@ import SearchablePickerPanel, {
 } from "../../../components/ChatPicker/SearchablePickerPanel";
 import { message } from "@/utils/antdMessage";
 import type { KnowledgeBase } from "../../../api/modules/knowledgeBases";
+import { DEPARTMENT_MEETINGS_REF } from "../../../api/modules/meetingKnowledge";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
-import { knowledgeIconForName } from "../../KnowledgeBases/knowledgeIcons";
 import styles from "../index.module.less";
 
 interface KnowledgePickerPopoverProps {
@@ -77,13 +77,19 @@ export default function KnowledgePickerPopover({
               active && styles.connectorPickerItemActive,
             )}
           >
-            <span className={styles.knowledgePickerAvatar}>
-              {knowledgeIconForName(knowledgeBase.icon_name, 16)}
-            </span>
             <span className={pickerStyles.itemText}>
               <span className={pickerStyles.itemName}>
                 {knowledgeBase.name}
               </span>
+              {!remoteManaged && (
+                <span className={pickerStyles.itemDesc}>
+                  {t(
+                    knowledgeBase.id === DEPARTMENT_MEETINGS_REF
+                      ? "chat.companyKnowledge"
+                      : "chat.localKnowledge",
+                  )}
+                </span>
+              )}
               {knowledgeBase.default_open &&
               currentUserId != null &&
               knowledgeBase.owner_user_id === currentUserId ? (
@@ -98,6 +104,7 @@ export default function KnowledgePickerPopover({
             </span>
             <Switch
               size="small"
+              aria-label={knowledgeBase.name}
               className={styles.connectorPickerSwitch}
               checked={active}
               onChange={(checked) => {

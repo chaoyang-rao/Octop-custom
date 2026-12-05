@@ -272,6 +272,9 @@ class CronDeliveryService:
         bases = (
             knowledge_repo.list_all() if is_admin else knowledge_repo.list_visible(session.user_id)
         )
+        from octop.infra.knowledge.meeting_scope import scoped_meeting_bases
+
+        bases = scoped_meeting_bases(self._repos, bases, session.user_id)
         locale = resolve_user_locale(
             user_repo=self._repos.user_repo,
             user_id=session.user_id,

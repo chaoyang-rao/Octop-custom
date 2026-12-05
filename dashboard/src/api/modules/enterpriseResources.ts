@@ -82,6 +82,8 @@ const node = "/enterprise-resources";
 const send = <T>(url: string, method: string, body: unknown) =>
   request<T>(url, { method, body: JSON.stringify(body) });
 export const resourcesApi = {
+  starters: () =>
+    send<ResourceAdminState>(`${center}/starter-experts`, "POST", {}),
   admin: () => request<ResourceAdminState>(`${center}/catalog`),
   members: () => request<EnterpriseMcpMember[]>(`${center}/members`),
   bundle: (hash: string) =>

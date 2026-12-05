@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from typing import Annotated, Any
 
 from langchain_core.tools import StructuredTool
 from langgraph.config import get_config
 from pydantic import Field
 
+from octop.i18n import tr
+from octop.infra.knowledge.default_open import DEPARTMENT_MEETINGS_REF
 from octop.infra.knowledge.retrieve import DEFAULT_RETRIEVAL_K, retrieve_context
 
 SEARCH_KNOWLEDGE_TOOL = "search_knowledge"
@@ -94,6 +97,21 @@ class KnowledgeToolServices:
     def provider_repo(self) -> Any:
         return self._manager._repos.provider_repo
 
+    @property
+    def user_repo(self) -> Any:
+        return self._manager._repos.user_repo
+
+    @property
+    def repos(self) -> Any:
+        return self._manager._repos
+
+    async def search_department_meetings(self, user_id: int, query: str) -> str:
+        reader = self._manager.meeting_knowledge_reader
+        if reader is None:
+            _, _, _, locale = _tool_ctx()
+            return tr("knowledge.meetings.search_unavailable", locale)
+        return str(await reader(user_id, query))
+
 
 def build_knowledge_tools(services: Any) -> list[StructuredTool]:
     """Return built-in knowledge retrieval tools (wired via HarnessAgentConfig.tools)."""
@@ -122,22 +140,35 @@ def build_knowledge_tools(services: Any) -> list[StructuredTool]:
             user_id, is_admin, kb_ids, locale = _tool_ctx()
             if not kb_ids:
                 return "No knowledge bases selected for this turn."
+            local_ids = [kb_id for kb_id in kb_ids if kb_id != DEPARTMENT_MEETINGS_REF]
             context = await retrieve_context(
                 services,
                 user_id=user_id,
                 is_admin=is_admin,
                 query=query,
-                knowledge_base_ids=kb_ids,
+                knowledge_base_ids=local_ids,
                 k=k,
                 locale=locale,
             )
+            if DEPARTMENT_MEETINGS_REF in kb_ids:
+                configurable = get_config().get("configurable") or {}
+                actor = configurable.get("octop_authenticated_user_id")
+                meeting_context = tr("knowledge.meetings.search_unavailable", locale)
+                if actor == user_id and callable(reader) and query.strip():
+                    # Retain local results if the live enterprise check fails.
+                    with suppress(Exception):
+                        meeting_context = str(await reader(user_id, query.strip()[:2000]))
+                label = tr("knowledge.meetings.library_name", locale)
+                context = "\n\n".join(
+                    part for part in (context, f"## {label}\n{meeting_context}") if part
+                )
             if not context:
                 return "No relevant passages found."
             return context
         except Exception as exc:
             return f"Knowledge search failed: {exc}"
 
-    return [
+    tools = [
         StructuredTool.from_function(
             coroutine=search_knowledge,
             name=SEARCH_KNOWLEDGE_TOOL,
@@ -145,3 +176,24 @@ def build_knowledge_tools(services: Any) -> list[StructuredTool]:
             description=format_search_knowledge_description([]),
         )
     ]
+    reader = getattr(services, "search_department_meetings", None)
+    config = getattr(services, "config", None)
+    if callable(reader) and (
+        getattr(config, "enterprise_center_enabled", False)
+        or getattr(config, "enterprise_authority_url", None)
+    ):
+
+        async def search_department_meetings(
+            query: Annotated[str, Field(min_length=1, max_length=2000)],
+        ) -> str:
+            user_id, _, _, _ = _tool_ctx()
+            return str(await reader(user_id, query))
+
+        tools.append(
+            StructuredTool.from_function(
+                coroutine=search_department_meetings,
+                name="search_department_meetings",
+                description="Search indexed department meeting minutes and transcript passages at the enterprise server. Membership is checked live. Cite only returned evidence; server links refer to the remote knowledge base.",
+            )
+        )
+    return tools

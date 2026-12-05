@@ -29,6 +29,7 @@ import { apiErrorMessage } from "../../utils/apiError";
 import { saveBlobAsFile } from "../../utils/saveBlobAsFile";
 import { useServerTimezone } from "../../hooks/useServerTimezone";
 import { formatServerDateTime } from "../../utils/formatMessageTime";
+import { archiveConversations } from "../Chat/utils/archiveConversation";
 
 export default function ConversationLibrary() {
   const { t } = useTranslation();
@@ -44,6 +45,7 @@ export default function ConversationLibrary() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<string>();
   const [rows, setRows] = useState<Conversation[]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [offset, setOffset] = useState(0);
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -94,6 +96,35 @@ export default function ConversationLibrary() {
       sequence.current++;
     };
   }, [load]);
+  const resetSelectionScope = () => {
+    sequence.current++;
+    setSelectedIds([]);
+    setRows([]);
+    setMore(false);
+    setOffset(0);
+  };
+  const archiveSelected = async () => {
+    setBusy(true);
+    try {
+      const { archivedIds, errors } = await archiveConversations(selectedIds);
+      setSelectedIds((ids) => ids.filter((id) => !archivedIds.has(id)));
+      setRows((current) =>
+        current.filter((row) => !archivedIds.has(row.thread_id)),
+      );
+      if (archivedIds.size) {
+        message.success(
+          t("conversationLibrary.batchArchived", { count: archivedIds.size }),
+        );
+      }
+      if (errors.length) showError(errors[0]);
+      if (offset) setOffset(0);
+      else await load();
+    } catch (error) {
+      showError(error);
+    } finally {
+      setBusy(false);
+    }
+  };
   const closeImport = async () => {
     if (busy) return;
     if (preview?.state === "preview" && !result) {
@@ -210,38 +241,70 @@ export default function ConversationLibrary() {
           activeKey={archived ? "archived" : "active"}
           onChange={(key) => {
             setArchived(key === "archived");
-            setOffset(0);
+            resetSelectionScope();
           }}
           items={[
-            { key: "active", label: t("conversationLibrary.active") },
-            { key: "archived", label: t("conversationLibrary.archiveTab") },
+            {
+              key: "active",
+              label: t("conversationLibrary.active"),
+              disabled: busy,
+            },
+            {
+              key: "archived",
+              label: t("conversationLibrary.archiveTab"),
+              disabled: busy,
+            },
           ]}
         />
         <Space wrap>
           <Input.Search
             allowClear
+            disabled={busy}
             placeholder={t("conversationLibrary.search")}
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
-              setOffset(0);
+              resetSelectionScope();
             }}
             style={{ width: 280 }}
           />
           <Select
             allowClear
+            disabled={busy}
             placeholder={t("conversationLibrary.expert")}
             options={choices}
             value={filter}
             onChange={(value) => {
               setFilter(value);
-              setOffset(0);
+              resetSelectionScope();
             }}
             style={{ width: 180 }}
           />
-          <Button onClick={() => void load()}>
+          <Button disabled={busy} onClick={() => void load()}>
             {t("conversationLibrary.refresh")}
           </Button>
+          {!archived && (
+            <Button
+              type="primary"
+              disabled={!selectedIds.length || busy || loading}
+              onClick={() => void archiveSelected()}
+            >
+              {selectedIds.length
+                ? t("conversationLibrary.archiveSelected", {
+                    count: selectedIds.length,
+                  })
+                : t("conversationLibrary.batchArchive")}
+            </Button>
+          )}
+          {!archived && selectedIds.length > 0 && (
+            <Button
+              type="text"
+              disabled={busy}
+              onClick={() => setSelectedIds([])}
+            >
+              {t("conversationLibrary.clearSelection")}
+            </Button>
+          )}
         </Space>
         <Table<Conversation>
           rowKey="thread_id"
@@ -250,6 +313,21 @@ export default function ConversationLibrary() {
           pagination={false}
           size="small"
           scroll={{ x: 720 }}
+          rowSelection={
+            archived
+              ? undefined
+              : {
+                  selectedRowKeys: selectedIds,
+                  preserveSelectedRowKeys: true,
+                  onChange: (ids) => setSelectedIds(ids.map(String)),
+                  getCheckboxProps: (row) => ({
+                    disabled: busy || loading,
+                    "aria-label": t("conversationLibrary.selectConversation", {
+                      title: row.title || t("conversationLibrary.untitled"),
+                    }),
+                  }),
+                }
+          }
           columns={[
             {
               title: t("conversationLibrary.conversation"),
@@ -298,6 +376,9 @@ export default function ConversationLibrary() {
                         row.thread_id,
                         !row.archived,
                       );
+                      setSelectedIds((ids) =>
+                        ids.filter((id) => id !== row.thread_id),
+                      );
                       await load();
                     } catch (error) {
                       showError(error);
@@ -318,13 +399,13 @@ export default function ConversationLibrary() {
         />
         <Space>
           <Button
-            disabled={!offset || loading}
+            disabled={!offset || loading || busy}
             onClick={() => setOffset(Math.max(0, offset - 50))}
           >
             {t("conversationLibrary.previous")}
           </Button>
           <Button
-            disabled={!more || loading}
+            disabled={!more || loading || busy}
             onClick={() => setOffset(offset + 50)}
           >
             {t("conversationLibrary.next")}

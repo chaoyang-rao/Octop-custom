@@ -1,0 +1,22 @@
+[Unit]
+Description=Octop project MCP bridge
+After=network-online.target octop-project-mcp-tunnel.service
+Wants=network-online.target octop-project-mcp-tunnel.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/octop-enterprise/project-mcp
+Environment=OCTOP_PROJECT_MCP_PACKAGES=/opt/octop-enterprise/project-mcp/packages
+Environment=OCTOP_PROJECT_MCP_NODE=/usr/bin/node
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/octop-enterprise/project-mcp/.venv/bin/python -m uvicorn project_bridge:create_app --factory --host 127.0.0.1 --port 18124 --no-access-log --no-proxy-headers
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

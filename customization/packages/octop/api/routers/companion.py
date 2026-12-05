@@ -8,7 +8,7 @@ import os
 from datetime import date
 from typing import Any, Literal
 
-from fastapi import APIRouter, Body, Depends, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, SecretStr
 
@@ -24,7 +24,13 @@ from octop.infra.enterprise_resources.companion import (
     companion_mode,
 )
 from octop.infra.enterprise_resources.companion_installers import installer_for
-from octop.infra.enterprise_resources.inference import InferenceConfig, inference_for
+from octop.infra.enterprise_resources.inference import (
+    MAX_BODY,
+    VIDEO_ENDPOINT,
+    InferenceConfig,
+    inference_for,
+)
+from octop.infra.enterprise_resources.inference_capabilities import InferenceCapabilities
 from octop.infra.enterprise_resources.inference_node import company_model_usage
 from octop.infra.enterprise_resources.models import StrictModel
 from octop.infra.errors import ErrorCode, OctopError
@@ -266,6 +272,8 @@ class ModelServiceProfile(BaseModel):
     default_model: str
     models: list[dict[str, Any]]
     stream_usage: bool
+    capabilities: InferenceCapabilities
+    catalog: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class CompanyUsageRow(BaseModel):
@@ -421,6 +429,7 @@ class ModelServiceAdmin(BaseModel):
     requests_per_minute: int
     concurrent_per_user: int
     key_configured: bool
+    capabilities: InferenceCapabilities
 
 
 class ModelServiceUpdate(StrictModel):
@@ -434,6 +443,26 @@ class ModelServiceUpdate(StrictModel):
     requests_per_minute: int = 20
     concurrent_per_user: int = 2
     api_key: SecretStr | None = None
+    capabilities: InferenceCapabilities | None = None
+
+
+class ModelCatalogSync(StrictModel):
+    expected_etag: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@center_router.post(
+    "/enterprise/companion/admin/inference/sync",
+    response_model=ModelServiceAdmin,
+    summary="Synchronize upstream model IDs and capabilities without resetting member settings",
+)
+async def model_catalog_sync(
+    body: ModelCatalogSync,
+    user: User = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    service = inference_for(server)
+    await service.sync_catalog(user, body.expected_etag)
+    return await asyncio.to_thread(service.admin, user)
 
 
 @center_router.get(
@@ -467,6 +496,7 @@ async def model_admin_save(
     values.update(
         api_key=body.api_key.get_secret_value() if body.api_key is not None else old.api_key,
         headers=old.headers,
+        capabilities=body.capabilities if body.capabilities is not None else old.capabilities,
     )
     try:
         config = InferenceConfig.model_validate(values)
@@ -538,3 +568,75 @@ async def model_responses(
     server: Any = Depends(get_server),
 ) -> Response:
     return await _model_reply(server, user, "responses", payload)
+
+
+@center_router.post(
+    "/enterprise/companion/inference/v1/embeddings",
+    summary="Embed text with the assigned company model",
+)
+@center_router.post(
+    "/enterprise/companion/inference/v1/images/generations",
+    summary="Generate an image with the assigned company model",
+)
+@center_router.post(
+    "/enterprise/companion/inference/v1/" + VIDEO_ENDPOINT,
+    summary="Start a company video generation task",
+)
+@center_router.post(
+    "/enterprise/companion/inference/v1/audio/speech",
+    summary="Synthesize speech with the assigned company model",
+)
+async def model_capability(
+    request: Request,
+    payload: dict[str, Any] = Body(...),
+    user: User = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> Response:
+    endpoint = request.url.path.split("/inference/v1/", 1)[-1]
+    result = await inference_for(server).capability(user, endpoint, payload)
+    headers = {"Cache-Control": "no-store"}
+    if isinstance(result, bytes):
+        return Response(result, media_type="audio/mpeg", headers=headers)
+    return JSONResponse(result, headers=headers)
+
+
+@center_router.post(
+    "/enterprise/companion/inference/v1/audio/transcriptions",
+    summary="Transcribe audio with the assigned company model",
+)
+async def model_transcription(
+    file: UploadFile = File(...),
+    model: str = Form(...),
+    language: str = Form(default="zh"),
+    user: User = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> Response:
+    audio = await file.read(MAX_BODY + 1)
+    if not audio or len(audio) > MAX_BODY:
+        raise OctopError.localized(ErrorCode.DORA_MODEL_INVALID_REQUEST)
+    result = await inference_for(server).capability(
+        user,
+        "audio/transcriptions",
+        {"model": model, "language": language},
+        audio=(
+            file.filename or "audio.wav",
+            audio,
+            file.content_type or "application/octet-stream",
+        ),
+    )
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@center_router.get(
+    "/enterprise/companion/inference/v1/tasks/{task_id}",
+    summary="Read a video task created by the current company member",
+)
+async def model_video_task(
+    task_id: str,
+    user: User = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> Response:
+    return JSONResponse(
+        await inference_for(server).video_task(user, task_id),
+        headers={"Cache-Control": "no-store"},
+    )

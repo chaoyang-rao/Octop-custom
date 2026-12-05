@@ -4,11 +4,15 @@ import { App } from "antd";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { conversationsApi } from "../../api/modules/conversations";
+import { emitSessionEvent } from "../Chat/hooks/chatStore";
 import ConversationLibrary from "./index";
 
 vi.mock("react-i18next", async (importOriginal) => {
   const original = await importOriginal<typeof import("react-i18next")>();
-  const t = (key: string) => key;
+  const t = (key: string, values?: { count?: number; title?: string }) => {
+    const suffix = values?.count ?? values?.title;
+    return suffix === undefined ? key : `${key}:${suffix}`;
+  };
   return {
     ...original,
     useTranslation: () => ({ t, i18n: { language: "en" } }),
@@ -33,6 +37,7 @@ vi.mock("../../context/AgentContext", () => ({
 vi.mock("../../hooks/useServerTimezone", () => ({
   useServerTimezone: () => "Asia/Shanghai",
 }));
+vi.mock("../Chat/hooks/chatStore", () => ({ emitSessionEvent: vi.fn() }));
 vi.mock("../../api/modules/conversations", () => ({
   conversationsApi: {
     list: vi.fn(),
@@ -44,6 +49,16 @@ vi.mock("../../api/modules/conversations", () => ({
   },
 }));
 const api = vi.mocked(conversationsApi);
+const conversation = (id: string) => ({
+  thread_id: id,
+  agent_id: "a",
+  agent_name: "Owned expert",
+  title: id,
+  kind: "expert",
+  archived: false,
+  last_active: 10,
+  created_at: 10,
+});
 beforeEach(() => {
   vi.clearAllMocks();
   api.list.mockResolvedValue({
@@ -141,4 +156,74 @@ describe("conversation library", () => {
     );
     await waitFor(() => expect(screen.queryByText("Existing chat")).toBeNull());
   }, 20000);
+
+  it("archives only checked conversations across pages and retains failed selections", async () => {
+    api.list
+      .mockResolvedValueOnce({
+        conversations: [conversation("first"), conversation("unselected")],
+        has_more: true,
+        next_offset: 50,
+      })
+      .mockResolvedValueOnce({
+        conversations: [conversation("second")],
+        has_more: false,
+        next_offset: 100,
+      });
+    api.archive.mockImplementation(async (id) => {
+      if (id === "second") throw new Error("Archive failed");
+      return { ...conversation(id), archived: true };
+    });
+    mount();
+    await screen.findByText("first");
+    expect(
+      screen.getByRole("button", { name: "conversationLibrary.batchArchive" }),
+    ).toBeDisabled();
+    await userEvent.click(
+      screen.getByRole("checkbox", {
+        name: "conversationLibrary.selectConversation:first",
+      }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "conversationLibrary.next" }),
+    );
+    await screen.findByText("second");
+    await userEvent.click(
+      screen.getByRole("checkbox", {
+        name: "conversationLibrary.selectConversation:second",
+      }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "conversationLibrary.archiveSelected:2",
+      }),
+    );
+    await waitFor(() =>
+      expect(api.archive.mock.calls).toEqual([
+        ["first", true],
+        ["second", true],
+      ]),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", {
+          name: "conversationLibrary.archiveSelected:1",
+        }),
+      ).toBeEnabled(),
+    );
+    expect(emitSessionEvent).toHaveBeenCalledExactlyOnceWith({
+      kind: "sessionArchived",
+      sessionId: "first",
+      agentId: "a",
+    });
+
+    await userEvent.click(
+      screen.getByRole("tab", { name: "conversationLibrary.archiveTab" }),
+    );
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: "conversationLibrary.archiveSelected:1",
+      }),
+    ).not.toBeInTheDocument();
+  });
 });

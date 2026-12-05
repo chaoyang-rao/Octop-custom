@@ -6,6 +6,7 @@ audience to members of those groups. Owners, creators, and admins are unchanged.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from typing import Any, TypeVar
 
@@ -46,6 +47,17 @@ def model_resource_key(provider_name: str, model_id: str) -> str:
     return f"{provider_name}/{model_id}"
 
 
+def managed_model_owner_allowed(provider: Any, user_id: int) -> bool:
+    """Personal company device grants must never be borrowed by another account."""
+    if provider.kind != "enterprise":
+        return True
+    try:
+        extra = json.loads(provider.extra_json or "{}")
+    except (TypeError, ValueError):
+        return False
+    return isinstance(extra, dict) and extra.get("managed_owner") == user_id
+
+
 def model_ref_allowed(
     repos: Any,
     *,
@@ -53,13 +65,16 @@ def model_ref_allowed(
     is_admin: bool,
     model_ref: str | None,
 ) -> bool:
-    """Whether *model_ref* (``provider/model``) passes the group layer.
+    """Whether *model_ref* passes member credential ownership and group visibility.
 
     Blank refs, ``auto``, and refs without a provider prefix are not model grants.
     """
     ref = (model_ref or "").strip()
     if not ref or ref.lower() == "auto" or "/" not in ref:
         return True
+    provider = repos.provider_repo.get_by_name(ref.partition("/")[0])
+    if provider is not None and not managed_model_owner_allowed(provider, user_id):
+        return False
     return GroupAccess(repos).allows(
         user_id=user_id,
         is_admin=is_admin,

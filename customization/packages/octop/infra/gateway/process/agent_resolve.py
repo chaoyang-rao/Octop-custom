@@ -37,4 +37,11 @@ def media_backend_for_agent(
         return None
     config = agent_manager.octop_config
     max_bytes = int(config.max_upload_bytes)
-    return AgentBackedMediaBackend(workspace, max_bytes=max_bytes)
+
+    async def on_saved(data: bytes, key: str) -> None:
+        # Channels can start before the server registers its intake service.
+        sink = getattr(agent_manager, "meeting_transcript_sink", None)
+        if sink is not None:
+            await sink(agent_id, data, key)
+
+    return AgentBackedMediaBackend(workspace, max_bytes=max_bytes, on_saved=on_saved)

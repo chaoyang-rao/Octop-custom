@@ -109,7 +109,9 @@ export const conversationsApi = {
       next_offset: number;
     }>(
       `/conversations?${new URLSearchParams(
-        Object.entries(params).map(([key, value]) => [key, String(value)]),
+        Object.entries(params)
+          .filter(([, value]) => value !== undefined)
+          .map(([key, value]) => [key, String(value)]),
       )}`,
     ),
   archive: (id: string, archived: boolean) =>

@@ -1,0 +1,18 @@
+[Unit]
+Description=Private tunnel for Octop project MCP origins
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+LoadCredential=ssh_key:/etc/octop/project-mcp/ssh_key
+ExecStart=/usr/bin/ssh -F /dev/null -NT -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/octop/project-mcp/known_hosts -o ExitOnForwardFailure=yes -o ServerAliveInterval=25 -o ServerAliveCountMax=3 -i %d/ssh_key -L 127.0.0.1:18096:127.0.0.1:8096 -L 127.0.0.1:18081:127.0.0.1:8081 octop-mcp-tunnel@101.33.215.112
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

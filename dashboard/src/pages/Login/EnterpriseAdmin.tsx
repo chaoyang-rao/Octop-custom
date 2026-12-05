@@ -21,6 +21,9 @@ const FeedbackAdmin = lazy(() => import("../Feedback/FeedbackAdmin"));
 import styles from "./EnterpriseAdmin.module.less";
 
 const UsersPage = lazy(() => import("../Admin/Users"));
+const MeetingKnowledgeAdmin = lazy(
+  () => import("../EnterpriseResources/MeetingKnowledgeAdmin"),
+);
 
 const EnterpriseResourceAdmin = lazy(
   () => import("../EnterpriseResources/Admin"),
@@ -94,6 +97,18 @@ export default function EnterpriseAdmin() {
             children: (
               <Suspense fallback={<Spin />}>
                 <EnterpriseResourceAdmin resourceKind="skill" />
+              </Suspense>
+            ),
+          },
+          {
+            key: "meeting-knowledge",
+            label: (
+              <TabLabel icon={Layers3}>{t("meetingKnowledge.title")}</TabLabel>
+            ),
+            destroyOnHidden: true,
+            children: (
+              <Suspense fallback={<Spin />}>
+                <MeetingKnowledgeAdmin />
               </Suspense>
             ),
           },

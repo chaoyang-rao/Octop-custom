@@ -57,7 +57,7 @@ describe("<ConnectorCard />", () => {
     expect(title.className).toContain("typography-ellipsis");
   });
 
-  it("renders the OpenAlex catalog logo instead of the generic MCP fallback", () => {
+  it("uses the knowledge category icon for a known catalog connector", () => {
     const { container } = render(
       <ConnectorCard
         entry={makeEntry({
@@ -69,8 +69,9 @@ describe("<ConnectorCard />", () => {
       />,
     );
 
-    expect(container.querySelector("img")?.getAttribute("src")).toContain(
-      "openalex.svg",
-    );
+    expect(
+      container.querySelector('[data-octop-icon="BookOpen"]'),
+    ).toBeTruthy();
+    expect(container.querySelector("img")).toBeNull();
   });
 });
