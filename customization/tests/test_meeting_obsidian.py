@@ -2,16 +2,14 @@
 
 import shutil
 import subprocess
-
-import pytest
+import tempfile
+import unittest
+from pathlib import Path
 
 from octop.infra.knowledge.meeting_obsidian import PLUGIN_JS
 
 
-@pytest.mark.skipif(
-    shutil.which("node") is None, reason="Node is required to execute an Obsidian plugin"
-)
-def test_pull_preserves_local_edits_and_does_not_repeat_conflict_notifications(tmp_path):
+def _verify_plugin(tmp_path: Path) -> None:
     plugin = tmp_path / "plugin.js"
     plugin.write_text(PLUGIN_JS, encoding="utf-8")
     harness = tmp_path / "harness.cjs"
@@ -82,3 +80,10 @@ plugin.app={vault:{
         timeout=20,
     )
     assert result.returncode == 0, result.stderr
+
+
+@unittest.skipUnless(shutil.which("node"), "Node is required to execute an Obsidian plugin")
+class MeetingObsidianPluginTests(unittest.TestCase):
+    def test_pull_preserves_local_edits_and_does_not_repeat_conflict_notifications(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _verify_plugin(Path(directory))
