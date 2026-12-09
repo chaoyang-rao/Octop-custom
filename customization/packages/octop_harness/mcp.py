@@ -11,6 +11,8 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
 from langchain_mcp_adapters.client import MultiServerMCPClient
+from mcp.shared.exceptions import McpError
+from mcp.types import ErrorData
 from pydantic import BaseModel, Field, GetJsonSchemaHandler, create_model, model_validator
 from pydantic_core import core_schema as pydantic_core_schema
 
@@ -24,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 _LLM_TOOL_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 _MCP_SPEC_META_KEYS = frozenset({"allowed_tools", "tool_arg_aliases"})
+_MCP_TOOL_TIMEOUT_SECONDS = 90.0
 _RESERVED_PYDANTIC_FIELD_NAMES = frozenset(name for name in dir(BaseModel) if not name.startswith("_"))
 
 
@@ -415,7 +418,7 @@ def _prepare_tool_arguments(
 
 
 def _wrap_tool_arguments(tool: Any, *, aliases: dict[str, str] | None = None) -> None:
-    """Remap aliases (if any) and omit ``None`` values before the MCP tool runs."""
+    """Prepare arguments and bound async MCP calls, including transport cleanup."""
     for attr in ("coroutine", "func"):
         original = getattr(tool, attr, None)
         if original is None or not callable(original):
@@ -430,7 +433,19 @@ def _with_prepared_arguments(
     if inspect.iscoroutinefunction(original):
 
         async def _async_wrapped(**arguments: Any) -> Any:
-            return await original(**_prepare_tool_arguments(arguments, aliases))
+            deadline = asyncio.timeout(_MCP_TOOL_TIMEOUT_SECONDS)
+            try:
+                async with deadline:
+                    return await original(**_prepare_tool_arguments(arguments, aliases))
+            except TimeoutError:
+                if not deadline.expired():
+                    raise
+                raise McpError(
+                    ErrorData(
+                        code=408,
+                        message=f"MCP request timed out after {_MCP_TOOL_TIMEOUT_SECONDS:g} seconds.",
+                    )
+                ) from None
 
         return _async_wrapped
 
