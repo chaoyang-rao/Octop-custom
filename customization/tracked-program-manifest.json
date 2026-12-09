@@ -3,7 +3,7 @@
   "upstream_tag": "v1.0.3b3",
   "upstream_commit": "4811eb45996169e86006db1b6451264ff4758223",
   "program_files": 2657,
-  "changed_program_files": 757,
+  "changed_program_files": 759,
   "files": [
     {
       "path": "octop/__init__.py",
@@ -15193,9 +15193,9 @@
     },
     {
       "path": "octop_harness/mcp.py",
-      "sha256": "6cf30dc73cce723ad4bae59269061e6e34492edfb452ac3129a699a1b29bf4ed",
+      "sha256": "b9d63b8fe2429f7c58bd29552d5c09e6076533240c4fb0d52b053ff48e292c1b",
       "upstream_program_sha256": "6cf30dc73cce723ad4bae59269061e6e34492edfb452ac3129a699a1b29bf4ed",
-      "changed_from_saved_original": false
+      "changed_from_saved_original": true
     },
     {
       "path": "octop_harness/mcp_client.py",
@@ -15385,9 +15385,9 @@
     },
     {
       "path": "octop_harness/middleware/mcp_tool_error.py",
-      "sha256": "54d419f3b42f5f8d1528ff2af67fcb84acd33a3cbf96eda8dc8caf68da4a67a5",
+      "sha256": "63e4b0bf35645c530e9a6fff8d309e08119f071458ada013cae8f3e88212f7f3",
       "upstream_program_sha256": "54d419f3b42f5f8d1528ff2af67fcb84acd33a3cbf96eda8dc8caf68da4a67a5",
-      "changed_from_saved_original": false
+      "changed_from_saved_original": true
     },
     {
       "path": "octop_harness/middleware/mcp_tools.py",

@@ -1,7 +1,8 @@
-"""Turn MCP ``McpError`` and output-schema ``RuntimeError`` into failed tool results.
+"""Turn MCP protocol, transport and output-schema failures into tool results.
 
 ``McpError`` tells the model to fix its arguments. An output-schema failure means
 the arguments were already accepted, so the result says not to retry by editing them.
+Transport failures instead ask for a conclusion from the available evidence.
 """
 
 from __future__ import annotations
@@ -10,6 +11,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import anyio
+import httpx
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
 from langgraph.errors import GraphBubbleUp
@@ -28,6 +31,10 @@ _ARGUMENT_HINT = (
 _OUTPUT_NOTE = (
     "The tool accepted the arguments and then failed its own output schema. "
     "Do not retry this call by changing the arguments."
+)
+_TRANSPORT_NOTE = (
+    "This call did not return a reliable result. Do not retry it automatically or change its arguments. "
+    "Continue with results already obtained and clearly report the missing data."
 )
 
 
@@ -62,6 +69,20 @@ def _find_output_schema_error(exc: BaseException) -> RuntimeError | None:
     return None
 
 
+def _find_transport_error(exc: BaseException) -> BaseException | None:
+    if isinstance(
+        exc,
+        (httpx.TransportError, TimeoutError, ConnectionError, anyio.EndOfStream, anyio.BrokenResourceError),
+    ):
+        return exc
+    if isinstance(exc, BaseExceptionGroup):
+        for sub in exc.exceptions:
+            found = _find_transport_error(sub)
+            if found is not None:
+                return found
+    return None
+
+
 def _has_control_flow(exc: BaseException) -> bool:
     if isinstance(exc, (GraphBubbleUp, KeyboardInterrupt, SystemExit)):
         return True
@@ -79,6 +100,8 @@ def _clip(detail: str) -> str:
 
 def _mcp_error_text(tool_name: str, error: McpError) -> str:
     detail = str(error.error.message or "").strip() or str(error).strip()
+    if error.error.code == 408 or (error.error.code == -32000 and detail == "Connection closed"):
+        return f"MCP tool `{tool_name}` failed: {_clip(detail)}\n\n{_TRANSPORT_NOTE}"
     return f"MCP tool `{tool_name}` failed: {_clip(detail)}\n\n{_ARGUMENT_HINT}"
 
 
@@ -113,6 +136,11 @@ def _soften(request: ToolCallRequest, exc: BaseException) -> ToolMessage | None:
             str(schema_error)[:500],
         )
         return _tool_message(request, _output_schema_text(tool_name, schema_error))
+    transport_error = _find_transport_error(exc)
+    if transport_error is not None:
+        detail = type(transport_error).__name__
+        logger.warning("MCP tool %s transport failed: %s", tool_name, detail)
+        return _tool_message(request, f"MCP tool `{tool_name}` transport failed: {detail}\n\n{_TRANSPORT_NOTE}")
     return None
 
 
