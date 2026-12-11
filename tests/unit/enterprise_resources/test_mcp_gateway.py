@@ -10,7 +10,9 @@ from fastapi.responses import JSONResponse
 from starlette.requests import Request
 
 from octop.api.deps import current_user, get_server, is_jwt_exempt_request
+from octop.api.middleware.mobile_device import MobileDeviceAccessMiddleware
 from octop.api.routers.enterprise_mcp_admin import router
+from octop.infra.auth.enterprise import EnterpriseCenter
 from octop.infra.connectors import enterprise_mcp_gateway as module
 from octop.infra.connectors.enterprise_catalog import (
     CatalogEntry,
@@ -20,6 +22,7 @@ from octop.infra.connectors.enterprise_catalog import (
 )
 from octop.infra.connectors.enterprise_mcp_protocol import gateway_url
 from octop.infra.crypto.fernet import encrypt_str
+from octop.infra.enterprise_resources.member_access import MemberSelection, access_for
 from octop.infra.errors import OctopError
 from octop.infra.mobile_access.access import MobileUser, authorize_device_path
 from octop.infra.mobile_access.service import DeviceSession
@@ -243,7 +246,10 @@ async def test_enterprise_identity_device_can_exchange_only_its_owners_mcp_permi
         device_kind="enterprise",
     )
     session = DeviceSession(owner.id, "member-node", ("enterprise",), 9999999999, "enterprise")
-    authorize_device_path(session, "/api/enterprise/mcp/grants/" + entry_id, "POST")
+    targets = gateway.service.targets()
+    authorize_device_path(
+        session, "/api/enterprise/mcp/grants/" + entry_id, "POST", enterprise_mcp_grants=targets
+    )
     grant = await gateway.service.issue(user, entry_id, "none")
     assert gateway.service.authenticate(entry_id, auth(grant))[0].id == owner.id
     for method, path in [
@@ -253,7 +259,68 @@ async def test_enterprise_identity_device_can_exchange_only_its_owners_mcp_permi
         ("POST", "/api/enterprise/mcp/admin/publish"),
     ]:
         with pytest.raises(OctopError):
-            authorize_device_path(session, path, method)
+            authorize_device_path(session, path, method, enterprise_mcp_grants=targets)
+
+
+async def test_published_gateway_accepts_only_enabled_services_for_the_granted_device(gateway):
+    company = gateway.company
+    center = EnterpriseCenter(company.center)
+    service_id = "production-dashboard"
+    target = CatalogEntry(
+        entry_id=service_id, display_name="Dashboard", url="https://readonly.example/mcp"
+    )
+    entry = target.model_copy(update={"url": gateway_url("https://company.example", service_id)})
+
+    def save_targets(selected):
+        gateway.service.settings.set(
+            module.TARGETS_KEY,
+            json.dumps([row.model_dump(mode="json") for row in (*gateway.targets, selected)]),
+        )
+
+    save_targets(target)
+    draft = gateway.catalog.save_draft(
+        company.admin, [*gateway.entries, entry], gateway.catalog.get_admin(company.admin).etag
+    )
+    gateway.catalog.publish(company.admin, draft.etag)
+    access = access_for(company.center)
+    access.ensure_default()
+    access.save(
+        company.admin,
+        [MemberSelection(user_id=company.alice.id, mcp_ids=[service_id])],
+        access.admin(company.admin)["etag"],
+    )
+
+    async def device_headers(user):
+        pairing = await center.begin("Octop", "test-network")
+        await center.approve(user, pairing["user_code"])
+        result = await center.exchange(pairing["pairing_secret"], "test-network")
+        return {"Authorization": "Bearer " + result["access_token"]}
+
+    alice_headers = await device_headers(company.alice)
+    bob_headers = await device_headers(company.bob)
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    app.add_middleware(MobileDeviceAccessMiddleware, server=company.center)
+    app.dependency_overrides[get_server] = lambda: company.center
+
+    @app.exception_handler(OctopError)
+    async def failure(request, exc):
+        return JSONResponse(exc.to_envelope(), status_code=exc.status)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://company.example"
+    ) as client:
+        path = "/api/enterprise/mcp/grants/" + service_id
+        body = {"auth_mode": "none", "expected_fingerprint": entry_fingerprint(entry)}
+        response = await client.post(path, headers=alice_headers, json=body)
+        assert response.status_code == 200, response.text
+        assert (
+            gateway.service.authenticate(service_id, auth(response.json()))[0].id
+            == company.alice.id
+        )
+        assert (await client.post(path, headers=bob_headers, json=body)).status_code == 403
+        save_targets(target.model_copy(update={"enabled": False}))
+        assert (await client.post(path, headers=alice_headers, json=body)).status_code == 403
 
 
 async def test_gateway_http_auth_is_separate_from_grant_issuance_and_does_not_echo_secrets(gateway):
