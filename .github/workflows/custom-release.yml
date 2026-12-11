@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261209.1"
+        default: "custom-1.0.3b3-20261211.1"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261209.1' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261211.1' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -509,13 +509,10 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 120901 / 哆啦 0.10.27。
+          Octop Custom 121101 / 哆啦 0.10.28。
 
-          - 修复 MCP 断流、空响应后专家长时间等待的问题：工具调用设置 90 秒总时限，超时或连接异常后返回明确失败，使用已有结果说明缺项。
-          - 保留用户取消、工具参数校验、企业成员权限、账号、聊天、记忆及个人配置。
-          - 保留签名与 SHA-256 校验、闲时安装、明确确认后的立即安装、程序及数据备份和失败回滚。
-
-          包含 Windows x64、Mac Intel 和 M 芯片安装包、自动更新包、便携包及 SHA256SUMS。企业中心仍按各产品原接收范围分发。
+          - 修复已授权企业成员无法领取部分 MCP 服务凭据的问题。设备校验使用当前已启用的网关目标，凭据发放仍按成员授权和服务可见性校验。
+          - 包含 Windows x64、Mac Intel 和 Apple 芯片 Mac 的安装包、更新包、便携包及 SHA256SUMS。
 
           EOF
             gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft --prerelease --title "Octop Custom $RELEASE_TAG" --notes-file release-notes.md
