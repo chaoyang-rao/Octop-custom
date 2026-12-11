@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -24,6 +25,7 @@ class MobileRequestContext:
 CURRENT_MOBILE_REQUEST: ContextVar[MobileRequestContext | None] = ContextVar(
     "mobile_request", default=None
 )
+_ENTERPRISE_MCP_GRANT_PREFIX = "/api/enterprise/mcp/grants/"
 
 
 @dataclass
@@ -33,7 +35,13 @@ class MobileUser(User):
     device_kind: str = "device"
 
 
-def authorize_device_path(session: DeviceSession, path: str, method: str) -> None:
+def authorize_device_path(
+    session: DeviceSession,
+    path: str,
+    method: str,
+    *,
+    enterprise_mcp_grants: Collection[str] = (),
+) -> None:
     """Deny management by default, including raw Bridge peer and config surfaces."""
     scopes = set(session.scopes)
     read = method in {"GET", "HEAD"}
@@ -76,13 +84,13 @@ def authorize_device_path(session: DeviceSession, path: str, method: str) -> Non
             )
             or (
                 method == "POST"
-                and bool(
+                and (
                     re.fullmatch(
                         r"/api/enterprise/mcp/accounts/(?:aftersales-quality|quota-workbench)", path
                     )
-                    or re.fullmatch(
-                        r"/api/enterprise/mcp/grants/(?:aftersales-quality|quota-workbench|negative-profit|shuchao)",
-                        path,
+                    or (
+                        path.startswith(_ENTERPRISE_MCP_GRANT_PREFIX)
+                        and path.removeprefix(_ENTERPRISE_MCP_GRANT_PREFIX) in enterprise_mcp_grants
                     )
                 )
             )
@@ -260,7 +268,24 @@ def resolve_mobile_user(
     session = DeviceSession(
         session.user_id, session.device_id, tuple(effective), session.expires_at, session.kind
     )
-    authorize_device_path(session, path or context.path, method or context.method)  # type: ignore[union-attr]
+    request_path = path or (context.path if context else "")
+    request_method = method or (context.method if context else "")
+    enterprise_mcp_grants: tuple[str, ...] = ()
+    if (
+        session.scopes == ("enterprise",)
+        and request_method == "POST"
+        and request_path.startswith(_ENTERPRISE_MCP_GRANT_PREFIX)
+    ):
+        from octop.infra.connectors.enterprise_mcp_gateway import gateway_for  # noqa: PLC0415
+
+        # The grant endpoint still checks the caller's current member and catalogue permissions.
+        entry_id = request_path.removeprefix(_ENTERPRISE_MCP_GRANT_PREFIX)
+        target = gateway_for(server).targets().get(entry_id)
+        if target is not None and target.enabled:
+            enterprise_mcp_grants = (entry_id,)
+    authorize_device_path(
+        session, request_path, request_method, enterprise_mcp_grants=enterprise_mcp_grants
+    )
     granted = {"experts", "token_usage"}
     for scope, permission in {
         "tasks": "tasks",
