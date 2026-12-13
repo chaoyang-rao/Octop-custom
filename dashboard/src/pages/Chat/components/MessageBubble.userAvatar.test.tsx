@@ -102,6 +102,27 @@ describe("MessageBubble user avatar", () => {
   });
 });
 
+describe("MessageBubble user message links", () => {
+  it("links pasted web addresses while preserving the original message text", () => {
+    const doc = "https://example.com/wiki/doc?view=full&lang=zh#title";
+    const reference = "http://example.com/Topic_(example)";
+    const content = `飞书文档 ${doc}。\n参考（${reference}），保持原样。 javascript:alert(1) https://.`;
+    const { container } = render(
+      <MessageBubble message={userMessage({ content })} />,
+    );
+
+    const link = screen.getByRole("link", { name: doc });
+    expect(link).toHaveAttribute("href", doc);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(screen.getByRole("link", { name: reference })).toHaveAttribute(
+      "href",
+      reference,
+    );
+    expect(screen.getAllByRole("link")).toHaveLength(2);
+    expect(container.textContent).toContain(content);
+  });
+});
+
 describe("MessageBubble expert color", () => {
   it("uses the conversation expert's rendered avatar color during a route change", () => {
     agentContext.activeAgent = {

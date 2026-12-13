@@ -9,6 +9,7 @@ in-process Playwright.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -16,7 +17,10 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
-from octop.api.deps import current_user, require_permission
+from octop.api.deps import current_user, get_server, require_permission
+from octop.infra.connectors import chrome_devtools
+from octop.infra.connectors.service import ConnectorService
+from octop.infra.errors import ErrorCode, OctopError
 
 router = APIRouter()
 
@@ -187,3 +191,53 @@ async def install(_: Any = Depends(require_permission("browser"))) -> StreamingR
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/browser/chrome-devtools/status", summary="Check Chrome browser setup")
+async def chrome_devtools_status(_: Any = Depends(require_permission("browser"))) -> dict[str, Any]:
+    return await asyncio.to_thread(chrome_devtools.status)
+
+
+@router.post("/browser/chrome-devtools/install", summary="Install Google Chrome for Testing")
+async def install_chrome_devtools(
+    _: Any = Depends(require_permission("browser")),
+) -> dict[str, Any]:
+    if not chrome_devtools.desktop_available():
+        raise OctopError.localized(ErrorCode.FORBIDDEN)
+    try:
+        return await chrome_devtools.install_chrome()
+    except Exception as exc:
+        raise OctopError.localized(ErrorCode.INTERNAL_ERROR) from exc
+
+
+@router.post(
+    "/browser/chrome-devtools/{instance_id}/open", summary="Open the owner's Chrome login window"
+)
+async def open_chrome_devtools(
+    instance_id: str,
+    user: Any = Depends(require_permission("browser")),
+    server: Any = Depends(get_server),
+) -> dict[str, bool]:
+    repos = server.services.repos
+    inst = repos.connector_repo.get(instance_id)
+    if (
+        not chrome_devtools.desktop_available()
+        or inst is None
+        or inst.kind != chrome_devtools.KIND
+        or inst.status != "active"
+        or inst.user_id != user.id
+        or not repos.connector_repo.connector_feature_allows(user.id)
+    ):
+        raise OctopError.localized(ErrorCode.FORBIDDEN)
+    service = ConnectorService(
+        repo=repos.connector_repo,
+        secret_repo=server.services.secret_repo,
+        settings_repo=server.services.settings_repo,
+        config=server.services.config,
+    )
+    domains = chrome_devtools.normalize_domains(service.decrypt(instance_id)["domains"])
+    try:
+        await server.chrome_devtools.open_login(user.id, domains)
+    except Exception as exc:
+        raise OctopError.localized(ErrorCode.INTERNAL_ERROR) from exc
+    return {"ok": True}

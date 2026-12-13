@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from octop.infra.connectors.gateway.cli_runner import find_binary
+
 _INSTALL_TIMEOUT_S = 300.0
 _VERSION_RE = re.compile(r"(\d+\.\d+\.\d+(?:[-+][\w.]+)?)")
 # fnOS / 容器里 Octop 常以非 root 用户运行，npm 全局目录（/usr/local）不可写，
@@ -309,7 +311,7 @@ def _place_obsidian_binary(source: str, dest: str) -> None:
 
 
 def _locate_binary(spec: CliInstallSpec) -> str | None:
-    return shutil.which(spec.binary)
+    return find_binary(spec.binary)
 
 
 def locate_obsidian_binary(explicit: str | None = None) -> str:

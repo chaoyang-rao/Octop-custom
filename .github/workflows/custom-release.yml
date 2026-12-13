@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261211.1"
+        default: "custom-1.0.3b3-20261213.1"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261211.1' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261213.1' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -96,6 +96,7 @@ jobs:
           src/pages/Agent/Channels/components/constants.test.ts
           src/utils/desktopExternalLinks.test.ts
           src/pages/Agent/Connectors/ConnectorCard.test.tsx
+          src/pages/Agent/Connectors/ChromeBrowserSetup.test.tsx
           src/pages/Chat/components/AssistantProcessSummary.test.tsx
           src/pages/Chat/components/MessageBubble.teamSpeaker.test.tsx
           src/pages/Chat/components/TurnProcessBlocks.teamSpeaker.test.tsx
@@ -193,6 +194,8 @@ jobs:
           tests/unit/auth/test_enterprise.py
           tests/unit/auth/test_enterprise_mcp_catalog.py
           tests/unit/connectors/test_enterprise_mcp_sync.py
+          tests/unit/connectors/test_chrome_devtools.py
+          tests/unit/connectors/test_cli_runner_and_dirs.py
           tests/unit/api/test_enterprise_mcp_node.py
           tests/unit/enterprise_resources
           tests/unit/agents/test_mcp_tool_cache.py
@@ -509,10 +512,12 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 121101 / 哆啦 0.10.28。
+          Octop Custom 121301 / 哆啦 0.10.29。
 
-          - 修复已授权企业成员无法领取部分 MCP 服务凭据的问题。设备校验使用当前已启用的网关目标，凭据发放仍按成员授权和服务可见性校验。
-          - 包含 Windows x64、Mac Intel 和 Apple 芯片 Mac 的安装包、更新包、便携包及 SHA256SUMS。
+          - 聊天消息里的 http/https 网址可以直接点击，历史消息也适用。鼠标悬停时，链接会淡入浅色底纹并加粗下划线。
+          - 安装包内置飞书 CLI，成员可以在连接器中完成个人授权并读取自己有权限的文档。
+          - 内置按需启用的 Chrome 连接器，支持独立登录和页面读取。缺少兼容 Chrome 时，可从 Octop 安装。
+          - 提供 Windows x64、Intel Mac 和 Apple 芯片 Mac 的安装包、更新包、便携包与 SHA-256 校验文件。
 
           EOF
             gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft --prerelease --title "Octop Custom $RELEASE_TAG" --notes-file release-notes.md

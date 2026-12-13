@@ -58,6 +58,7 @@ are updating `catalog.json` in the same change.
 | `notion` | Notion | Notion | knowledge | oauth2 | remote |
 | `openalex` | OpenAlex | OpenAlex | knowledge | oauth2 | remote |
 | `dida365` | TickTick | 滴答清单 | productivity | oauth2 | remote |
+| `chrome-devtools` | Chrome Browser | Chrome 浏览器 | productivity | custom_fields | internal |
 | `feishu-cli` | Feishu CLI | 飞书 CLI | office | api_key | gateway |
 | `wecom-cli` | WeCom CLI | 企业微信 CLI | office | api_key | gateway |
 | `dingtalk-cli` | DingTalk CLI | 钉钉 CLI | office | custom_fields | gateway |

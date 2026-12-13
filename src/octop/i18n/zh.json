@@ -1153,6 +1153,21 @@
     "error_stalled": "安装长时间没有结果，已停止。"
   },
   "connectors": {
+    "chrome": {
+      "chrome_selected": "当前对话已选择 Chrome 连接器。请使用 Chrome 打开页面或读取快照。",
+      "start_page": "用户明确要求登录但没有给链接时，从连接器配置的起始页 {url} 打开。",
+      "login_tab_failed": "暂时无法打开 Chrome 登录标签页。",
+      "approval_unavailable": "当前专家还未就绪，暂时无法确认 Chrome 写入操作。",
+      "desktop_required": "请在 Octop 桌面端使用 Chrome 浏览器连接器。",
+      "missing_chrome": "请先在 Octop 内安装 Google Chrome。",
+      "missing_runtime": "当前安装包缺少 Chrome 浏览器连接器运行组件。",
+      "invalid_domains": "请输入最多 20 个准确的 HTTPS 网站域名，用逗号分隔。",
+      "tool_unavailable": "Octop 未开放此 Chrome 工具。",
+      "invalid_args": "此 Chrome 工具不支持这些参数。",
+      "invalid_navigation": "请打开已允许的网站或刷新当前页面。",
+      "site_denied": "该网站不在连接器允许访问的域名内。",
+      "other_owner": "该 Chrome 会话与当前 Octop 用户不匹配。"
+    },
     "unsupported_host_platform": "{name} 不支持当前主机系统，请在支持的平台连接"
   },
   "accountConnections": {

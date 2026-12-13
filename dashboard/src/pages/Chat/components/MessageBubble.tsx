@@ -6,6 +6,7 @@ import {
   useRef,
   useEffect,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import { Image, Tooltip } from "antd";
 import { message as antMessage } from "@/utils/antdMessage";
@@ -102,6 +103,38 @@ import {
   ScopedMessageActions,
   QuotedReplyExcerpt,
 } from "../../../components/ChatConversationActions";
+
+function linkifyUserMessage(content: string) {
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  // Keep a parenthesized URL segment, but stop at surrounding chat punctuation.
+  const urls =
+    /https?:\/\/(?:[^\s<>"'`()，。；：！？、（）【】《》“”‘’]+|\([^\s<>"'`()]+\))+/gi;
+  for (const match of content.matchAll(urls)) {
+    const href = match[0].replace(/[.,;:!?]+$/, "");
+    try {
+      new URL(href);
+    } catch {
+      continue;
+    }
+    const start = match.index;
+    parts.push(
+      content.slice(cursor, start),
+      <a
+        className={styles.userMessageLink}
+        key={start}
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {href}
+      </a>,
+    );
+    cursor = start + href.length;
+  }
+  parts.push(content.slice(cursor));
+  return parts;
+}
 
 interface MessageBubbleProps {
   message: ChatMessage;
@@ -978,7 +1011,9 @@ function MessageBubble({
                       agentId={agentId}
                     />
                   )}
-                  {message.content && <div>{message.content}</div>}
+                  {message.content && (
+                    <div>{linkifyUserMessage(message.content)}</div>
+                  )}
                 </div>
               )}
             </div>
@@ -1095,6 +1130,7 @@ function MessageBubble({
                 )}
                 {textContent && (
                   <Markdown
+                    className={styles.messageMarkdown}
                     content={textContent}
                     isStreaming={isStreaming}
                     onRunShellCommand={onRunShellCommand}
