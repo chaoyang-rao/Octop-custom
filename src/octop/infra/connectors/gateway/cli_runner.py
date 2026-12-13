@@ -3,17 +3,29 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 DEFAULT_TIMEOUT_S = 30.0
 _MAX_ERR_CHARS = 4000
 
 
+def find_binary(name: str) -> str | None:
+    if name == "lark-cli" and os.environ.get("OCTOP_CUSTOM_BUILD") == "1":
+        executable = "lark-cli.exe" if os.name == "nt" else name
+        bundled = Path(sys.executable).with_name(executable)
+        if bundled.is_file() and os.access(bundled, os.X_OK):
+            return str(bundled)
+    return shutil.which(name)
+
+
 def resolve_binary(name: str) -> str:
-    path = shutil.which(name)
+    path = find_binary(name)
     if not path:
         raise ValueError(
             f"未找到主机命令 {name!r}。"

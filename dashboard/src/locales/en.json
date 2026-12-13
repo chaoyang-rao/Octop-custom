@@ -6959,6 +6959,23 @@
     }
   },
   "connectors": {
+    "chrome": {
+      "installing": "Downloading and installing Google Chrome…",
+      "checking": "Checking Google Chrome",
+      "ready": "Google Chrome {{version}} is ready",
+      "missing": "No compatible Google Chrome detected. Install it from Octop to continue.",
+      "installHelp": "Octop downloads the official Chrome for Testing browser into its local data directory.",
+      "install": "Install Google Chrome with Octop",
+      "saveFirst": "Save the connector, then open the separate Chrome window to sign in.",
+      "loginHelp": "Sign in to your sites in the separate Chrome window, then select this connector in the conversation.",
+      "open": "Open Chrome sign-in window",
+      "runtimeMissing": "This installation is missing the Chrome connector runtime.",
+      "error": {
+        "status": "Unable to check Chrome status",
+        "install": "Google Chrome installation failed. Try again.",
+        "open": "Unable to open the Chrome sign-in window"
+      }
+    },
     "tabMine": "My connections",
     "loadFailed": "Failed to load connectors",
     "tabCatalog": "Catalog",

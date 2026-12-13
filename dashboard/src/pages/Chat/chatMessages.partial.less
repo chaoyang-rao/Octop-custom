@@ -459,6 +459,40 @@
   }
 }
 
+.userText .userMessageLink {
+  color: inherit;
+}
+
+.userText .userMessageLink,
+.messageMarkdown a[target="_blank"] {
+  border-radius: 2px;
+  text-decoration-line: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 50%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.12em;
+
+  @media (prefers-reduced-motion: no-preference) {
+    transition:
+      background-color 160ms ease-out,
+      text-decoration-color 160ms ease-out,
+      text-decoration-thickness 160ms ease-out,
+      text-underline-offset 160ms ease-out;
+  }
+
+  &:hover,
+  &:focus-visible {
+    background-color: color-mix(in srgb, currentColor 9%, transparent);
+    text-decoration-color: currentColor;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.22em;
+  }
+
+  &:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+}
+
 .userText[data-expert-color] {
   --chat-expert-bubble-strength: 18%;
   background: linear-gradient(

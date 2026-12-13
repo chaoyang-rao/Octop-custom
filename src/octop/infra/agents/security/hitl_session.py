@@ -12,12 +12,16 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from octop.infra.connectors.chrome_devtools import KIND as CHROME_DEVTOOLS_KIND
+from octop.infra.connectors.chrome_devtools import WRITE_TOOLS
+
 if TYPE_CHECKING:
     from octop.infra.db.repos.threads import ThreadRepo
 
 HitlSessionMode = Literal["ask", "allow_all", "allow_tools"]
 
 _ASK_USER_TOOL_NAME = "ask_user_question"
+_CHROME_WRITE_SUFFIXES = tuple(f"_{name}" for name in WRITE_TOOLS)
 _MAX_TOOLS = 64
 _MAX_TOOL_NAME = 128
 _CURRENT_HITL_THREAD: ContextVar[str | None] = ContextVar(
@@ -279,7 +283,9 @@ def apply_session_bypass(
         return interrupt_on
     out: dict[str, Any] = {}
     for name, cfg in interrupt_on.items():
-        if name == _ASK_USER_TOOL_NAME:
+        if name == _ASK_USER_TOOL_NAME or (
+            name.startswith(f"{CHROME_DEVTOOLS_KIND}__") and name.endswith(_CHROME_WRITE_SUFFIXES)
+        ):
             out[name] = cfg
             continue
         entry = dict(cfg) if isinstance(cfg, dict) else {}

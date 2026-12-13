@@ -71,6 +71,18 @@ class ThreadMessageRepo:
             ).fetchone()
         return str(row[0]) if row else ""
 
+    def latest_turn_messages(self, thread_id: str) -> list[ThreadMessageRow]:
+        """Read a bounded set of small messages from the last dashboard turn."""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM thread_messages WHERE thread_id=? "
+                "AND role IN ('human','user','ai','assistant') AND LENGTH(message_json)<=262144 "
+                "AND seq >= (SELECT MAX(seq) FROM thread_messages WHERE thread_id=? "
+                "AND role IN ('human','user')) ORDER BY seq DESC LIMIT 24",
+                (thread_id, thread_id),
+            ).fetchall()
+        return [ThreadMessageRow.from_row(row) for row in rows]
+
     def recent_context_candidates(self, thread_id: str) -> list[ThreadMessageRow]:
         """Bounded small AI rows; never load a legacy conversation checkpoint."""
         with self._db.connect() as conn:

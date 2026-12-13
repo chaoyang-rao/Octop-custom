@@ -17,11 +17,12 @@ import shutil
 import stat
 import struct
 import subprocess
+import tarfile
 import urllib.request
-from urllib.parse import urlsplit
 import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from runtime_dependencies import RuntimeDependencyOverlay
 from runtime_dependencies import prepare as prepare_runtime_dependencies
@@ -68,7 +69,11 @@ def obtain_source(platform: str, lock: dict[str, Any], cache: Path) -> Path:
                 temporary.unlink(missing_ok=True)
             print(f"Verified official archive copied from Octop.app: {destination}", flush=True)
             return destination
-    temporary = destination.with_suffix(".zip.part")
+    return download_asset(asset, destination)
+
+
+def download_asset(asset: dict[str, Any], destination: Path) -> Path:
+    temporary = destination.with_name(destination.name + ".part")
     print(f"Downloading official {asset['name']} ({asset['size']} bytes)...", flush=True)
     request = urllib.request.Request(asset["url"], headers={"User-Agent": "Octop-custom-release"})
     try:
@@ -86,6 +91,117 @@ def obtain_source(platform: str, lock: dict[str, Any], cache: Path) -> Path:
         temporary.unlink(missing_ok=True)
     print(f"Downloaded and verified: {destination}", flush=True)
     return destination
+
+
+def bundle_lark_cli(
+    platform: str, lock: dict[str, Any], cache: Path, overlay: RuntimeDependencyOverlay
+) -> None:
+    release = lock["lark_cli"]
+    asset = release["assets"][platform]
+    cache.mkdir(parents=True, exist_ok=True)
+    source = cache / asset["name"]
+    if source.exists():
+        verify_source(source, asset)
+    else:
+        download_asset(asset, source)
+    if platform == "windows-amd64":
+        executable = "runtime/lark-cli.exe"
+        with zipfile.ZipFile(source) as archive:
+            binary = archive.read("lark-cli.exe")
+            license_text = archive.read("LICENSE")
+    else:
+        executable = "runtime/bin/lark-cli"
+        with tarfile.open(source, "r:gz") as archive:
+            files = {}
+            for name in ("lark-cli", "LICENSE"):
+                member = archive.getmember(name)
+                if not member.isfile():
+                    raise ValueError(f"Expected a regular file in Lark CLI archive: {name}")
+                stream = archive.extractfile(member)
+                assert stream is not None
+                with stream:
+                    files[name] = stream.read()
+            binary = files["lark-cli"]
+            license_text = files["LICENSE"]
+    if binary_architecture(binary) != platform:
+        raise ValueError(f"Lark CLI architecture mismatch: expected {platform}")
+    overlay.files[executable] = binary
+    overlay.file_modes[executable] = 0o755
+    overlay.files["runtime/licenses/lark-cli.LICENSE"] = license_text
+    overlay.provenance["lark_cli"] = {
+        "version": release["version"],
+        "archive_sha256": asset["sha256"],
+        "executable": executable,
+    }
+
+
+def bundle_chrome_devtools(
+    platform: str, lock: dict[str, Any], cache: Path, overlay: RuntimeDependencyOverlay
+) -> None:
+    release = lock["chrome_devtools"]
+    cache.mkdir(parents=True, exist_ok=True)
+    node_asset, mcp_asset = release["node"][platform], release["mcp"]
+    paths = []
+    for asset in (node_asset, mcp_asset):
+        source = cache / asset["name"]
+        if source.exists():
+            verify_source(source, asset)
+        else:
+            download_asset(asset, source)
+        paths.append(source)
+    node_path, mcp_path = paths
+    windows = platform == "windows-amd64"
+    listing = node_path.name.removesuffix(".zip").removesuffix(".tar.gz")
+    root = "runtime/chrome-devtools" if windows else "runtime/bin/chrome-devtools"
+    node_binary = f"{root}/node.exe" if windows else f"{root}/node"
+    if windows:
+        with zipfile.ZipFile(node_path) as archive:
+            binary = archive.read(f"{listing}/node.exe")
+            license_text = archive.read(f"{listing}/LICENSE")
+    else:
+        with tarfile.open(node_path, "r:gz") as tar_archive:
+            files = {}
+            for entry in ("bin/node", "LICENSE"):
+                member = tar_archive.getmember(f"{listing}/{entry}")
+                if not member.isfile():
+                    raise ValueError(f"Invalid Node.js release member: {entry}")
+                stream = tar_archive.extractfile(member)
+                assert stream is not None
+                with stream:
+                    files[entry] = stream.read()
+            binary, license_text = files["bin/node"], files["LICENSE"]
+    if binary_architecture(binary) != platform:
+        raise ValueError("Chrome DevTools Node.js architecture does not match the portable")
+    overlay.files[node_binary] = binary
+    overlay.file_modes[node_binary] = 0o755
+    overlay.files[f"{root}/NODE-LICENSE"] = license_text
+    mcp_entry = f"{root}/mcp/out/Default/gen/src/bin/chrome-devtools-mcp.js"
+    with tarfile.open(mcp_path, "r:gz") as tar_archive:
+        for member in tar_archive:
+            relative = safe_archive_name(member.name, "package").removeprefix("package/")
+            if not (relative.startswith("out/") or relative in {"package.json", "LICENSE"}):
+                continue
+            if member.isdir():
+                continue
+            if not member.isfile():
+                raise ValueError(f"Invalid Chrome DevTools package member: {relative}")
+            location = f"{root}/mcp/{relative}"
+            if location in overlay.files:
+                raise ValueError(f"Duplicate Chrome DevTools package member: {relative}")
+            stream = tar_archive.extractfile(member)
+            assert stream is not None
+            with stream:
+                overlay.files[location] = stream.read()
+    if mcp_entry not in overlay.files or f"{root}/mcp/LICENSE" not in overlay.files:
+        raise ValueError("Incomplete Chrome DevTools package")
+    overlay.provenance["chrome_devtools"] = {
+        "node_version": release["node_version"],
+        "mcp_version": release["mcp_version"],
+        "node_executable": node_binary,
+        "mcp_entry": mcp_entry,
+        "node_archive_sha256": node_asset["sha256"],
+        "mcp_archive_sha256": mcp_asset["sha256"],
+    }
 
 
 def safe_archive_name(name: str, root: str) -> str:
@@ -118,7 +234,7 @@ def binary_architecture(data: bytes) -> str:
             return "darwin-amd64"
         if cpu == 0x0100000C:
             return "darwin-arm64"
-    raise ValueError("Unrecognized or unsupported bundled Python architecture")
+    raise ValueError("Unrecognized or unsupported executable architecture")
 
 
 def read_linked_member(archive: zipfile.ZipFile, name: str, root: str) -> bytes:
@@ -249,6 +365,7 @@ def readme(platform: str, lock: dict[str, Any]) -> bytes:
         "macOS：终端运行 bash start.sh；Windows：双击 start.bat。\n"
         "启动脚本和 Python 解释器保留官方版本；平台补充依赖使用校验过的官方 PyPI wheel。\n"
         "定制代码包含在 packages/octop、octop_harness、octop_gateway。\n"
+        "已内置官方飞书 CLI。连接器 → 飞书 CLI，配置飞书应用后登录授权即可使用。\n"
         "本包不包含用户数据库、工作区、登录态、密钥或个人配置。\n"
         "便携版默认数据在解压目录 data/；读取原数据需显式传 --home 指向原目录。\n"
         "定制版关闭官方自动更新，避免覆盖定制功能。\n\n"
@@ -446,6 +563,12 @@ def main() -> None:
         dependencies = prepare_runtime_dependencies(
             args.platform, REPO_ROOT / ".cache/runtime-dependency-wheels"
         )
+        bundle_lark_cli(
+            args.platform, lock, REPO_ROOT / ".cache/custom-release/lark-cli", dependencies
+        )
+        bundle_chrome_devtools(
+            args.platform, lock, REPO_ROOT / ".cache/custom-release/chrome-devtools", dependencies
+        )
         print(f"Building custom {args.platform} portable...", flush=True)
         report = build_archive(
             source,
@@ -459,7 +582,14 @@ def main() -> None:
             enterprise_authority_url=args.enterprise_authority_url,
         )
         print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        tarfile.TarError,
+        zipfile.BadZipFile,
+        subprocess.SubprocessError,
+    ) as error:
         parser.exit(1, f"Build refused: {error}\n")
 
 

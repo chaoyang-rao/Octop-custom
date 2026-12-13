@@ -27,6 +27,13 @@ export interface BrowserEnvStatus {
   error: string | null;
 }
 
+export interface ChromeDevToolsStatus {
+  desktop: boolean;
+  runtime_ready: boolean;
+  chrome_version: string | null;
+  chrome_source: "system" | "octop" | null;
+}
+
 function streamBrowserSse(
   path: string,
   onLog: (line: string) => void,
@@ -96,6 +103,18 @@ function streamBrowserSse(
 
 // Browser API
 export const browserApi = {
+  chromeDevToolsStatus: () =>
+    request<ChromeDevToolsStatus>("/browser/chrome-devtools/status"),
+  installChromeDevToolsBrowser: () =>
+    request<ChromeDevToolsStatus>("/browser/chrome-devtools/install", {
+      method: "POST",
+    }),
+  openChromeDevTools: (instanceId: string) =>
+    request<{ ok: boolean }>(
+      `/browser/chrome-devtools/${encodeURIComponent(instanceId)}/open`,
+      { method: "POST" },
+    ),
+
   // -- Environment (Setup Wizard) --
 
   /** Check if a usable browser is available on the host. */

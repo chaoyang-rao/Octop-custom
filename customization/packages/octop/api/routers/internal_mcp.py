@@ -13,9 +13,13 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
 
 from octop.api.deps import get_server
+from octop.infra.auth.enterprise import client_for
+from octop.infra.connectors.chrome_devtools import KIND as CHROME_DEVTOOLS_KIND
+from octop.infra.connectors.chrome_devtools import normalize_domains
 from octop.infra.connectors.gateway.protocol import handle_mcp_request
 from octop.infra.connectors.service import ConnectorService
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.users.permissions import user_has_permission
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +83,31 @@ async def internal_mcp_post(
     if method == "initialize":
         session_id = secrets.token_urlsafe(16)
 
-    if kind == "qcc":
+    if kind == CHROME_DEVTOOLS_KIND and method in {"tools/list", "tools/call"}:
+        owner = server.user_manager.get_by_id(inst.user_id)
+        if owner is None or not server.services.repos.connector_repo.connector_feature_allows(
+            inst.user_id
+        ):
+            raise OctopError.localized(ErrorCode.FORBIDDEN)
+        enterprise = client_for(server)
+        if enterprise is not None:
+            owner = await enterprise.authorize(owner)
+        if not user_has_permission(owner, "browser"):
+            raise OctopError.localized(ErrorCode.FORBIDDEN)
+        resp = {"jsonrpc": "2.0", "id": body.get("id")}
+        try:
+            resp["result"] = await server.chrome_devtools.tools(
+                inst.user_id, normalize_domains(creds["domains"]), method, body.get("params") or {}
+            )
+        except Exception as exc:
+            if method == "tools/list":
+                resp["error"] = {"code": -32603, "message": str(exc)}
+            else:
+                resp["result"] = {
+                    "content": [{"type": "text", "text": str(exc)}],
+                    "isError": True,
+                }
+    elif kind == "qcc":
         resp = await svc.handle_qcc_request(instance_id, body)
     else:
         resp = await asyncio.to_thread(handle_mcp_request, kind=kind, creds=creds, body=body)

@@ -498,6 +498,33 @@
       "oauth_scopes": "tasks:read tasks:write"
     },
     {
+      "kind": "chrome-devtools",
+      "name": { "en": "Chrome Browser", "zh": "Chrome 浏览器" },
+      "description": {
+        "en": "Operate permitted websites in your own Chrome browser session.",
+        "zh": "使用你自己的 Chrome 浏览会话操作已允许的网站。"
+      },
+      "auth_kind": "custom_fields",
+      "icon": "chrome-devtools",
+      "doc_url": "https://developer.chrome.com/docs/devtools/agents/get-started/configuration",
+      "color": "#4285f4",
+      "phase": "available",
+      "mcp_mode": "internal",
+      "category": "productivity",
+      "supported_platforms": ["darwin", "win32"],
+      "credential_fields": [
+        {
+          "key": "domains",
+          "label": { "en": "Allowed HTTPS hosts", "zh": "允许访问的网站域名" },
+          "required": true,
+          "placeholder": {
+            "en": "docs.example.com, login.example.com",
+            "zh": "docs.example.com, login.example.com"
+          }
+        }
+      ]
+    },
+    {
       "kind": "feishu-cli",
       "name": { "en": "Feishu CLI", "zh": "飞书 CLI" },
       "description": {

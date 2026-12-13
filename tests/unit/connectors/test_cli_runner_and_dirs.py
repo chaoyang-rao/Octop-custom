@@ -2,11 +2,29 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
 from octop.infra.connectors.gateway import cli_dirs, cli_runner
+
+
+def test_custom_portable_prefers_bundled_lark_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bundled = tmp_path / ("lark-cli.exe" if os.name == "nt" else "lark-cli")
+    bundled.touch(mode=0o755)
+    host = tmp_path / "host" / bundled.name
+    monkeypatch.setattr(cli_runner.sys, "executable", str(tmp_path / "python"))
+    monkeypatch.setattr(cli_runner.shutil, "which", lambda _name: str(host))
+    monkeypatch.setenv("OCTOP_CUSTOM_BUILD", "1")
+    assert cli_runner.resolve_binary("lark-cli") == str(bundled)
+    monkeypatch.delenv("OCTOP_CUSTOM_BUILD")
+    assert cli_runner.resolve_binary("lark-cli") == str(host)
+    monkeypatch.setenv("OCTOP_CUSTOM_BUILD", "1")
+    bundled.unlink()
+    assert cli_runner.resolve_binary("lark-cli") == str(host)
 
 
 def test_resolve_binary_missing_does_not_suggest_npm(

@@ -1,0 +1,1 @@
+import{c as request}from"./index.DMzYPle4.js";const agentChatApi={welcome:agentId=>request(`/agents/${encodeURIComponent(agentId)}/chat/welcome`)};export{agentChatApi as a};

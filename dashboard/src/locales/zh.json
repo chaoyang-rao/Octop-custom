@@ -6959,6 +6959,23 @@
     }
   },
   "connectors": {
+    "chrome": {
+      "installing": "正在下载并安装 Google Chrome…",
+      "checking": "正在检查 Google Chrome",
+      "ready": "Google Chrome {{version}} 可用",
+      "missing": "未检测到兼容的 Google Chrome，请先通过 Octop 安装",
+      "installHelp": "Octop 会下载 Google 官方的 Chrome for Testing，安装到本机 Octop 数据目录。",
+      "install": "用 Octop 安装 Google Chrome",
+      "saveFirst": "保存连接器后，打开独立浏览器登录业务网站。",
+      "loginHelp": "请在打开的独立 Chrome 窗口登录业务网站，并在对话中选择此连接器。",
+      "open": "打开独立 Chrome 登录",
+      "runtimeMissing": "当前安装包缺少 Chrome 连接器运行组件。",
+      "error": {
+        "status": "暂时无法检查 Chrome 状态",
+        "install": "安装 Google Chrome 失败，请重试",
+        "open": "暂时无法打开 Chrome 登录窗口"
+      }
+    },
     "tabMine": "我的连接",
     "loadFailed": "加载连接器失败",
     "tabCatalog": "服务目录",

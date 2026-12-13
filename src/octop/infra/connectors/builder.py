@@ -573,6 +573,12 @@ def validate_create_credentials(
         }
 
     if entry.auth_kind == "custom_fields":
+        if entry.kind == "chrome-devtools":
+            from octop.infra.connectors.chrome_devtools import desktop_available, normalize_domains
+
+            if not desktop_available():
+                raise ValueError(tr("connectors.chrome.desktop_required"))
+            return {"domains": ", ".join(normalize_domains(str(credentials.get("domains") or "")))}
         if entry.mcp_config is not None:
             out = {}
             for field in entry.credential_fields:
@@ -720,6 +726,10 @@ def build_mcp_server_configs_for_user(
             len(connector_repo.list_visible(user_id)),
         )
     for inst, entry, creds in _iter_active_connectors(svc, connector_repo, user_id):
+        if inst.kind == "chrome-devtools":
+            # The local HTTP gateway is not listening yet during desktop startup.
+            configs[inst.mcp_server_name] = {}
+            continue
         try:
             if is_inprocess_gateway(entry):
                 # Name-only placeholder: harness skips specs without ``transport``;

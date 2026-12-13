@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
 from octop.config import OctopConfig
-from octop.infra.connectors import qcc
+from octop.infra.connectors import chrome_devtools, qcc
 from octop.infra.connectors.builder import build_http_mcp_spec, mcp_server_name, new_internal_token
 from octop.infra.connectors.catalog import get_catalog_entry, uses_internal_http_mcp
 from octop.infra.connectors.crypto import decrypt_credentials, encrypt_credentials
@@ -565,6 +565,46 @@ class ConnectorService:
             if name not in names and name not in reserved
         )
         return sorted(names)
+
+    def _active_private_chrome(self, user_id: int) -> ConnectorRow | None:
+        if not chrome_devtools.desktop_available() or not self._repo.connector_feature_allows(
+            user_id
+        ):
+            return None
+        row = self._repo.get_by_user_kind(user_id, chrome_devtools.KIND)
+        if row and row.status == "active" and row.has_credentials and not row.shared:
+            return row
+        return None
+
+    def chrome_server_for_request(
+        self, user_id: int, text: str, *, previous_messages: list[str] | None = None
+    ) -> str | None:
+        row = self._active_private_chrome(user_id)
+        if row is None:
+            return None
+        domains = chrome_devtools.normalize_domains(str(self.decrypt(row.instance_id)["domains"]))
+        if chrome_devtools.requests_browser(text, domains) or (
+            previous_messages
+            and chrome_devtools.continues_browser_request(text)
+            and chrome_devtools.previous_turn_used_browser(previous_messages, row.mcp_server_name)
+        ):
+            return row.mcp_server_name
+        return None
+
+    def chrome_harness_configs(self, user_id: int) -> dict[str, Any]:
+        row = self._active_private_chrome(user_id)
+        if row is None:
+            return {}
+        entry = get_catalog_entry(row.kind)
+        assert entry is not None
+        return {
+            row.mcp_server_name: build_http_mcp_spec(
+                entry=entry,
+                instance_id=row.instance_id,
+                creds=self.decrypt(row.instance_id),
+                config=self._config,
+            )
+        }
 
     def list_default_open_mcp_server_names(self, user_id: int) -> list[str]:
         """Active connectors marked default_open (dashboard + all IM channels)."""

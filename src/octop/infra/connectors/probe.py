@@ -11,6 +11,7 @@ import httpx
 from mcp.shared.exceptions import McpError
 
 from octop.config import OctopConfig
+from octop.i18n import tr
 from octop.infra.connectors.builder import (
     build_http_mcp_spec,
     normalize_weiyun_mcp_token,
@@ -405,6 +406,16 @@ async def probe_connector(
     instance_id: str,
     config: OctopConfig,
 ) -> dict[str, Any]:
+    if entry.kind == "chrome-devtools":
+        from octop.infra.connectors.chrome_devtools import status
+
+        environment = await asyncio.to_thread(status)
+        if not environment["runtime_ready"]:
+            return {"ok": False, "error": tr("connectors.chrome.missing_runtime")}
+        if not environment["chrome_version"]:
+            return {"ok": False, "error": tr("connectors.chrome.missing_chrome")}
+        return {"ok": True, "tools": []}
+
     if entry.kind == "qcc":
         from octop.infra.connectors.qcc import bearer_token, probe
 

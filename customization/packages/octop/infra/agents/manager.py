@@ -2887,6 +2887,23 @@ class AgentManager:
             extra_defaults=extra_defaults,
         )
 
+    def chrome_server_for_request(
+        self, user_id: int, text: str, *, thread_id: str | None = None, agent_id: str
+    ) -> str | None:
+        from octop.infra.connectors.chrome_devtools import continues_browser_request
+
+        previous_messages = None
+        if thread_id and continues_browser_request(text):
+            thread = self._repos.thread_repo.get(thread_id)
+            if thread is not None and thread.user_id == user_id and thread.agent_id == agent_id:
+                previous_messages = [
+                    message.message_json
+                    for message in self._repos.thread_message_repo.latest_turn_messages(thread_id)
+                ]
+        return self._connector_svc.chrome_server_for_request(
+            user_id, text, previous_messages=previous_messages
+        )
+
     def default_mcp_servers(self, agent_id: str) -> list[str]:
         """Composer MCP servers selected on the expert for new sessions."""
         from octop.infra.agents.teams import is_team_agent
@@ -2952,6 +2969,8 @@ class AgentManager:
         custom_configs: dict[str, Any] = {}
         if uid is not None:
             custom_configs = self._connector_svc.custom_harness_configs(uid)
+            if any(name.startswith("chrome-devtools__") for name in missing_tools):
+                custom_configs.update(self._connector_svc.chrome_harness_configs(uid))
 
         custom_missing = [n for n in missing_tools if n in custom_configs]
         builtin_missing = [n for n in missing_tools if n not in custom_configs]
@@ -3116,7 +3135,7 @@ class AgentManager:
                 )
         for name in server_names:
             agent.config.mcp_server_configs.setdefault(name, {})
-        extra = self._agently_write_interrupts(user_id)
+        extra = self._connector_write_interrupts(user_id)
         if extra:
             current = {**(getattr(agent.config, "interrupt_on", None) or {}), **extra}
             store = getattr(self, "_hitl_session_store", None)
@@ -4815,7 +4834,13 @@ class AgentManager:
                 ),
             ),
             KnowledgeSearchHintMiddleware(),
-            BrowserProfileMiddleware(),
+            BrowserProfileMiddleware(
+                self._chrome_connector_owner,
+                lambda tool: (
+                    self.is_bootstrapped(row.agent_id)
+                    and tool in (self.get_agent(row.agent_id).config.interrupt_on or {})
+                ),
+            ),
             BinaryReadGuardMiddleware(),
             *(() if harness_handles_mcp_tool_errors() else (McpOutputSchemaMiddleware(),)),
             WorkspaceImageMaterializeMiddleware(workspace=ws),
@@ -5055,7 +5080,7 @@ class AgentManager:
             harness_cfg.tools_disabled = frozenset(disabled)
         applied = policy.apply_to_config(harness_cfg)
         applied = self._apply_team_host_config(applied, row)
-        applied = self._merge_agently_write_interrupts(
+        applied = self._merge_connector_write_interrupts(
             applied, self._connector_uid_for(row) if not team_host else None
         )
         interrupt_on = apply_session_bypass(applied.interrupt_on, self._hitl_session_store)
@@ -5136,25 +5161,41 @@ class AgentManager:
             or getattr(proc, "take_team_peer_prompt", None),
         )
 
-    def _agently_write_interrupts(self, user_id: int | None) -> dict[str, Any]:
+    def _connector_write_interrupts(self, user_id: int | None) -> dict[str, Any]:
         from octop.infra.connectors.gateway.adapters.agently_cli import write_interrupt_on
 
         if user_id is None:
             return {}
         if not self._repos.connector_repo.connector_feature_allows(user_id):
             return {}
-        return write_interrupt_on(
-            [
-                inst.mcp_server_name
-                for inst in self._repos.connector_repo.list_visible(user_id)
-                if inst.kind == "agently-cli" and inst.status == "active"
-            ]
-        )
+        from octop.infra.connectors.chrome_devtools import KIND, WRITE_TOOLS
 
-    def _merge_agently_write_interrupts(
+        instances = [
+            inst
+            for inst in self._repos.connector_repo.list_visible(user_id)
+            if inst.status == "active"
+        ]
+        interrupts = write_interrupt_on(
+            [inst.mcp_server_name for inst in instances if inst.kind == "agently-cli"]
+        )
+        for inst in instances:
+            if inst.kind == KIND and inst.user_id == user_id:
+                for name in WRITE_TOOLS:
+                    interrupts[f"{inst.mcp_server_name}_{name}"] = {
+                        "allowed_decisions": ["approve", "reject"]
+                    }
+        return interrupts
+
+    def _chrome_connector_owner(self, instance_id: str) -> int | None:
+        inst = self._repos.connector_repo.get(instance_id)
+        if inst and inst.kind == "chrome-devtools" and inst.status == "active":
+            return inst.user_id
+        return None
+
+    def _merge_connector_write_interrupts(
         self, cfg: HarnessAgentConfig, user_id: int | None
     ) -> HarnessAgentConfig:
-        extra = self._agently_write_interrupts(user_id)
+        extra = self._connector_write_interrupts(user_id)
         if not extra:
             return cfg
         return replace(cfg, interrupt_on={**(cfg.interrupt_on or {}), **extra})
