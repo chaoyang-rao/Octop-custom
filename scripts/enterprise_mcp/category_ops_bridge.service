@@ -1,0 +1,20 @@
+[Unit]
+Description=Octop category operations query bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+WorkingDirectory=/opt/octop-enterprise/category-ops-mcp
+Environment=PYTHONDONTWRITEBYTECODE=1
+# Configure OCTOP_CATEGORY_OPS_UPSTREAM on the server.
+EnvironmentFile=/etc/octop/category-ops-mcp.env
+ExecStart=/opt/octop-enterprise/venv/bin/python -m uvicorn category_ops_bridge:app --host 127.0.0.1 --port 18125 --no-access-log --no-proxy-headers
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
