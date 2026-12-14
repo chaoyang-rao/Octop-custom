@@ -19,6 +19,7 @@ from octop.infra.db.repos.backends import BackendRepo
 from octop.infra.db.repos.bridge_connections import BridgeConnectionRepo
 from octop.infra.db.repos.care_push import CarePushRepo
 from octop.infra.db.repos.channels import ChannelRepo
+from octop.infra.db.repos.chat_faults import ChatFaultRepo
 from octop.infra.db.repos.company_model_usage import CompanyModelUsageRepo
 from octop.infra.db.repos.connectors import ConnectorRepo
 from octop.infra.db.repos.control_files import ControlFileRepo
@@ -75,6 +76,7 @@ class RepoBundle:
     usage_repo: UsageRepo
     company_model_usage_repo: CompanyModelUsageRepo
     feedback_repo: FeedbackRepo
+    chat_fault_repo: ChatFaultRepo
     settings_repo: SettingsRepo
     storage_backend_repo: SealedBackendRepo
     bridge_connection_repo: BridgeConnectionRepo
@@ -121,6 +123,7 @@ class RepoBundle:
             usage_repo=CompanyAwareUsageRepo(db),
             company_model_usage_repo=CompanyModelUsageRepo(db),
             feedback_repo=FeedbackRepo(db),
+            chat_fault_repo=ChatFaultRepo(db),
             settings_repo=SettingsRepo(db),
             storage_backend_repo=SealedBackendRepo(BackendRepo(db), secret_repo),
             bridge_connection_repo=BridgeConnectionRepo(db),
@@ -217,6 +220,10 @@ class SharedServices:
     @property
     def feedback_repo(self) -> FeedbackRepo:
         return self.repos.feedback_repo
+
+    @property
+    def chat_fault_repo(self) -> ChatFaultRepo:
+        return self.repos.chat_fault_repo
 
     @property
     def settings_repo(self) -> SettingsRepo:

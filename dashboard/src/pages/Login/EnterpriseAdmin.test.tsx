@@ -27,6 +27,11 @@ vi.mock("../EnterpriseMcp/EnterpriseMcpAdmin", () => ({
 vi.mock("../EnterpriseResources/MemberAccessAdmin", () => ({
   default: () => <div>central-member-access</div>,
 }));
+vi.mock("../Feedback/ChatFaultAdmin", () => ({
+  default: ({ feedbackId }: { feedbackId?: string }) => (
+    <div>chat-faults-for-{feedbackId}</div>
+  ),
+}));
 vi.mock("../EnterpriseResources/Admin", () => ({
   default: ({ resourceKind }: { resourceKind: string }) => (
     <div>company-resource-{resourceKind}</div>
@@ -58,6 +63,20 @@ it("does not offer catalog publishing to an ordinary member", async () => {
     screen.queryByRole("tab", { name: "enterpriseMcp.adminTitle" }),
   ).toBeNull();
   expect(screen.queryByText("company-mcp-management")).toBeNull();
+  expect(
+    screen.queryByRole("tab", { name: "feedback.faultsTitle" }),
+  ).toBeNull();
+});
+
+it("opens the failure records tab with the feedback link's filter", async () => {
+  profile.role = "admin";
+  renderAdmin("/enterprise/admin?tab=chat-faults&feedback=fb_TEST");
+  expect(
+    await screen.findByText("chat-faults-for-fb_TEST"),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("tab", { name: "feedback.faultsTitle" }),
+  ).toHaveAttribute("aria-selected", "true");
 });
 
 it("opens unified member access by default for a super-administrator", async () => {

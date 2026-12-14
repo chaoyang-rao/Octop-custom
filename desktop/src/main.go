@@ -253,6 +253,10 @@ func (a *App) boot() {
 		return
 	}
 	a.mu.Lock()
+	if a.quitting {
+		a.mu.Unlock()
+		return
+	}
 	cmd, err := startOctop(root, port)
 	a.cmd = cmd
 	a.mu.Unlock()
@@ -274,12 +278,16 @@ func (a *App) boot() {
 		a.requestQuit()
 		return
 	}
-	if err := writeDesktopPort(port); err != nil {
-		log.Printf("desktop port: %v", err)
-	} else {
-		a.mu.Lock()
-		a.ownsListenPort = true
+	a.mu.Lock()
+	if a.quitting {
 		a.mu.Unlock()
+		return
+	}
+	err = writeDesktopPort(port)
+	a.ownsListenPort = err == nil
+	a.mu.Unlock()
+	if err != nil {
+		log.Printf("desktop port: %v", err)
 	}
 	a.showDashboard(base)
 }
@@ -307,6 +315,14 @@ func (a *App) hideToTray() {
 		return
 	}
 	a.window.Hide()
+}
+
+func (a *App) closeMainWindow(goos string) {
+	if goos == "windows" {
+		a.requestQuit()
+		return
+	}
+	a.hideToTray()
 }
 
 func (a *App) showWindow() {
@@ -373,6 +389,10 @@ func (a *App) scheduleDragOverlay() {
 
 func (a *App) requestQuit() {
 	a.mu.Lock()
+	if a.quitting {
+		a.mu.Unlock()
+		return
+	}
 	a.quitting = true
 	a.mu.Unlock()
 	if a.app != nil {
@@ -438,7 +458,7 @@ func main() {
 		win.Minimise()
 	})
 	app.Event.On("desktop:close", func(_ *application.CustomEvent) {
-		api.hideToTray()
+		api.closeMainWindow(runtime.GOOS)
 	})
 	installDragOverlay := func(_ *application.WindowEvent) { api.scheduleDragOverlay() }
 	win.OnWindowEvent(events.Mac.WebViewDidFinishNavigation, installDragOverlay)
@@ -472,7 +492,7 @@ func main() {
 			return
 		}
 		e.Cancel()
-		api.hideToTray()
+		api.closeMainWindow(runtime.GOOS)
 	})
 	win.OnWindowEvent(events.Common.WindowMinimise, func(_ *application.WindowEvent) {
 		if api.store.get().MinimizeToTray {

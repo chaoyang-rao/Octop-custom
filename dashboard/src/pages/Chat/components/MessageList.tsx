@@ -43,6 +43,8 @@ import {
 import { prependAnchorShift } from "../utils/prependAnchor";
 import * as chatStore from "../hooks/chatStore";
 import { shouldBlockHistoryRefresh } from "../hooks/wsResumeGate";
+import { chatDiagnosisId } from "../../../utils/chatFaultReporting";
+import FeedbackLauncher from "../../../components/feedback/FeedbackLauncher";
 import styles from "../index.module.less";
 
 /** Virtualize long threads; short chats keep the simpler DOM path. */
@@ -341,6 +343,42 @@ export default function MessageList(props: MessageListProps) {
   );
   const messageGroupsRef = useRef(messageGroups);
   messageGroupsRef.current = messageGroups;
+  const feedbackTurns = useMemo(() => {
+    let questionId: string | undefined;
+    return messageGroups.map((group, index) => {
+      const first = group.messages[0];
+      const next = messageGroups[index + 1]?.messages[0];
+      if (first?.role === "user" && !first.steerPending) questionId = first.id;
+      if (next && next.role !== "user") return undefined;
+      return questionId;
+    });
+  }, [messageGroups]);
+  const [feedbackTurn, setFeedbackTurn] = useState<{
+    sessionKey?: string;
+    diagnosisId?: string;
+  }>();
+  const renderGroup = (group: MessageGroup, index: number) => {
+    const questionId = feedbackTurns[index];
+    return (
+      <>
+        {renderMessageGroup(group, index, groupContext)}
+        {questionId && !(isStreaming && index === messageGroups.length - 1) && (
+          <Button
+            type="text"
+            size="small"
+            onClick={async () => {
+              const diagnosisId = await chatDiagnosisId(questionId).catch(
+                () => undefined,
+              );
+              setFeedbackTurn({ sessionKey, diagnosisId });
+            }}
+          >
+            {t("feedback.reportTurn")}
+          </Button>
+        )}
+      </>
+    );
+  };
 
   const useVirtual =
     useVirtualLocked || messageGroups.length >= VIRTUALIZE_THRESHOLD;
@@ -944,6 +982,14 @@ export default function MessageList(props: MessageListProps) {
 
   return (
     <div ref={wrapperRef} className={styles.messageListWrapper}>
+      {feedbackTurn && feedbackTurn.sessionKey === sessionKey && (
+        <FeedbackLauncher
+          open
+          currentSection="chat"
+          diagnosisId={feedbackTurn.diagnosisId}
+          onClose={() => setFeedbackTurn(undefined)}
+        />
+      )}
       <TurnTimelineRail
         messages={messages}
         messageGroups={messageGroups}
@@ -984,7 +1030,7 @@ export default function MessageList(props: MessageListProps) {
             scrollerRef={bindVirtualScroller}
             components={virtuosoComponents}
             itemContent={(index, group) =>
-              renderMessageGroup(group, index - firstItemIndex, groupContext)
+              renderGroup(group, index - firstItemIndex)
             }
           />
         ) : (
@@ -996,7 +1042,7 @@ export default function MessageList(props: MessageListProps) {
                 // Stable key: first message id only. Joining all ids remounts the
                 // whole assistant turn whenever a tool/thinking bubble is appended.
                 <div key={group.messages[0]?.id ?? `g-${groupIndex}`}>
-                  {renderMessageGroup(group, groupIndex, groupContext)}
+                  {renderGroup(group, groupIndex)}
                 </div>
               ))}
               {footer}

@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261213.1"
+        default: "custom-1.0.3b3-20261215.1"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261213.1' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261215.1' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -512,11 +512,12 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 121301 / 哆啦 0.10.29。
+          Octop Custom 121501 / 哆啦 0.10.29。
 
-          - 聊天消息里的 http/https 网址可以直接点击，历史消息也适用。鼠标悬停时，链接会淡入浅色底纹并加粗下划线。
-          - 安装包内置飞书 CLI，成员可以在连接器中完成个人授权并读取自己有权限的文档。
-          - 内置按需启用的 Chrome 连接器，支持独立登录和页面读取。缺少兼容 Chrome 时，可从 Octop 安装。
+          - 企业聊天诊断支持自动上报、断网补传和单轮反馈，企业管理员可按诊断编号查询。
+          - 企业 MCP 提供本人身份一键授权入口，沿用企业成员范围及各业务系统已有权限。
+          - Windows 点击关闭按钮会退出 Octop。
+
           - 提供 Windows x64、Intel Mac 和 Apple 芯片 Mac 的安装包、更新包、便携包与 SHA-256 校验文件。
 
           EOF

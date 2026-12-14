@@ -17,6 +17,7 @@ from mcp.client.stdio import stdio_client
 from mcp.server import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
+from project_authorization import ProjectAuthorization
 from starlette.applications import Starlette
 from starlette.datastructures import Headers
 from starlette.responses import Response
@@ -86,8 +87,11 @@ def _catalog(project: Project, tools: list[types.Tool]) -> dict[str, types.Tool]
 
 
 class ProjectMcp:
-    def __init__(self, project: Project, node: str, hosts: list[str]) -> None:
+    def __init__(
+        self, project: Project, node: str, hosts: list[str], authorization: ProjectAuthorization
+    ) -> None:
         self.project = project
+        self.authorization = authorization
         self.node = node
         self.slots = asyncio.Semaphore(8)
         self.tools: dict[str, types.Tool] = {}
@@ -119,7 +123,11 @@ class ProjectMcp:
             raise ValueError("企业连接器只读取已登记的线上素材。")
         request = self.server.request_context.request
         assert request is not None
-        token = request.headers["authorization"].partition(" ")[2]
+        token = self.authorization.business_session(
+            self.project.name, request.headers["authorization"].partition(" ")[2]
+        )
+        if not self.project.token_pattern.fullmatch(token):
+            raise ValueError("授权已过期，请重新连接。")
         try:
             async with asyncio.timeout(110), _connect(self.project, self.node, token) as session:
                 return await session.call_tool(name, arguments)
@@ -136,7 +144,13 @@ class ProjectMcp:
         headers = Headers(scope=scope)
         auth = headers.getlist("authorization")
         scheme, _, token = auth[0].partition(" ") if len(auth) == 1 else ("", "", "")
-        if scheme.lower() != "bearer" or not self.project.token_pattern.fullmatch(token):
+        if scheme.lower() != "bearer" or not await self.authorization.allowed(
+            self.project.name, token
+        ):
+            await self._denied(scope, receive, send)
+            return
+        token = self.authorization.business_session(self.project.name, token)
+        if not self.project.token_pattern.fullmatch(token):
             await self._denied(scope, receive, send)
             return
         if self.slots.locked():
@@ -203,7 +217,8 @@ def build_app(
             re.compile(r"[A-Za-z0-9._~-]{1,4096}"),
         ),
     )
-    services = [ProjectMcp(project, node, allowed_hosts) for project in projects]
+    authorization = ProjectAuthorization(projects)
+    services = [ProjectMcp(project, node, allowed_hosts, authorization) for project in projects]
 
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
@@ -214,7 +229,10 @@ def build_app(
             yield
 
     return Starlette(
-        routes=[Route(f"/team-mcp/{svc.project.name}", svc) for svc in services],
+        routes=[
+            *[Route(f"/team-mcp/{svc.project.name}", svc) for svc in services],
+            *authorization.routes(),
+        ],
         lifespan=lifespan,
     )
 

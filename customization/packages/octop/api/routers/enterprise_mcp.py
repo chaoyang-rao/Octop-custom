@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Coroutine
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -78,6 +78,7 @@ class EnterpriseMcpEntryState(CatalogEntry):
     authorized: bool
     local_disabled: bool
     needs_reauthorization: bool
+    one_click: bool = False
     configuration_error: str | None = None
     auth_modes: list[AuthMode] = Field(default_factory=list)
     selected_auth_mode: AuthMode = "none"
@@ -92,6 +93,18 @@ class EnterpriseMcpNodeState(BaseModel):
     sync_error: str | None
     pending_apply: bool
     entries: list[EnterpriseMcpEntryState]
+
+
+class OneClickMcpRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    expected_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class OneClickMcpResult(BaseModel):
+    status: Literal["pending", "authorized"]
+    authorization_url: str | None = None
+    state: EnterpriseMcpNodeState | None = None
 
 
 class EnterpriseMcpCredentials(BaseModel):
@@ -141,6 +154,38 @@ async def synchronize_company_mcp(
 ) -> Any:
     _member(user, response)
     return await sync_for(server).sync(user)
+
+
+@router.post(
+    "/connectors/enterprise-mcp/entries/{entry_id}/one-click",
+    response_model=OneClickMcpResult,
+    summary="Authorize this enterprise MCP with the member's verified identity",
+)
+async def one_click_company_mcp(
+    entry_id: str,
+    body: OneClickMcpRequest,
+    response: Response,
+    user: User = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> Any:
+    _member(user, response)
+    return await sync_for(server).one_click(user, entry_id, body.expected_fingerprint)
+
+
+@router.post(
+    "/connectors/enterprise-mcp/entries/{entry_id}/one-click/status",
+    response_model=OneClickMcpResult,
+    summary="Complete a pending business login authorization",
+)
+async def poll_one_click_company_mcp(
+    entry_id: str,
+    body: OneClickMcpRequest,
+    response: Response,
+    user: User = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> Any:
+    _member(user, response)
+    return await sync_for(server).poll_one_click(user, entry_id, body.expected_fingerprint)
 
 
 @router.put(
