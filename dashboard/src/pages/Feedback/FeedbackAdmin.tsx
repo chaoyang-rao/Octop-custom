@@ -13,6 +13,7 @@ import {
   Typography,
 } from "antd";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 import {
   feedbackApi,
   type FeedbackOptions,
@@ -259,6 +260,23 @@ export default function FeedbackAdmin({
               {selected.feedback_id} · {selected.client_version || "—"} ·{" "}
               {selected.client_platform || "—"}
             </div>
+            {selected.diagnosis_id && (
+              <div className={styles.meta}>
+                {t("feedback.diagnosisId")}{" "}
+                {company ? (
+                  <Link
+                    to={`?tab=chat-faults&feedback=${encodeURIComponent(
+                      selected.feedback_id,
+                    )}`}
+                    onClick={() => setSelected(null)}
+                  >
+                    {selected.diagnosis_id}
+                  </Link>
+                ) : (
+                  selected.diagnosis_id
+                )}
+              </div>
+            )}
             {error && <Alert role="alert" type="error" message={error} />}
             {saved && (
               <Alert

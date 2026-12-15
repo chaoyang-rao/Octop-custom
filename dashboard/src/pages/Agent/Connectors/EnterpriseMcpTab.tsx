@@ -28,6 +28,7 @@ import { useServerTimezone } from "../../../hooks/useServerTimezone";
 import { formatServerDateTime } from "../../../utils/formatMessageTime";
 import { apiErrorMessage, parseApiError } from "../../../utils/apiError";
 import { notifyConnectorsChanged } from "./customMcpUtils";
+import { openExternalBrowserUrl } from "./openAuthWindow";
 import styles from "../../EnterpriseMcp/enterpriseMcp.module.less";
 
 export default function EnterpriseMcpTab() {
@@ -42,6 +43,12 @@ export default function EnterpriseMcpTab() {
   const [clearing, setClearing] = useState<string | null>(null);
   const [enabling, setEnabling] = useState<string | null>(null);
   const [authorizationError, setAuthorizationError] = useState("");
+  const [oneClickBusy, setOneClickBusy] = useState<string | null>(null);
+  const [browserAuthorizationUrl, setBrowserAuthorizationUrl] = useState<
+    string | null
+  >(null);
+  const oneClickAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => oneClickAbort.current?.abort(), []);
   const [form] = Form.useForm<EnterpriseMcpCredentials>();
   const [accounts, setAccounts] = useState<EnterpriseMcpAccountChoices>();
   const [account, setAccount] = useState<string>();
@@ -53,7 +60,11 @@ export default function EnterpriseMcpTab() {
   const accountFingerprint = entry?.fingerprint;
   const requestRevision = useRef(0);
   const mutating =
-    authorizing || syncing || clearing !== null || enabling !== null;
+    authorizing ||
+    syncing ||
+    clearing !== null ||
+    enabling !== null ||
+    oneClickBusy !== null;
 
   const load = useCallback(async () => {
     const revision = requestRevision.current;
@@ -93,6 +104,60 @@ export default function EnterpriseMcpTab() {
       setError(apiErrorMessage(err, t("enterpriseMcp.syncFailed"), t));
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const oneClick = async (current: EnterpriseMcpMemberEntry) => {
+    const controller = new AbortController();
+    oneClickAbort.current = controller;
+    setOneClickBusy(current.entry_id);
+    setError("");
+    requestRevision.current += 1;
+    try {
+      let next = await enterpriseMcpApi.oneClick(
+        current.entry_id,
+        current.fingerprint,
+      );
+      if (controller.signal.aborted) return;
+      if (next.status === "pending" && next.authorization_url) {
+        openExternalBrowserUrl(next.authorization_url);
+        setBrowserAuthorizationUrl(next.authorization_url);
+        const deadline = Date.now() + 300_000;
+        while (
+          !controller.signal.aborted &&
+          next.status === "pending" &&
+          Date.now() < deadline
+        ) {
+          await new Promise<void>((resolve) =>
+            window.setTimeout(resolve, 2500),
+          );
+          if (controller.signal.aborted) return;
+          next = await enterpriseMcpApi.oneClick(
+            current.entry_id,
+            current.fingerprint,
+            true,
+          );
+        }
+      }
+      if (controller.signal.aborted) return;
+      if (next.status !== "authorized" || !next.state) {
+        setError(t("enterpriseMcp.browserAuthorizationExpired"));
+        return;
+      }
+      requestRevision.current += 1;
+      setState(next.state);
+      notifyConnectorsChanged();
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(
+          apiErrorMessage(err, t("enterpriseMcp.authorizationFailed"), t),
+        );
+      }
+    } finally {
+      if (oneClickAbort.current === controller && !controller.signal.aborted) {
+        setOneClickBusy(null);
+        setBrowserAuthorizationUrl(null);
+      }
     }
   };
 
@@ -385,6 +450,36 @@ export default function EnterpriseMcpTab() {
               description={t("enterpriseMcp.pendingApplyHint")}
             />
           )}
+          {browserAuthorizationUrl && (
+            <Alert
+              showIcon
+              type="info"
+              role="status"
+              message={t("enterpriseMcp.browserAuthorizationWaiting")}
+              action={
+                <Space wrap>
+                  <Button
+                    size="small"
+                    onClick={() =>
+                      openExternalBrowserUrl(browserAuthorizationUrl)
+                    }
+                  >
+                    {t("enterpriseMcp.openBrowserAuthorization")}
+                  </Button>
+                  <Button
+                    size="small"
+                    onClick={() => {
+                      oneClickAbort.current?.abort();
+                      setOneClickBusy(null);
+                      setBrowserAuthorizationUrl(null);
+                    }}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                </Space>
+              }
+            />
+          )}
           {state.entries.length === 0 ? (
             <Empty description={t("enterpriseMcp.noEntries")} />
           ) : (
@@ -420,6 +515,21 @@ export default function EnterpriseMcpTab() {
                     />
                   )}
                   <Space wrap style={{ marginTop: 16 }}>
+                    {current.one_click && !current.authorized && (
+                      <Button
+                        type="primary"
+                        loading={oneClickBusy === current.entry_id}
+                        disabled={
+                          !current.enabled ||
+                          mutating ||
+                          !!current.configuration_error ||
+                          !!state.configuration_error
+                        }
+                        onClick={() => void oneClick(current)}
+                      >
+                        {t("enterpriseMcp.oneClickAuthorization")}
+                      </Button>
+                    )}
                     {(current.auth_kind !== "none" ||
                       (current.auth_modes?.length ?? 0) > 1) && (
                       <Button
@@ -442,6 +552,8 @@ export default function EnterpriseMcpTab() {
                         {t(
                           current.authorized && !current.needs_reauthorization
                             ? "enterpriseMcp.updateAuthorization"
+                            : current.one_click
+                            ? "enterpriseMcp.manualAuthorization"
                             : "enterpriseMcp.authorize",
                         )}
                       </Button>

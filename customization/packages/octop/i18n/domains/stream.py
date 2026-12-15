@@ -240,12 +240,8 @@ def stream_error_message(error: str | None, locale: str | Locale = "en") -> str:
     return error
 
 
-def format_stream_error(exc: BaseException | str, locale: str | Locale = "en") -> str:
-    """Classify an exception or raw message; keep the actual cause when unknown.
-
-    Tool / path failures (e.g. ``send_file_to_user`` missing file) pass through so
-    the UI does not mislabel them as a model-call outage.
-    """
+def classify_stream_exception(exc: BaseException | str) -> str | None:
+    """Resolve the same classification for display and structured diagnostics."""
     current = exc if isinstance(exc, BaseException) else None
     seen: set[int] = set()
     while current is not None and id(current) not in seen:
@@ -253,13 +249,18 @@ def format_stream_error(exc: BaseException | str, locale: str | Locale = "en") -
         if isinstance(current, (ModelAuthenticationError, ModelPermissionDeniedError)) or getattr(
             current, "status_code", None
         ) in (401, 403):
-            return tr(AUTH.removeprefix(_PREFIX), locale)
+            return AUTH
         current = current.__cause__ or (
             None if current.__suppress_context__ else current.__context__
         )
+    return classify_stream_error_message(exception_display_message(exc))
+
+
+def format_stream_error(exc: BaseException | str, locale: str | Locale = "en") -> str:
+    """Classify an exception or raw message; keep the actual cause when unknown."""
     message = exception_display_message(exc)
     inner = unwrap_model_retry_message(message)
-    classified = classify_stream_error_message(inner)
+    classified = classify_stream_exception(exc)
     if classified is not None and classified != MODEL_CALL_FAILED:
         return tr(classified.removeprefix(_PREFIX), locale)
     if _looks_like_send_file_tool_error(message) or _looks_like_send_file_tool_error(inner):

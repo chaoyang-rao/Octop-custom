@@ -11,6 +11,10 @@ from octop.api.deps import current_user, get_server
 from octop.api.routers.enterprise_mcp_admin import _CatalogRoute, _no_store
 from octop.infra.errors import ErrorCode
 from octop.infra.feedback.models import (
+    ChatFault,
+    ChatFaultList,
+    CompanyChatFault,
+    FaultCode,
     FeedbackCreate,
     FeedbackList,
     FeedbackOptions,
@@ -28,6 +32,64 @@ class FeedbackRoute(_CatalogRoute):
 
 router = APIRouter(route_class=FeedbackRoute)
 center_router = APIRouter(route_class=FeedbackRoute)
+
+
+@router.post(
+    "/feedback/chat-faults",
+    status_code=204,
+    summary="Forward a chat failure to the company center",
+    description="Accepts a diagnostic number and fixed error categories, without chat content.",
+)
+async def send_chat_fault(
+    body: ChatFault, user: User = Depends(current_user), server: Any = Depends(get_server)
+) -> Response:
+    await FeedbackService(server).report_fault(user, body)
+    response = Response(status_code=204)
+    _no_store(response)
+    return response
+
+
+@center_router.post(
+    "/enterprise/feedback/chat-faults",
+    status_code=204,
+    summary="Record a chat failure under the authenticated employee identity",
+    description="Retries for the same employee, diagnostic number and error are idempotent.",
+)
+async def receive_chat_fault(
+    body: CompanyChatFault, user: User = Depends(current_user), server: Any = Depends(get_server)
+) -> Response:
+    await asyncio.to_thread(FeedbackService(server).record_company_fault, user, body)
+    response = Response(status_code=204)
+    _no_store(response)
+    return response
+
+
+@center_router.get(
+    "/enterprise/feedback/chat-faults",
+    response_model=ChatFaultList,
+    summary="Company administrators: search and paginate chat failures",
+    description="Use a feedback ID to find diagnostic events belonging to that feedback's author.",
+)
+async def chat_faults(
+    response: Response,
+    q: str = Query("", max_length=100),
+    code: FaultCode | None = None,
+    feedback_id: str | None = Query(None, max_length=64),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=100000),
+    user: User = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> ChatFaultList:
+    _no_store(response)
+    return await asyncio.to_thread(
+        FeedbackService(server).admin_faults,
+        user,
+        query=q,
+        code=code,
+        feedback_id=feedback_id,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get(

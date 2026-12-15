@@ -23,6 +23,7 @@ class FeedbackRepo:
             "content",
             "client_version",
             "client_platform",
+            "diagnosis_id",
             "created_at",
             "updated_at",
         )
@@ -66,9 +67,10 @@ class FeedbackRepo:
                 args.append(value)
         if query:
             conditions.append(
-                "(LOWER(title) LIKE ? OR LOWER(content) LIKE ? OR LOWER(author_name) LIKE ?)"
+                "(LOWER(title) LIKE ? OR LOWER(content) LIKE ? OR LOWER(author_name) LIKE ?"
+                " OR LOWER(diagnosis_id) LIKE ?)"
             )
-            args.extend(["%" + query.lower() + "%"] * 3)
+            args.extend(["%" + query.lower() + "%"] * 4)
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
         with self.db.connect() as conn:
             count = conn.execute("SELECT COUNT(*) AS total FROM feedback" + where, args).fetchone()

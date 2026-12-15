@@ -15,6 +15,10 @@ from octop.infra.connectors.enterprise_catalog import (
     entry_fingerprint,
     validate_snapshot,
 )
+from octop.infra.connectors.enterprise_mcp_browser_grant import (
+    ProjectBrowserGrants,
+    supports_browser_grant,
+)
 from octop.infra.connectors.enterprise_mcp_protocol import AuthMode
 from octop.infra.connectors.enterprise_mcp_store import EnterpriseMcpStore
 from octop.infra.connectors.probe import probe_custom_mcp_server
@@ -34,6 +38,7 @@ class EnterpriseMcpSync:
             services.secret_repo,
             str(getattr(services.config, "enterprise_authority_url", "")),
         )
+        self._browser_grants = ProjectBrowserGrants()
         self._locks: dict[int, asyncio.Lock] = {}
         self._task: asyncio.Task[None] | None = None
         self._last_attempt: dict[int, float] = {}
@@ -90,6 +95,7 @@ class EnterpriseMcpSync:
                     "fingerprint": entry_fingerprint(entry),
                     "authorized": authorized,
                     "auth_modes": ["none", "bearer", "basic"] if gateway else [entry.auth_kind],
+                    "one_click": gateway or supports_browser_grant(self.store.authority, entry),
                     "selected_auth_mode": reference.get("auth_mode", entry.auth_kind),
                     "authorization_error": error_message(code.value, user.locale)
                     if (code := self._gateway_errors.get((user.id, entry_id)))
@@ -269,6 +275,62 @@ class EnterpriseMcpSync:
             for agent_id in held:
                 registry.end_runtime_update(agent_id)
 
+    async def one_click(self, user: User, entry_id: str, fingerprint: str) -> dict[str, Any]:
+        # Refresh membership without automatically authorizing unrelated entries.
+        async with self._lock(user.id):
+            await self._fetch(user)
+            entry = self.store.desired_entry(user.id, entry_id)
+            if entry_fingerprint(entry) != fingerprint:
+                raise OctopError.localized(ErrorCode.ENTERPRISE_MCP_CATALOG_CONFLICT)
+            if supports_browser_grant(self.store.authority, entry):
+                subject, token = await self._one_click_identity(user)
+                credentials = await self._browser_grants.activate(entry, token)
+                if credentials is not None:
+                    state = await self._save_credentials(
+                        user,
+                        entry_id,
+                        credentials,
+                        fingerprint,
+                        expires_at=credentials["expires_at"],
+                    )
+                    return {"status": "authorized", "state": state}
+                url = await self._browser_grants.begin_link(user.id, entry, subject, token)
+                return {"status": "pending", "authorization_url": url}
+            if not self.store.gateway_entry(entry):
+                raise OctopError.localized(ErrorCode.CONNECTOR_INVALID_CREDENTIALS)
+        state = await self.save_credentials(
+            user, entry_id, {}, fingerprint, auth_mode="none", use_company_identity=True
+        )
+        return {"status": "authorized", "state": state}
+
+    async def _one_click_identity(self, user: User) -> tuple[str, str]:
+        subject = str(self.store.state(user.id)["subject"])
+        client = client_for(self.server)
+        if client is None:
+            raise OctopError.localized(ErrorCode.ENTERPRISE_NOT_CONFIGURED)
+        company = await asyncio.to_thread(client._state, user.id)
+        if company["subject"] != subject:
+            raise OctopError.localized(ErrorCode.ENTERPRISE_MCP_CATALOG_CONFLICT)
+        return subject, str(company["token"])
+
+    async def poll_one_click(self, user: User, entry_id: str, fingerprint: str) -> dict[str, Any]:
+        async with self._lock(user.id):
+            await self._fetch(user)
+            entry = self.store.desired_entry(user.id, entry_id)
+            if entry_fingerprint(entry) != fingerprint or not supports_browser_grant(
+                self.store.authority, entry
+            ):
+                self._browser_grants.cancel(user.id, entry_id)
+                raise OctopError.localized(ErrorCode.ENTERPRISE_MCP_CATALOG_CONFLICT)
+            subject, token = await self._one_click_identity(user)
+            credentials = await self._browser_grants.poll_link(user.id, entry, subject, token)
+            if credentials is None:
+                return {"status": "pending"}
+            state = await self._save_credentials(
+                user, entry_id, credentials, fingerprint, expires_at=credentials["expires_at"]
+            )
+            return {"status": "authorized", "state": state}
+
     async def save_credentials(
         self,
         user: User,
@@ -282,55 +344,81 @@ class EnterpriseMcpSync:
     ) -> dict[str, Any]:
         await self.sync(user)
         async with self._lock(user.id):
-            entry = await asyncio.to_thread(self.store.desired_entry, user.id, entry_id)
-            if entry_fingerprint(entry) != expected_fingerprint:
-                raise OctopError.localized(ErrorCode.ENTERPRISE_MCP_CATALOG_CONFLICT, user.locale)
-            server_name = await asyncio.to_thread(self.store.server_name, entry_id, user_id=user.id)
-            if server_name in await asyncio.to_thread(self._existing_names, user.id):
-                raise OctopError.localized(ErrorCode.CONNECTOR_NAME_TAKEN, user.locale)
-            gateway = self.store.gateway_entry(entry)
-            mode = auth_mode or entry.auth_kind
-            if not gateway and mode != entry.auth_kind:
-                raise OctopError.localized(ErrorCode.CONNECTOR_INVALID_CREDENTIALS)
-            fields = (
-                ("token",)
-                if mode == "bearer"
-                else ("username", "password")
-                if mode == "basic"
-                else ()
+            return await self._save_credentials(
+                user,
+                entry_id,
+                incoming,
+                expected_fingerprint,
+                auth_mode=auth_mode,
+                use_company_identity=use_company_identity,
+                account_id=account_id,
             )
-            credentials = {key: incoming.get(key, "") for key in fields}
-            if gateway:
-                credentials = (
-                    await self._gateway_credentials(user, entry, mode, account_id)
-                    if mode == "none" or use_company_identity
-                    else {**credentials, "auth_mode": mode}
-                )
-            headers = self.store.headers(entry, credentials)
-            # Probe protocol initialization/tool listing, never a business tool call.
-            result = await probe_custom_mcp_server(
-                {"transport": "streamable_http", "url": entry.url, "headers": headers}
+
+    async def _save_credentials(
+        self,
+        user: User,
+        entry_id: str,
+        incoming: dict[str, str],
+        expected_fingerprint: str,
+        *,
+        auth_mode: AuthMode | None = None,
+        use_company_identity: bool = False,
+        account_id: str = "",
+        expires_at: str | None = None,
+    ) -> dict[str, Any]:
+        subject = self.store.state(user.id)["subject"]
+        entry = await asyncio.to_thread(self.store.desired_entry, user.id, entry_id)
+        if entry_fingerprint(entry) != expected_fingerprint:
+            raise OctopError.localized(ErrorCode.ENTERPRISE_MCP_CATALOG_CONFLICT, user.locale)
+        server_name = await asyncio.to_thread(self.store.server_name, entry_id, user_id=user.id)
+        if server_name in await asyncio.to_thread(self._existing_names, user.id):
+            raise OctopError.localized(ErrorCode.CONNECTOR_NAME_TAKEN, user.locale)
+        gateway = self.store.gateway_entry(entry)
+        mode = auth_mode or entry.auth_kind
+        if not gateway and mode != entry.auth_kind:
+            raise OctopError.localized(ErrorCode.CONNECTOR_INVALID_CREDENTIALS)
+        fields = (
+            ("token",) if mode == "bearer" else ("username", "password") if mode == "basic" else ()
+        )
+        credentials = {key: incoming.get(key, "") for key in fields}
+        if gateway:
+            credentials = (
+                await self._gateway_credentials(user, entry, mode, account_id)
+                if mode == "none" or use_company_identity
+                else {**credentials, "auth_mode": mode}
             )
-            if result.get("ok") is not True:
-                code = (
-                    ErrorCode.CONNECTOR_INVALID_CREDENTIALS
-                    if result.get("error_type") == "auth"
-                    else ErrorCode.ENTERPRISE_UNAVAILABLE
-                )
-                raise OctopError.localized(code, user.locale)
-            await self._fetch(user)
-            latest = await asyncio.to_thread(self.store.desired_entry, user.id, entry_id)
-            if entry_fingerprint(latest) != expected_fingerprint:
-                raise OctopError.localized(ErrorCode.ENTERPRISE_MCP_CATALOG_CONFLICT, user.locale)
-            await asyncio.to_thread(self.store.stage_credentials, user.id, entry, credentials)
-            self._gateway_errors.pop((user.id, entry.entry_id), None)
-            await self._apply(user.id)
+        if expires_at is not None:
+            credentials["expires_at"] = expires_at
+        headers = self.store.headers(entry, credentials)
+        # Probe protocol initialization/tool listing, never a business tool call.
+        result = await probe_custom_mcp_server(
+            {"transport": "streamable_http", "url": entry.url, "headers": headers}
+        )
+        if result.get("ok") is not True:
+            code = (
+                ErrorCode.CONNECTOR_INVALID_CREDENTIALS
+                if result.get("error_type") == "auth"
+                else ErrorCode.ENTERPRISE_UNAVAILABLE
+            )
+            raise OctopError.localized(code, user.locale)
+        await self._fetch(user)
+        latest = await asyncio.to_thread(self.store.desired_entry, user.id, entry_id)
+        if (
+            entry_fingerprint(latest) != expected_fingerprint
+            or self.store.state(user.id)["subject"] != subject
+        ):
+            raise OctopError.localized(ErrorCode.ENTERPRISE_MCP_CATALOG_CONFLICT, user.locale)
+        await asyncio.to_thread(self.store.stage_credentials, user.id, entry, credentials)
+        self._gateway_errors.pop((user.id, entry.entry_id), None)
+        await self._apply(user.id)
+
         return await asyncio.to_thread(self.status, user)
 
     async def revoke_credentials(self, user: User, entry_id: str) -> dict[str, Any]:
         async with self._lock(user.id):
             if not await asyncio.to_thread(self.store.has_entry, user.id, entry_id):
                 raise OctopError.localized(ErrorCode.CONNECTOR_NOT_FOUND, user.locale)
+            self._browser_grants.cancel(user.id, entry_id)
             await asyncio.to_thread(self.store.revoke, user.id, entry_id)
             await self._apply(user.id)
         return await asyncio.to_thread(self.status, user)

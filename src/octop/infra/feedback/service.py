@@ -14,6 +14,11 @@ from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.feedback.models import (
     SECTION_KEYS,
     SECTIONS,
+    ChatFault,
+    ChatFaultList,
+    ChatFaultRecord,
+    CompanyChatFault,
+    FaultCode,
     FeedbackCreate,
     FeedbackList,
     FeedbackOptions,
@@ -25,6 +30,8 @@ from octop.infra.feedback.models import (
 from octop.infra.mobile_access.access import MobileUser
 from octop.infra.users.identity import User
 from octop.infra.utils.ulid import new_ulid
+
+_CLIENT_PLATFORMS = {"darwin": "macos", "windows": "windows", "linux": "linux"}
 
 
 class FeedbackService:
@@ -38,10 +45,10 @@ class FeedbackService:
             raise OctopError.localized(ErrorCode.ENTERPRISE_NOT_CONFIGURED)
         center.require_employee(user)
 
-    def _admin(self, user: User) -> None:
+    def _admin(self, user: User, *, company: bool = False) -> None:
         if client_for(self.server) is not None or isinstance(user, MobileUser) or not user.is_admin:
             raise OctopError.localized(ErrorCode.FORBIDDEN)
-        if self.server.services.config.enterprise_center_enabled:
+        if company or self.server.services.config.enterprise_center_enabled:
             self._company_member(user)
 
     def options(self, user: User, *, company: bool = False) -> FeedbackOptions:
@@ -54,6 +61,7 @@ class FeedbackService:
                 for key, label, path in SECTIONS
             ],
             destination="company" if remote or company else "local",
+            diagnosis_links=company,
             local_admin=not remote
             and not company
             and user.is_admin
@@ -76,7 +84,8 @@ class FeedbackService:
         )
         row = self.repo.create(values)
         if any(
-            row[key] != getattr(request, key) for key in ("section", "kind", "title", "content")
+            row[key] != getattr(request, key)
+            for key in ("section", "kind", "title", "content", "diagnosis_id")
         ):
             raise OctopError.localized(ErrorCode.FEEDBACK_CONFLICT)
         if row["feedback_id"] == values["feedback_id"]:
@@ -102,11 +111,12 @@ class FeedbackService:
 
     async def submit(self, user: User, request: FeedbackCreate) -> FeedbackRecord:
         if client_for(self.server) is not None:
-            system = platform.system().lower()
-            client_platform = {"darwin": "macos", "windows": "windows", "linux": "linux"}.get(
-                system, "web"
-            )
-            forwarded = request.model_dump()
+            client_platform = _CLIENT_PLATFORMS.get(platform.system().lower(), "web")
+            forwarded = request.model_dump(exclude_none=True)
+            if request.diagnosis_id is not None:
+                options = await self._remote(user, "GET", "/options")
+                if options.get("diagnosis_links") is not True:
+                    forwarded.pop("diagnosis_id")
             forwarded.update(
                 client_version=request.client_version or __version__,
                 client_platform=request.client_platform or client_platform,
@@ -114,6 +124,62 @@ class FeedbackService:
             result = await self._remote(user, "POST", "", forwarded)
             return FeedbackRecord.model_validate(result)
         return await asyncio.to_thread(self.create_local, user, request)
+
+    async def report_fault(self, user: User, fault: ChatFault) -> None:
+        if isinstance(user, MobileUser) or client_for(self.server) is None:
+            raise OctopError.localized(ErrorCode.FORBIDDEN)
+        platform_name = _CLIENT_PLATFORMS.get(platform.system().lower(), "web")
+        await self._remote(
+            user,
+            "POST",
+            "/chat-faults",
+            {
+                **fault.model_dump(),
+                "client_platform": platform_name,
+                "client_version": fault.client_version or __version__,
+            },
+        )
+
+    def record_company_fault(self, user: User, fault: CompanyChatFault) -> None:
+        self._company_member(user)
+        self.server.services.chat_fault_repo.record(
+            {
+                **fault.model_dump(),
+                "user_id": user.id,
+                "author_name": user.label[:200],
+            }
+        )
+
+    def admin_faults(
+        self,
+        user: User,
+        *,
+        query: str,
+        code: FaultCode | None,
+        feedback_id: str | None,
+        limit: int,
+        offset: int,
+    ) -> ChatFaultList:
+        self._admin(user, company=True)
+        diagnosis_id = None
+        user_id = None
+        if feedback_id:
+            feedback = self.repo.get(feedback_id)
+            if not feedback or not feedback["diagnosis_id"]:
+                return ChatFaultList(items=[], total=0)
+            diagnosis_id = feedback["diagnosis_id"]
+            user_id = feedback["user_id"]
+        rows, total = self.server.services.chat_fault_repo.list(
+            diagnosis_id=diagnosis_id,
+            user_id=user_id,
+            query=query,
+            code=code,
+            limit=limit,
+            offset=offset,
+        )
+        return ChatFaultList(
+            items=[ChatFaultRecord.model_validate(row) for row in rows], total=total
+        )
 
     def mine_local(
         self, user: User, *, limit: int = 20, offset: int = 0, company: bool = False

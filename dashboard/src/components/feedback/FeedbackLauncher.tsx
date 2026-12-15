@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import {
   Alert,
   Button,
+  Checkbox,
   Drawer,
   Empty,
   Form,
@@ -40,11 +41,13 @@ export default function FeedbackLauncher({
   currentSection,
   open: controlledOpen,
   onClose,
+  diagnosisId,
 }: {
   compact?: boolean;
   currentSection?: string;
   open?: boolean;
   onClose?: () => void;
+  diagnosisId?: string;
 }) {
   const { t } = useTranslation();
   const location = useLocation();
@@ -55,6 +58,7 @@ export default function FeedbackLauncher({
       Pick<FeedbackDraft, "section" | "kind" | "title" | "content">
     >();
   const [localOpen, setOpen] = useState(false);
+  const [includeDiagnosis, setIncludeDiagnosis] = useState(true);
   const open = controlledOpen ?? localOpen;
   const [options, setOptions] = useState<FeedbackOptions | null>(null);
   const [history, setHistory] = useState<FeedbackRecord[]>([]);
@@ -144,6 +148,9 @@ export default function FeedbackLauncher({
     try {
       const created = await feedbackApi.submit({
         ...values,
+        ...(diagnosisId && includeDiagnosis
+          ? { diagnosis_id: diagnosisId }
+          : {}),
         submission_key: submissionKey.current,
         client_version: /^[a-zA-Z0-9.+_-]{0,80}$/.test(clientVersion)
           ? clientVersion
@@ -155,7 +162,16 @@ export default function FeedbackLauncher({
         created,
         ...previous.filter((item) => item.feedback_id !== created.feedback_id),
       ]);
-      setSuccess(t("feedback.submitted", { id: created.feedback_id }));
+      const missingDiagnosis =
+        diagnosisId && includeDiagnosis && !created.diagnosis_id;
+      setSuccess(
+        t(
+          missingDiagnosis
+            ? "feedback.submittedWithoutDiagnosis"
+            : "feedback.submitted",
+          { id: created.feedback_id },
+        ),
+      );
       form.setFieldsValue({ title: "", content: "" });
       submissionKey.current = null;
     } catch (failure) {
@@ -188,7 +204,7 @@ export default function FeedbackLauncher({
         </div>
       )}
       <Drawer
-        title={label}
+        title={diagnosisId ? t("feedback.reportTurn") : label}
         open={open}
         onClose={() => {
           if (sending) return;
@@ -203,6 +219,21 @@ export default function FeedbackLauncher({
           <Typography.Paragraph type="secondary">
             {t("feedback.intro")}
           </Typography.Paragraph>
+          {diagnosisId && (
+            <Typography.Paragraph type="secondary">
+              <Checkbox
+                checked={includeDiagnosis}
+                disabled={sending}
+                onChange={(event) => {
+                  setIncludeDiagnosis(event.target.checked);
+                  submissionKey.current = newSubmissionKey();
+                }}
+              >
+                {t("feedback.linkDiagnosis")}
+              </Checkbox>{" "}
+              <Typography.Text copyable>{diagnosisId}</Typography.Text>
+            </Typography.Paragraph>
+          )}
           {error && (
             <Alert
               role="alert"
@@ -367,6 +398,14 @@ export default function FeedbackLauncher({
                             )?.label_key ?? "feedback.general",
                           )}{" "}
                           · {formatServerDateTime(item.created_at, timezone)}
+                          {item.diagnosis_id && (
+                            <>
+                              {" · "}
+                              <Typography.Text copyable>
+                                {item.diagnosis_id}
+                              </Typography.Text>
+                            </>
+                          )}
                         </div>
                         <Typography.Paragraph className={styles.paragraph}>
                           {item.content}

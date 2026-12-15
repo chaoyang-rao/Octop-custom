@@ -6,6 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import FeedbackAdmin from "./FeedbackAdmin";
 import { feedbackApi, type FeedbackRecord } from "../../api/modules/feedback";
 
@@ -101,5 +102,34 @@ it("sends keyword filters and resets pagination", async () => {
       expect.objectContaining({ q: "Alice", offset: 0 }),
       true,
     ),
+  );
+});
+
+it("opens the matching fault view and dismisses the feedback drawer", async () => {
+  const diagnosisId = "D-" + "a".repeat(32);
+  vi.mocked(feedbackApi.list).mockResolvedValue({
+    items: [{ ...record, diagnosis_id: diagnosisId }],
+    total: 1,
+    limit: 20,
+    offset: 0,
+  });
+  function Location() {
+    return <output>{useLocation().search}</output>;
+  }
+  render(
+    <MemoryRouter initialEntries={["/enterprise/admin?tab=feedback"]}>
+      <FeedbackAdmin company />
+      <Location />
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: record.title }));
+  fireEvent.click(screen.getByRole("link", { name: diagnosisId }));
+  expect(
+    screen.getByText(`?tab=chat-faults&feedback=${record.feedback_id}`),
+  ).toBeInTheDocument();
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("link", { name: diagnosisId }),
+    ).not.toBeInTheDocument(),
   );
 });

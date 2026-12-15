@@ -23,7 +23,17 @@ from octop_harness.teams.inbox import InboxMessage
 from octop_harness.teams.processor import ReplyEvent
 from octop_harness.teams.util import PeerCall, PeerSession
 
-from octop.i18n.domains.stream import format_stream_error
+from octop.i18n.domains.stream import (
+    AUTH,
+    CONTEXT_LENGTH,
+    INSUFFICIENT_BALANCE,
+    PROVIDER_UNAVAILABLE,
+    RATE_LIMIT,
+    STREAM_STALL,
+    TIMEOUT_NETWORK,
+    classify_stream_exception,
+    format_stream_error,
+)
 from octop.infra.agents.settings.profile import parse_config_json
 from octop.infra.agents.settings.reasoning import resolve_reasoning_overrides
 from octop.infra.agents.teams import is_team_agent
@@ -126,6 +136,30 @@ def _stream_error(exc: Exception, locale: str) -> tuple[str, str | None]:
     if isinstance(exc, OctopError):
         return exc.localized_message(locale), exc.code.value
     return format_stream_error(exc, locale), None
+
+
+def _dashboard_error_payload(exc: Exception, locale: str) -> dict[str, Any]:
+    message, error_code = _stream_error(exc, locale)
+    payload = {"type": "error", "message": message}
+    if error_code:
+        payload["error_code"] = error_code
+    else:
+        category = classify_stream_exception(exc)
+        if (
+            category
+            in {
+                AUTH,
+                CONTEXT_LENGTH,
+                INSUFFICIENT_BALANCE,
+                PROVIDER_UNAVAILABLE,
+                RATE_LIMIT,
+                STREAM_STALL,
+                TIMEOUT_NETWORK,
+            }
+            and category is not None
+        ):
+            payload["diagnostic_category"] = category.rsplit(".", 1)[-1]
+    return payload
 
 
 def _overwrite_last_user_text(request: dict[str, Any], text: str) -> None:
@@ -1620,10 +1654,7 @@ class GlobalProcessor:
             await self._record_stream_error(
                 user_id=user_id, agent_id=agent_id, thread_id=thread_id, exc=exc
             )
-            message, error_code = _stream_error(exc, locale)
-            payload: dict[str, Any] = {"type": "error", "message": message}
-            if error_code:
-                payload["error_code"] = error_code
+            payload = _dashboard_error_payload(exc, locale)
             history_tracker.observe(payload)
             await self._persist_incomplete_turn(thread_id, history_tracker, title_source=msg.text)
             failure_saved = True
@@ -1719,10 +1750,7 @@ class GlobalProcessor:
                 user_id=user_id,
                 channel_type="dashboard",
             )
-            message, error_code = _stream_error(exc, locale)
-            payload: dict[str, Any] = {"type": "error", "message": message}
-            if error_code:
-                payload["error_code"] = error_code
+            payload = _dashboard_error_payload(exc, locale)
             history_tracker.observe(payload)
             await self._persist_incomplete_turn(thread_id, history_tracker, title_source=None)
             failure_saved = True

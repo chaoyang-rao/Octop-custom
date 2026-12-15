@@ -2327,6 +2327,11 @@ def _apply_sqlite_migration(db: DatabasePool, version: int, path: Path) -> None:
         with db.connect() as conn:
             conn.execute("UPDATE _schema_version SET version = ?", (version,))
         return
+    if version == 32:
+        _ensure_chat_faults_schema(db)
+        with db.connect() as conn:
+            conn.execute("UPDATE _schema_version SET version = ?", (version,))
+        return
     sql = path.read_text(encoding="utf-8")
     with db.connect() as conn:
         conn.executescript(sql)
@@ -2546,6 +2551,15 @@ def _ensure_company_model_usage_schema(db: DatabasePool) -> None:
                 conn.execute(statement)
 
 
+def _ensure_chat_faults_schema(db: DatabasePool) -> None:
+    _ensure_column(db, "feedback", "diagnosis_id", "TEXT")
+    sql = (_MIGRATIONS_DIR / "032_chat_faults.sql").read_text(encoding="utf-8")
+    with db.connect() as conn:
+        for statement in _split_pg_sql(sql):
+            if statement.startswith("CREATE "):
+                conn.execute(statement)
+
+
 def run_migrations(db: DatabasePool) -> None:
     if db.dialect == "sqlite":
         _repair_legacy_schema(db)
@@ -2612,6 +2626,8 @@ def run_migrations(db: DatabasePool) -> None:
     _ensure_task_dispatch_schema(db)
     _ensure_task_rooms_schema(db)
     _ensure_company_model_usage_schema(db)
+    if db.dialect == "sqlite":
+        _ensure_chat_faults_schema(db)
     _ensure_sso_provider_kind_schema(db)
     _ensure_user_role_schema(db)
     _ensure_bridge_connections_schema(db)
