@@ -8,6 +8,7 @@ import {
   PackageCheck,
   ShieldCheck,
   UsersRound,
+  Activity,
   UserRoundCheck,
 } from "lucide-react";
 import { lazy, Suspense } from "react";
@@ -18,6 +19,7 @@ import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import FeedbackTabTitle from "../Feedback/FeedbackTabTitle";
 const FeedbackAdmin = lazy(() => import("../Feedback/FeedbackAdmin"));
+const ChatFaultAdmin = lazy(() => import("../Feedback/ChatFaultAdmin"));
 import styles from "./EnterpriseAdmin.module.less";
 
 const UsersPage = lazy(() => import("../Admin/Users"));
@@ -133,6 +135,21 @@ export default function EnterpriseAdmin() {
             ),
           },
           {
+            key: "chat-faults",
+            label: (
+              <TabLabel icon={Activity}>{t("feedback.faultsTitle")}</TabLabel>
+            ),
+            destroyOnHidden: true,
+            children: (
+              <Suspense fallback={<Spin />}>
+                <ChatFaultAdmin
+                  key={searchParams.get("feedback")}
+                  feedbackId={searchParams.get("feedback") ?? undefined}
+                />
+              </Suspense>
+            ),
+          },
+          {
             key: "client-updates",
             label: (
               <TabLabel icon={PackageCheck}>
@@ -181,6 +198,7 @@ export default function EnterpriseAdmin() {
   const selectSection = (key: string) => {
     const next = new URLSearchParams(searchParams);
     next.set("tab", key);
+    if (key !== "chat-faults") next.delete("feedback");
     setSearchParams(next);
   };
   return (

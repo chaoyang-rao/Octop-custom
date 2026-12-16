@@ -30,6 +30,8 @@ from octop.infra.connectors.catalog import (
     get_mcp_oauth_remote,
     list_catalog,
 )
+from octop.infra.connectors.chrome_devtools import KIND as CHROME_DEVTOOLS_KIND
+from octop.infra.connectors.chrome_devtools import desktop_available
 from octop.infra.connectors.custom_mcp import (
     CUSTOM_MCP_KIND,
     is_custom_mcp_kind,
@@ -76,6 +78,7 @@ from octop.infra.users.groups import (
     RESOURCE_CONNECTOR,
     GroupAccess,
 )
+from octop.infra.users.permissions import user_has_permission
 from octop.infra.utils.locale import resolve_request_locale
 from octop.infra.utils.ulid import new_ulid
 
@@ -613,7 +616,6 @@ async def get_catalog(
     server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
     """List supported connector kinds and whether OAuth is configured for each."""
-    del user
     settings = server.services.settings_repo
     return [
         catalog_entry_to_dict(
@@ -622,6 +624,8 @@ async def get_catalog(
             locale=resolve_request_locale(request),
         )
         for e in list_catalog()
+        if e.kind != CHROME_DEVTOOLS_KIND
+        or (desktop_available() and user_has_permission(user, "browser"))
     ]
 
 
@@ -836,6 +840,12 @@ async def create_instance(
         raise OctopError(ErrorCode.CONNECTOR_INVALID_CREDENTIALS, "description is required")
     if repo.name_exists(user.id, display_name) or _custom_name_exists(svc, user.id, display_name):
         _raise_name_taken(display_name)
+    if body.kind == CHROME_DEVTOOLS_KIND:
+        if not desktop_available() or not user_has_permission(user, "browser"):
+            raise OctopError.localized(ErrorCode.FORBIDDEN)
+        _require_private_chrome(body)
+        if any(i.user_id == user.id for i in repo.list_by_kind(body.kind)):
+            _raise_name_taken(display_name)
     cred_input = dict(body.credentials)
 
     try:
@@ -887,6 +897,11 @@ async def create_instance(
         mail_instance_id=instance_id if body.kind == "agently-cli" else None,
     )
     return _instance_to_dict(inst, access=GroupAccess(server.services.repos))
+
+
+def _require_private_chrome(body: CreateInstanceBody | PatchInstanceBody) -> None:
+    if body.shared or body.visibility in {"all", "groups"} or body.default_open:
+        raise OctopError.localized(ErrorCode.FORBIDDEN)
 
 
 @router.patch("/connector-instances/{instance_id}", summary="Update connector instance")
@@ -945,6 +960,10 @@ async def patch_instance(
             ErrorCode.CONNECTOR_KIND_UNSUPPORTED,
             "use PATCH /connectors/custom-mcp/servers/{name} for custom MCP servers",
         )
+    if inst.kind == CHROME_DEVTOOLS_KIND:
+        if inst.user_id != user.id or not user_has_permission(user, "browser"):
+            raise OctopError.localized(ErrorCode.FORBIDDEN)
+        _require_private_chrome(body)
     if (
         body.status is None
         and body.default_open is None
@@ -1019,6 +1038,10 @@ async def patch_instance(
     assert inst is not None
     refreshed = repo.get(instance_id)
     assert refreshed is not None
+    if refreshed.kind == CHROME_DEVTOOLS_KIND and (
+        refreshed.status == "disabled" or body.credentials is not None
+    ):
+        await server.chrome_devtools.stop(refreshed.user_id)
     _schedule_connector_reload(
         server,
         refreshed.user_id,
@@ -1096,6 +1119,8 @@ async def delete_instance(
     elif inst.kind not in ("agently-cli", "dingtalk-cli"):
         repo.delete(instance_id)
         GroupAccess(server.services.repos).clear(RESOURCE_CONNECTOR, instance_id)
+    if inst.kind == CHROME_DEVTOOLS_KIND:
+        await server.chrome_devtools.stop(user_id)
     if cli_creds is not None:
         cleanup_creds_cli_dirs(inst.kind, cli_creds)
     _schedule_connector_reload(

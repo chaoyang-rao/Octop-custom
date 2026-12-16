@@ -60,6 +60,7 @@ import {
 } from "../../../api/modules/connectors";
 import { ConnectorCard } from "./ConnectorCard";
 import { AgentlyAuth } from "./AgentlyAuth";
+import { ChromeBrowserSetup } from "./ChromeBrowserSetup";
 import { ConnectorInstanceCard } from "./ConnectorInstanceCard";
 import { CustomMcpTab } from "./CustomMcpTab";
 import EnterpriseMcpTab from "./EnterpriseMcpTab";
@@ -1322,6 +1323,9 @@ function ConnectorConfigDrawer({
         ) : null}
 
         {authHint && <div className={styles.authHint}>{authHint}</div>}
+        {entry.kind === "chrome-devtools" && (
+          <ChromeBrowserSetup instanceId={instance?.instance_id} />
+        )}
 
         {entry.kind === "agently-cli" && (
           <>
@@ -2249,47 +2253,52 @@ function ConnectorConfigDrawer({
             </>
           )}
 
-          <div className={styles.formOptions}>
-            <div className={styles.formOptionRow}>
-              <div className={styles.formOptionCopy}>
-                <span className={styles.switchLabel}>
-                  {t("connectors.defaultEnabled", "是否默认开启")}
-                </span>
-                <span className={styles.formOptionHint}>
-                  {t(
-                    "connectors.defaultOpenHint",
-                    "关闭时需在对话中手动勾选才会注入工具。",
-                  )}
-                </span>
-              </div>
-              <Form.Item name="default_open" valuePropName="checked" noStyle>
-                <Switch size="small" />
-              </Form.Item>
-            </div>
-            <ResourceVisibilityGate allowOwner visibility={connectorVisibility}>
-              <div className={styles.formOptionRowVisibility}>
+          {entry.kind !== "chrome-devtools" && (
+            <div className={styles.formOptions}>
+              <div className={styles.formOptionRow}>
                 <div className={styles.formOptionCopy}>
                   <span className={styles.switchLabel}>
-                    {t("resourceVisibility.label")}
+                    {t("connectors.defaultEnabled", "是否默认开启")}
                   </span>
                   <span className={styles.formOptionHint}>
-                    {t("connectors.visibilityHint")}
+                    {t(
+                      "connectors.defaultOpenHint",
+                      "关闭时需在对话中手动勾选才会注入工具。",
+                    )}
                   </span>
                 </div>
-                <ResourceVisibilityFields
-                  allowOwner
-                  visibility={connectorVisibility}
-                  groupIds={connectorGroupIds}
-                  onChange={(next) => {
-                    setConnectorVisibility(next.visibility);
-                    setConnectorGroupIds(
-                      next.visibility === "groups" ? next.groupIds : [],
-                    );
-                  }}
-                />
+                <Form.Item name="default_open" valuePropName="checked" noStyle>
+                  <Switch size="small" />
+                </Form.Item>
               </div>
-            </ResourceVisibilityGate>
-          </div>
+              <ResourceVisibilityGate
+                allowOwner
+                visibility={connectorVisibility}
+              >
+                <div className={styles.formOptionRowVisibility}>
+                  <div className={styles.formOptionCopy}>
+                    <span className={styles.switchLabel}>
+                      {t("resourceVisibility.label")}
+                    </span>
+                    <span className={styles.formOptionHint}>
+                      {t("connectors.visibilityHint")}
+                    </span>
+                  </div>
+                  <ResourceVisibilityFields
+                    allowOwner
+                    visibility={connectorVisibility}
+                    groupIds={connectorGroupIds}
+                    onChange={(next) => {
+                      setConnectorVisibility(next.visibility);
+                      setConnectorGroupIds(
+                        next.visibility === "groups" ? next.groupIds : [],
+                      );
+                    }}
+                  />
+                </div>
+              </ResourceVisibilityGate>
+            </div>
+          )}
           {defaultOpen ? (
             <Alert
               type="warning"

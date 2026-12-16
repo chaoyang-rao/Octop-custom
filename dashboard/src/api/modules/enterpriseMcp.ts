@@ -48,6 +48,7 @@ export interface EnterpriseMcpMemberEntry extends EnterpriseMcpEntry {
   local_disabled?: boolean;
   auth_modes?: EnterpriseMcpAuthKind[];
   selected_auth_mode?: EnterpriseMcpAuthKind;
+  one_click?: boolean;
   authorization_error?: string | null;
 }
 
@@ -60,6 +61,12 @@ export interface EnterpriseMcpNodeState {
   pending_apply: boolean;
   configuration_error?: string | null;
   entries: EnterpriseMcpMemberEntry[];
+}
+
+export interface EnterpriseMcpOneClick {
+  status: "pending" | "authorized";
+  authorization_url?: string | null;
+  state?: EnterpriseMcpNodeState | null;
 }
 
 export interface EnterpriseMcpCredentials {
@@ -83,6 +90,13 @@ const center = "/enterprise/mcp/admin";
 const node = "/connectors/enterprise-mcp";
 
 export const enterpriseMcpApi = {
+  oneClick: (id: string, expected_fingerprint: string, poll = false) =>
+    request<EnterpriseMcpOneClick>(
+      `${node}/entries/${encodeURIComponent(id)}/one-click${
+        poll ? "/status" : ""
+      }`,
+      { method: "POST", body: JSON.stringify({ expected_fingerprint }) },
+    ),
   adminCatalog: () => request<EnterpriseMcpAdminState>(`${center}/catalog`),
   members: () => request<EnterpriseMcpMember[]>(`${center}/members`),
   saveDraft: (entries: EnterpriseMcpEntry[], expected_etag: string) =>

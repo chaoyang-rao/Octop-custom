@@ -6,6 +6,18 @@ import (
 	"testing"
 )
 
+func TestCloseMainWindowRequestsQuitOnWindows(t *testing.T) {
+	for _, goos := range []string{"windows", "darwin", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			app := &App{}
+			app.closeMainWindow(goos)
+			if want := goos == "windows"; app.quitting != want {
+				t.Fatalf("quitting = %v, want %v", app.quitting, want)
+			}
+		})
+	}
+}
+
 func TestDesktopBootstrapURLUsesTheLocalAPIRoute(t *testing.T) {
 	base := dashboardURL("127.0.0.1", 8088)
 	want := "http://127.0.0.1:8088/api/client-updates/bootstrap?version=1.0.0%2Bcustom"

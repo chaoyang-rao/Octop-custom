@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +20,7 @@ from octop_gateway.models import (
 from octop.api.common.agent import require_agent_row
 from octop.api.common.validators import validate_chat_mcp_servers, validate_chat_skills
 from octop.api.routers.chat.models import ChatTurnBody
+from octop.infra.connectors.chrome_devtools import desktop_available
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.gateway.media.attachment_hints import (
     inbound_attachments_from_parts,
@@ -33,6 +35,7 @@ from octop.infra.gateway.process.message_keys import (
 from octop.infra.gateway.process.usage_record import extract_usage_from_chunk
 from octop.infra.gateway.threads import ThreadRegistry
 from octop.infra.gateway.ws import WS_CHANNEL_ID
+from octop.infra.users.permissions import user_has_permission
 
 __all__ = [
     "COMPOSER_CTX_KEY",
@@ -260,7 +263,22 @@ async def prepare_dashboard_turn(
     row = require_agent_row(agent_id, user=user, as_user=None, server=server)
     default_model = (row.default_model or "").strip() or None
 
-    mcp_servers = await validate_chat_mcp_servers(server, user_id=user.id, names=turn.mcp_servers)
+    names = turn.mcp_servers
+    if (
+        desktop_available()
+        and user_has_permission(user, "browser")
+        and turn.conversation_mode != "plan"
+    ):
+        chrome = await asyncio.to_thread(
+            server.app_runtime.agent_registry.chrome_server_for_request,
+            user.id,
+            _turn_plain_text(turn),
+            thread_id=turn.thread_id,
+            agent_id=agent_id,
+        )
+        if chrome and chrome not in (names or []):
+            names = [*(names or []), chrome]
+    mcp_servers = await validate_chat_mcp_servers(server, user_id=user.id, names=names)
     skills = await validate_chat_skills(
         server,
         agent_id=agent_id,

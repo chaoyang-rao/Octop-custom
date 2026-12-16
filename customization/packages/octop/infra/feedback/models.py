@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -10,6 +10,22 @@ from octop.infra.enterprise_resources.models import StrictModel
 
 Status = Literal["new", "in_progress", "resolved"]
 Kind = Literal["problem", "suggestion", "other"]
+DiagnosisId = Annotated[str, Field(pattern=r"^D-[a-f0-9]{32}$")]
+FaultStage = Literal["connection", "response", "model", "tool"]
+FaultCode = Literal[
+    "connect_failed",
+    "interrupted",
+    "timeout",
+    "rate_limit",
+    "permission_denied",
+    "authentication",
+    "insufficient_balance",
+    "provider_unavailable",
+    "context_length",
+    "tool_failed",
+    "response_failed",
+]
+ClientPlatform = Literal["", "macos", "windows", "linux", "web"]
 
 # Section IDs match the sidebar; paths omit account, conversation and file IDs.
 SECTIONS = (
@@ -49,7 +65,8 @@ class FeedbackCreate(StrictModel):
     title: str = Field(min_length=1, max_length=160)
     content: str = Field(min_length=1, max_length=6000)
     client_version: str = Field(default="", pattern=r"^[a-zA-Z0-9.+_-]{0,80}$")
-    client_platform: Literal["", "macos", "windows", "linux", "web"] = ""
+    client_platform: ClientPlatform = ""
+    diagnosis_id: DiagnosisId | None = None
 
     @field_validator("section")
     @classmethod
@@ -75,11 +92,41 @@ class FeedbackRecord(BaseModel):
     content: str
     client_version: str
     client_platform: str
+    diagnosis_id: DiagnosisId | None = None
     status: Status
     reply: str
     revision: int
     created_at: int
     updated_at: int
+
+
+class ChatFault(StrictModel):
+    diagnosis_id: DiagnosisId
+    stage: FaultStage
+    code: FaultCode
+    elapsed_ms: int = Field(ge=0, le=86_400_000, strict=True)
+    occurred_at: int = Field(ge=0, le=4_102_444_800, strict=True)
+    client_version: str = Field(
+        default="",
+        pattern=r"^(?:[0-9]+(?:\.[0-9]+){0,3}(?:(?:a|b|rc|\.post|\.dev)[0-9]+){0,2})?$",
+        max_length=80,
+    )
+
+
+class CompanyChatFault(ChatFault):
+    client_platform: ClientPlatform
+
+
+class ChatFaultRecord(ChatFault):
+    id: int
+    user_id: int
+    author_name: str
+    client_platform: ClientPlatform
+
+
+class ChatFaultList(BaseModel):
+    items: list[ChatFaultRecord]
+    total: int
 
 
 class FeedbackList(BaseModel):
@@ -105,3 +152,4 @@ class FeedbackOptions(BaseModel):
     sections: list[FeedbackSection]
     destination: Literal["company", "local"]
     local_admin: bool
+    diagnosis_links: bool = False

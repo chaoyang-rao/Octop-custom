@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import stat
 import struct
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -107,6 +109,65 @@ class PortableBuilderTests(unittest.TestCase):
         return builder.build_archive(
             self.source, self.destination, self.platform, self.overlay, lock, "custom-commit"
         )
+
+    def test_bundled_lark_cli_is_hashed_and_executable_on_each_platform(self) -> None:
+        for platform, binary in (
+            ("darwin-arm64", macho()),
+            ("darwin-amd64", macho(arm=False)),
+            ("windows-amd64", pe()),
+        ):
+            with self.subTest(platform=platform):
+                lock = self.fixture(platform)
+                if platform == "windows-amd64":
+                    asset = self.root / "lark-cli.zip"
+                    executable = "runtime/lark-cli.exe"
+                    with zipfile.ZipFile(asset, "w") as archive:
+                        archive.writestr("lark-cli.exe", binary)
+                        archive.writestr("LICENSE", b"license")
+                else:
+                    asset = self.root / "lark-cli.tar.gz"
+                    executable = "runtime/bin/lark-cli"
+                    with tarfile.open(asset, "w:gz") as tar_archive:
+                        for name, contents in (("lark-cli", binary), ("LICENSE", b"license")):
+                            member = tarfile.TarInfo(name)
+                            member.size = len(contents)
+                            tar_archive.addfile(member, io.BytesIO(contents))
+                asset_sha256 = builder.sha256_file(asset)
+                lock["lark_cli"] = {
+                    "version": "1.2.3",
+                    "assets": {
+                        platform: {
+                            "name": asset.name,
+                            "sha256": asset_sha256,
+                            "size": asset.stat().st_size,
+                        },
+                    },
+                }
+                dependencies = builder.RuntimeDependencyOverlay()
+                builder.bundle_lark_cli(platform, lock, self.root, dependencies)
+                result = builder.build_archive(
+                    self.source,
+                    self.destination,
+                    platform,
+                    self.overlay,
+                    lock,
+                    "custom-commit",
+                    dependency_overlay=dependencies,
+                )
+                self.assertEqual(result["runtime_dependencies"]["lark_cli"]["version"], "1.2.3")
+                root = f"Octop-{platform}"
+                with zipfile.ZipFile(self.destination) as archive:
+                    entry = archive.getinfo(f"{root}/{executable}")
+                    self.assertEqual(archive.read(entry), binary)
+                    self.assertEqual(stat.S_IMODE(entry.external_attr >> 16), 0o755)
+                    self.assertEqual(
+                        archive.read(f"{root}/runtime/licenses/lark-cli.LICENSE"), b"license"
+                    )
+                    manifest = json.loads(archive.read(f"{root}/custom-release-manifest.json"))
+                    self.assertEqual(
+                        manifest["runtime_dependency_file_sha256"][executable],
+                        hashlib.sha256(binary).hexdigest(),
+                    )
 
     def test_enterprise_preset_is_public_only_and_personal_build_stays_opt_in(self) -> None:
         lock = self.fixture()

@@ -103,6 +103,7 @@ def authorize_device_path(
                     "/api/enterprise/im/feishu/verify",
                     "/api/enterprise/client-updates/report",
                     "/api/enterprise/feedback",
+                    "/api/enterprise/feedback/chat-faults",
                     "/api/enterprise/resources/board-templates/publish",
                     "/api/enterprise/resources/board-templates/copy",
                     "/api/enterprise/resources/board-templates/withdraw",

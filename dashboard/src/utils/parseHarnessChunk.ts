@@ -105,6 +105,7 @@ export interface ErrorChunk {
   type: "error";
   message: string;
   error_code?: string;
+  diagnostic_category?: string;
   agent_id?: string;
 }
 

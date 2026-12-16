@@ -333,6 +333,9 @@ class OctopServer:
         self.subagent_catalog: SubagentCatalog | None = None
         self.plugin_manager: PluginManager | None = None
         self.wizard_tokens = WizardTokenStore(ttl_seconds=300)
+        from octop.infra.connectors.chrome_devtools import ChromeDevTools
+
+        self.chrome_devtools = ChromeDevTools()
         self._started = False
         self._started_at: int | None = None
         self.instance_id = uuid.uuid4().hex
@@ -971,6 +974,7 @@ class OctopServer:
             from octop.infra.connectors.gateway import agently_auth
 
             await agently_auth.close()
+            await self.chrome_devtools.close()
             if self.app_runtime is not None:
                 rt = self.app_runtime
                 if rt.task_manager is not None:

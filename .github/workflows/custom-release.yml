@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261211.1"
+        default: "custom-1.0.3b3-20261215.1"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261211.1' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261215.1' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -96,6 +96,7 @@ jobs:
           src/pages/Agent/Channels/components/constants.test.ts
           src/utils/desktopExternalLinks.test.ts
           src/pages/Agent/Connectors/ConnectorCard.test.tsx
+          src/pages/Agent/Connectors/ChromeBrowserSetup.test.tsx
           src/pages/Chat/components/AssistantProcessSummary.test.tsx
           src/pages/Chat/components/MessageBubble.teamSpeaker.test.tsx
           src/pages/Chat/components/TurnProcessBlocks.teamSpeaker.test.tsx
@@ -193,6 +194,8 @@ jobs:
           tests/unit/auth/test_enterprise.py
           tests/unit/auth/test_enterprise_mcp_catalog.py
           tests/unit/connectors/test_enterprise_mcp_sync.py
+          tests/unit/connectors/test_chrome_devtools.py
+          tests/unit/connectors/test_cli_runner_and_dirs.py
           tests/unit/api/test_enterprise_mcp_node.py
           tests/unit/enterprise_resources
           tests/unit/agents/test_mcp_tool_cache.py
@@ -509,10 +512,13 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 121101 / 哆啦 0.10.28。
+          Octop Custom 121501 / 哆啦 0.10.29。
 
-          - 修复已授权企业成员无法领取部分 MCP 服务凭据的问题。设备校验使用当前已启用的网关目标，凭据发放仍按成员授权和服务可见性校验。
-          - 包含 Windows x64、Mac Intel 和 Apple 芯片 Mac 的安装包、更新包、便携包及 SHA256SUMS。
+          - 企业聊天新增单轮反馈。企业中心启用诊断接口后，支持自动上报、断网补传和按诊断编号查询。
+          - 企业 MCP 提供本人身份一键授权入口，沿用企业成员范围及各业务系统已有权限。
+          - Windows 点击关闭按钮会退出 Octop。
+
+          - 提供 Windows x64、Intel Mac 和 Apple 芯片 Mac 的安装包、更新包、便携包与 SHA-256 校验文件。
 
           EOF
             gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft --prerelease --title "Octop Custom $RELEASE_TAG" --notes-file release-notes.md

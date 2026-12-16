@@ -1216,6 +1216,21 @@
     "error_stalled": "The install produced no result for too long and was stopped."
   },
   "connectors": {
+    "chrome": {
+      "chrome_selected": "This turn uses the Chrome connector. Use its Chrome tools to open the page or inspect it.",
+      "start_page": "For an explicit sign-in request without a URL, the connector's configured start page is {url}.",
+      "login_tab_failed": "Unable to open the Chrome sign-in tab.",
+      "approval_unavailable": "This expert is not ready to request approval for Chrome write actions.",
+      "desktop_required": "Chrome DevTools is available in the Octop desktop app.",
+      "missing_chrome": "Install Google Chrome from Octop before opening the browser.",
+      "missing_runtime": "The Octop installation is missing the Chrome DevTools runtime.",
+      "invalid_domains": "Enter up to 20 exact HTTPS host names, separated by commas.",
+      "tool_unavailable": "This Chrome tool is unavailable in Octop.",
+      "invalid_args": "These arguments are unavailable for this Chrome tool.",
+      "invalid_navigation": "Open an allowed URL or reload the current page.",
+      "site_denied": "This site is outside the connector's allowed domains.",
+      "other_owner": "This Chrome session belongs to a different Octop user."
+    },
     "unsupported_host_platform": "{name} is not supported on this host platform"
   },
   "accountConnections": {

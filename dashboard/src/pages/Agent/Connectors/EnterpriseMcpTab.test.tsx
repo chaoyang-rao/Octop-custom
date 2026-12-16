@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import EnterpriseMcpTab from "./EnterpriseMcpTab";
+import { openExternalBrowserUrl } from "./openAuthWindow";
 import {
   enterpriseMcpApi,
   type EnterpriseMcpNodeState,
@@ -23,6 +24,7 @@ vi.mock("../../../api/modules/enterpriseMcp", () => ({
     nodeStatus: vi.fn(),
     sync: vi.fn(),
     authorize: vi.fn(),
+    oneClick: vi.fn(),
     accounts: vi.fn(),
     authorizeAccount: vi.fn(),
     clearAuthorization: vi.fn(),
@@ -34,6 +36,7 @@ vi.mock("../../../hooks/useServerTimezone", () => ({
 vi.mock("../../../utils/formatMessageTime", () => ({
   formatServerDateTime: (value: number, zone: string) => `${value}:${zone}`,
 }));
+vi.mock("./openAuthWindow", () => ({ openExternalBrowserUrl: vi.fn() }));
 vi.mock("./customMcpUtils", () => ({ notifyConnectorsChanged: vi.fn() }));
 
 const state: EnterpriseMcpNodeState = {
@@ -73,6 +76,77 @@ afterEach(() => {
 });
 
 describe("company MCP member configuration", { timeout: 15_000 }, () => {
+  it("uses a single company authorization request with no credential form", async () => {
+    const entry = {
+      ...state.entries[0],
+      entry_id: "category-ops",
+      one_click: true,
+    };
+    vi.mocked(enterpriseMcpApi.nodeStatus).mockResolvedValue({
+      ...state,
+      entries: [entry],
+    });
+    vi.mocked(enterpriseMcpApi.oneClick).mockResolvedValue({
+      status: "authorized",
+      state: { ...state, entries: [{ ...entry, authorized: true }] },
+    });
+    render(<EnterpriseMcpTab />);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "enterpriseMcp.oneClickAuthorization",
+      }),
+    );
+    expect(await screen.findByText("enterpriseMcp.ready")).toBeInTheDocument();
+    expect(enterpriseMcpApi.oneClick).toHaveBeenCalledExactlyOnceWith(
+      entry.entry_id,
+      entry.fingerprint,
+    );
+    expect(
+      screen.queryByLabelText("enterpriseMcp.token"),
+    ).not.toBeInTheDocument();
+    expect(enterpriseMcpApi.authorize).not.toHaveBeenCalled();
+  });
+
+  it("opens the verified project browser flow and waits for the login callback", async () => {
+    const entry = {
+      ...state.entries[0],
+      entry_id: "training-platform",
+      one_click: true,
+    };
+    const url = "https://training.example/api/octop-mcp/authorize?flow=flow";
+    vi.mocked(enterpriseMcpApi.nodeStatus).mockResolvedValue({
+      ...state,
+      entries: [entry],
+    });
+    vi.mocked(enterpriseMcpApi.oneClick)
+      .mockResolvedValueOnce({ status: "pending", authorization_url: url })
+      .mockResolvedValueOnce({
+        status: "authorized",
+        state: { ...state, entries: [{ ...entry, authorized: true }] },
+      });
+    render(<EnterpriseMcpTab />);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "enterpriseMcp.oneClickAuthorization",
+      }),
+    );
+    expect(
+      await screen.findByText("enterpriseMcp.browserAuthorizationWaiting"),
+    ).toBeInTheDocument();
+    expect(openExternalBrowserUrl).toHaveBeenCalledWith(url);
+    expect(
+      screen.queryByLabelText("enterpriseMcp.token"),
+    ).not.toBeInTheDocument();
+    expect(
+      await screen.findByText("enterpriseMcp.ready", {}, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    expect(enterpriseMcpApi.oneClick).toHaveBeenLastCalledWith(
+      entry.entry_id,
+      entry.fingerprint,
+      true,
+    );
+  });
+
   it.each(["none", "bearer", "basic"] as const)(
     "connects a gateway using %s without asking for extra credentials",
     async (mode) => {

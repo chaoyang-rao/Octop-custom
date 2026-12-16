@@ -2,6 +2,35 @@ import { request } from "../request";
 
 export type FeedbackStatus = "new" | "in_progress" | "resolved";
 export type FeedbackKind = "problem" | "suggestion" | "other";
+export const faultCodes = [
+  "connect_failed",
+  "interrupted",
+  "timeout",
+  "rate_limit",
+  "permission_denied",
+  "authentication",
+  "insufficient_balance",
+  "provider_unavailable",
+  "context_length",
+  "tool_failed",
+  "response_failed",
+] as const;
+export type FaultCode = (typeof faultCodes)[number];
+export type FaultStage = "connection" | "response" | "model" | "tool";
+export interface ChatFault {
+  diagnosis_id: string;
+  stage: FaultStage;
+  code: FaultCode;
+  elapsed_ms: number;
+  occurred_at: number;
+  client_version: string;
+}
+export interface ChatFaultRecord extends ChatFault {
+  id: number;
+  user_id: number;
+  author_name: string;
+  client_platform: "macos" | "windows" | "linux" | "web" | "";
+}
 export interface FeedbackSection {
   key: string;
   label_key: string;
@@ -21,6 +50,7 @@ export interface FeedbackRecord {
   content: string;
   client_version: string;
   client_platform: string;
+  diagnosis_id?: string | null;
   status: FeedbackStatus;
   reply: string;
   revision: number;
@@ -41,6 +71,7 @@ export interface FeedbackDraft {
   content: string;
   client_version: string;
   client_platform: string;
+  diagnosis_id?: string;
 }
 export interface FeedbackFilter {
   section?: string;
@@ -52,6 +83,17 @@ export interface FeedbackFilter {
 const root = (company: boolean) =>
   company ? "/enterprise/feedback" : "/feedback";
 export const feedbackApi = {
+  reportChatFault: (fault: ChatFault, signal: AbortSignal) =>
+    request<void>("/feedback/chat-faults", {
+      method: "POST",
+      body: JSON.stringify(fault),
+      signal,
+    }),
+  chatFaults: (query: URLSearchParams, signal: AbortSignal) =>
+    request<{ items: ChatFaultRecord[]; total: number }>(
+      `/enterprise/feedback/chat-faults?${query}`,
+      { signal },
+    ),
   options: (company = false) =>
     request<FeedbackOptions>(`${root(company)}/options`),
   submit: (draft: FeedbackDraft) =>

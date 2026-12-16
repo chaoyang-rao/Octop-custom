@@ -16,6 +16,10 @@ import type { QuoteReference } from "../../../api/modules/conversations";
 import { rewritePeerSpeakerId } from "../../../utils/remoteExpert";
 import { generateId } from "../../../utils/messageParser";
 import {
+  beginChatFaultTracking,
+  classifyChatFault,
+} from "../../../utils/chatFaultReporting";
+import {
   parseDecisionNotice,
   type ChatAttachment,
   type ChatMessage,
@@ -67,6 +71,11 @@ import {
   shouldForceSealStream,
   shouldResumeStreamAfterClose,
 } from "./wsResumeGate";
+
+const chatFaults = new WeakMap<
+  SessionStreamState,
+  NonNullable<ReturnType<typeof beginChatFaultTracking>>
+>();
 
 function speakerMatchesFinalize(
   messageSpeaker: string | undefined,
@@ -838,6 +847,8 @@ function armStreamWatchdog(sessionId: string): void {
         return;
       }
       // Seal sticky stream without cancelling a server turn (no socket).
+      chatFaults.get(state)?.("connection", "interrupted");
+      chatFaults.delete(state);
       clearStreamingFlags(state);
       state.streamMsg = "";
       state.streamId = "";
@@ -1625,6 +1636,13 @@ function handleHarnessChunk(
       }
       break;
     case "error":
+      chatFaults.get(state)?.(
+        chunk.diagnostic_category ? "model" : "response",
+        classifyChatFault(
+          chunk.diagnostic_category ?? chunk.error_code,
+          "response_failed",
+        ),
+      );
       appendErrorBubble(state, chunk.message, chunk.error_code);
       break;
     case "hitl_required":
@@ -2414,6 +2432,11 @@ function closeToolCall(
   const feedback = parseToolExecutionFeedback(output);
   const isToolError = explicitToolError || feedback?.isError === true;
   const errorCode = feedback?.code || (isToolError ? "tool_error" : undefined);
+  if (isToolError)
+    chatFaults.get(state)?.(
+      "tool",
+      classifyChatFault(errorCode, "tool_failed"),
+    );
   state.messages = [
     ...state.messages.slice(0, toolIdx),
     {
@@ -2830,6 +2853,9 @@ export async function attachThread(
   const ws = tryOpenDashboardWs(agentId);
   if (!ws) {
     if (state.isStreaming) {
+      if (opts?.afterUnexpectedDrop)
+        chatFaults.get(state)?.("connection", "interrupted");
+      chatFaults.delete(state);
       clearStreamingFlags(state);
       clearStreamActivity(sessionId);
       notify(state);
@@ -2858,6 +2884,7 @@ export async function attachThread(
     // A retained room socket can deliver another coordinator turn.
     if (finished && !state.isStreaming) return;
     finished = true;
+    chatFaults.delete(state);
     clearStreamingFlags(state);
     clearStreamActivity(sessionId);
     pendingResumeBySession.delete(sessionId);
@@ -3086,6 +3113,7 @@ export async function attachThread(
         clearStreamWatchdog(sessionId);
       } else if (!wasIntentional && stillStreaming) {
         // Exhausted retries or failed open — do not leave sticky isStreaming.
+        chatFaults.get(state)?.("connection", "interrupted");
         finish();
       } else if (state.abortController === controller) {
         state.abortController = previousController;
@@ -3304,6 +3332,10 @@ async function sendTurnWebSocket(
       // Failed to open (unit tests / offline) — seal without resume thrash.
       if (!openedForTurn && !userCancelled) {
         if (!settled) {
+          if (!wasIntentional) {
+            settle(false);
+            return;
+          }
           finish();
           settle(true);
         }
@@ -3362,6 +3394,9 @@ async function sendTurnWebSocket(
       }
 
       if (!settled) {
+        if (!wasIntentional && state.isStreaming) {
+          chatFaults.get(state)?.("connection", "interrupted");
+        }
         finish();
         settle(true);
       }
@@ -3456,6 +3491,8 @@ export async function sendTurn(
     }
   }
   beginStream(state, sessionId);
+  const reportFault = beginChatFaultTracking(clientMessageId);
+  if (reportFault) chatFaults.set(state, reportFault);
   state.runUsage = null;
   usageSamplesByState.delete(state);
   notify(state);
@@ -3472,6 +3509,8 @@ export async function sendTurn(
     // The original send may be settled while a later room turn is active.
     if (finished && !state.isStreaming) return;
     finished = true;
+    if (reportFault && chatFaults.get(state) === reportFault)
+      chatFaults.delete(state);
     clearStreamingFlags(state);
     clearStreamActivity(sessionId);
     pendingResumeBySession.delete(sessionId);
@@ -3512,6 +3551,7 @@ export async function sendTurn(
     quote,
   );
   if (!wsOk) {
+    reportFault?.("connection", "connect_failed");
     state.messages = [
       ...state.messages,
       {
@@ -3959,6 +3999,8 @@ function applySteerProtocolFrame(
       // so a committed row can still be withdrawn.
       return true;
     }
+    if (data.failed === true)
+      chatFaults.get(state)?.("response", "response_failed");
     state.activeTurnId = null;
     dropOptimisticSteerMessages(state, steerClientIds(data, state));
     state.pendingSteers = [];

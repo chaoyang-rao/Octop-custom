@@ -10,9 +10,10 @@ import {
 } from "../../api/modules/feedback";
 const account = vi.hoisted(() => ({ id: 2 }));
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
+vi.mock("react-i18next", () => {
+  const t = (key: string) => key;
+  return { useTranslation: () => ({ t }) };
+});
 vi.mock("../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => account,
 }));
@@ -89,6 +90,49 @@ it("preselects the current sidebar board without sending any report until submit
   expect(feedbackApi.submit).not.toHaveBeenCalled();
   expect(screen.queryByText("feedback.adminTitle")).toBeNull();
 });
+it.each([true, false])(
+  "submits the turn feedback with diagnostic linking set to %s",
+  async (attach) => {
+    const diagnosisId = "D-" + "a".repeat(32);
+    render(
+      <MemoryRouter initialEntries={["/chat/expert/thread"]}>
+        <FeedbackLauncher
+          open
+          currentSection="chat"
+          diagnosisId={diagnosisId}
+        />
+      </MemoryRouter>,
+    );
+    await screen.findByText("nav.chat");
+    expect(screen.getByText(diagnosisId)).toBeInTheDocument();
+    expect(feedbackApi.submit).not.toHaveBeenCalled();
+    const body = screen.getByLabelText("feedback.content");
+    expect(body).toHaveValue("");
+    const checkbox = screen.getByRole("checkbox", {
+      name: "feedback.linkDiagnosis",
+    });
+    if (!attach) {
+      fireEvent.click(checkbox);
+      expect(checkbox).not.toBeChecked();
+    }
+    fireEvent.change(screen.getByLabelText("feedback.subject"), {
+      target: { value: record.title },
+    });
+    fireEvent.change(body, { target: { value: record.content } });
+    fireEvent.click(screen.getByRole("button", { name: "feedback.submit" }));
+    await waitFor(() =>
+      expect(feedbackApi.submit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          section: "chat",
+          content: record.content,
+        }),
+      ),
+    );
+    expect(vi.mocked(feedbackApi.submit).mock.calls[0][0].diagnosis_id).toBe(
+      attach ? diagnosisId : undefined,
+    );
+  },
+);
 it("follows the current sidebar board on reopening an empty form and preserves a written draft", async () => {
   const view = (section: string) => (
     <MemoryRouter initialEntries={["/chat"]}>

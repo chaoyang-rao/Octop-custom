@@ -7641,6 +7641,23 @@
     }
   },
   "connectors": {
+    "chrome": {
+      "installing": "Downloading and installing Google Chrome…",
+      "checking": "Checking Google Chrome",
+      "ready": "Google Chrome {{version}} is ready",
+      "missing": "No compatible Google Chrome detected. Install it from Octop to continue.",
+      "installHelp": "Octop downloads the official Chrome for Testing browser into its local data directory.",
+      "install": "Install Google Chrome with Octop",
+      "saveFirst": "Save the connector, then open the separate Chrome window to sign in.",
+      "loginHelp": "Sign in to your sites in the separate Chrome window, then select this connector in the conversation.",
+      "open": "Open Chrome sign-in window",
+      "runtimeMissing": "This installation is missing the Chrome connector runtime.",
+      "error": {
+        "status": "Unable to check Chrome status",
+        "install": "Google Chrome installation failed. Try again.",
+        "open": "Unable to open the Chrome sign-in window"
+      }
+    },
     "tabMine": "My connections",
     "loadFailed": "Failed to load connectors",
     "tabCatalog": "Catalog",
@@ -8961,6 +8978,11 @@
     "openRepository": "View custom repository"
   },
   "enterpriseMcp": {
+    "manualAuthorization": "Enter credentials",
+    "oneClickAuthorization": "Authorize",
+    "openBrowserAuthorization": "Open authorization page",
+    "browserAuthorizationWaiting": "Sign in and confirm in your browser. Octop will continue automatically.",
+    "browserAuthorizationExpired": "The authorization has expired. Start again.",
     "title": "Company MCP",
     "adminTitle": "Company MCP catalog",
     "memberHint": "Your administrator publishes the company catalog. Personal authorization and expert selections stay on this computer.",
@@ -9438,6 +9460,41 @@
     "serviceUpgradeRequired": "This distribution service needs an update before Octop and Dora can be managed separately."
   },
   "feedback": {
+    "reportTurn": "Report this turn",
+    "diagnosisId": "Diagnostic ID",
+    "linkDiagnosis": "Link this diagnostic ID",
+    "faultsTitle": "Chat failures",
+    "faultsLoadFailed": "Could not load chat failures.",
+    "faultsForFeedback": "Diagnostics for feedback {{id}}",
+    "allFaults": "View all failures",
+    "faultSearch": "Member, diagnostic ID or version",
+    "faultCode": "Error",
+    "faultStage": "Stage",
+    "elapsed": "Elapsed",
+    "elapsedSeconds": "{{seconds}} s",
+    "clientInfo": "Platform and version",
+    "occurredAt": "Occurred",
+    "noLinkedFaults": "No automatic failure report for this feedback.",
+    "noFaults": "No chat failures found.",
+    "faultStages": {
+      "connection": "Connection",
+      "response": "Response",
+      "model": "Model",
+      "tool": "Tool"
+    },
+    "faultCodes": {
+      "connect_failed": "Connection failed",
+      "interrupted": "Response interrupted",
+      "timeout": "Timed out",
+      "rate_limit": "Rate limited",
+      "permission_denied": "Permission denied",
+      "authentication": "Authentication failed",
+      "insufficient_balance": "Insufficient balance",
+      "provider_unavailable": "Provider unavailable",
+      "context_length": "Context limit exceeded",
+      "tool_failed": "Tool failed",
+      "response_failed": "Response failed"
+    },
     "title": "Feedback",
     "intro": "Choose a section and describe an issue or suggestion. Administrators can review and reply.",
     "general": "Overall experience / Other",
@@ -9458,6 +9515,7 @@
     "contentHint": "Describe the steps, actual behavior and expected result.",
     "submit": "Submit feedback",
     "submitted": "Feedback submitted: {{id}}. Track replies in My feedback.",
+    "submittedWithoutDiagnosis": "Feedback submitted ({{id}}). Diagnostic linking is unavailable at the company center.",
     "loadFailed": "Could not load feedback. Try again.",
     "submitFailed": "Feedback was not confirmed. Your text is retained; try again.",
     "emptyMine": "No feedback submitted yet",

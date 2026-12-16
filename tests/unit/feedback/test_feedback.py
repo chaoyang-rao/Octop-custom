@@ -15,7 +15,7 @@ from octop.infra.db.pool import SqlitePool
 from octop.infra.db.services import RepoBundle
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.feedback import service as module
-from octop.infra.feedback.models import FeedbackCreate
+from octop.infra.feedback.models import ChatFault, FeedbackCreate
 from octop.infra.feedback.service import FeedbackService
 from octop.infra.mobile_access.access import MobileUser, authorize_device_path
 from octop.infra.mobile_access.service import DeviceSession
@@ -41,6 +41,7 @@ def company(tmp_path, monkeypatch):
     server = SimpleNamespace(
         services=SimpleNamespace(
             feedback_repo=repos.feedback_repo,
+            chat_fault_repo=repos.chat_fault_repo,
             audit_repo=repos.audit_repo,
             config=SimpleNamespace(enterprise_center_enabled=False),
         )
@@ -176,18 +177,87 @@ def test_enterprise_device_feedback_scope_excludes_management():
     )
     for path, method in [
         ("/api/enterprise/feedback", "POST"),
+        ("/api/enterprise/feedback/chat-faults", "POST"),
         ("/api/enterprise/feedback/mine", "GET"),
         ("/api/enterprise/feedback/options", "GET"),
     ]:
         authorize_device_path(session, path, method)
     for path, method in [
         ("/api/enterprise/feedback/admin", "GET"),
+        ("/api/enterprise/feedback/chat-faults", "GET"),
         ("/api/enterprise/feedback/admin/fb_test", "PATCH"),
         ("/api/enterprise/feedback/mine", "DELETE"),
     ]:
         with pytest.raises(OctopError) as failure:
             authorize_device_path(session, path, method)
         assert failure.value.code == ErrorCode.FORBIDDEN
+
+
+def fault_body():
+    return {
+        "diagnosis_id": "D-" + "a" * 32,
+        "stage": "model",
+        "code": "rate_limit",
+        "elapsed_ms": 1100,
+        "occurred_at": 1800000000,
+        "client_version": "1.0.3b3.post2026121301",
+    }
+
+
+async def test_company_chat_fault_requires_safe_fields_and_admin_lookup_is_author_scoped(api):
+    path = "/api/enterprise/feedback/chat-faults"
+    body = fault_body() | {"client_platform": "windows"}
+    for extra in (
+        {"message": "private chat"},
+        {"code": "private exception"},
+        {"author_name": "Bob"},
+    ):
+        denied = await api.client.post(path, json=body | extra)
+        assert denied.status_code == 400
+        assert "private" not in denied.text
+
+    for _ in range(2):
+        report = await api.client.post(path, json=body)
+        assert report.status_code == 204
+    alice_feedback = await api.client.post(
+        "/api/enterprise/feedback", json=draft(diagnosis_id=body["diagnosis_id"]).model_dump()
+    )
+    assert alice_feedback.json()["diagnosis_id"] == body["diagnosis_id"]
+    assert (await api.client.get(path)).status_code == 403
+
+    api.actor["user"] = api.company.bob
+    assert (await api.client.post(path, json=body | {"code": "timeout"})).status_code == 204
+
+    api.actor["user"] = api.company.admin
+    filtered = await api.client.get(
+        path, params={"feedback_id": alice_feedback.json()["feedback_id"]}
+    )
+    assert filtered.status_code == 200
+    assert filtered.json()["total"] == 1
+    assert filtered.json()["items"][0] == {
+        **body,
+        "id": 1,
+        "user_id": api.company.alice.id,
+        "author_name": "Alice",
+    }
+    assert (await api.client.get(path, params={"q": "Bob", "code": "timeout"})).json()["total"] == 1
+
+
+async def test_chat_fault_forwarding_uses_the_existing_device_grant(company, monkeypatch):
+    client = SimpleNamespace(
+        authorize=AsyncMock(),
+        _state=lambda _: {"token": "private-device-grant"},
+        _remote=AsyncMock(return_value={}),
+    )
+    monkeypatch.setattr(module, "client_for", lambda _: client)
+    await company.service.report_fault(company.alice, ChatFault.model_validate(fault_body()))
+    call = client._remote.await_args
+    assert call.args == ("POST", "/api/enterprise/feedback/chat-faults")
+    assert call.kwargs["token"] == "private-device-grant"
+    assert call.kwargs["body"] == {
+        **fault_body(),
+        "client_platform": module.platform.system().lower().replace("darwin", "macos"),
+    }
 
 
 def test_filters_pagination_and_migration_preserve_existing_feedback(company):
@@ -219,6 +289,7 @@ async def test_company_client_uses_existing_grant_and_does_not_silently_store_lo
     assert call.args == ("POST", "/api/enterprise/feedback")
     assert call.kwargs["token"] == "private-device-grant"
     assert not {"user_id", "author_name", "token", "project_path"} & call.kwargs["body"].keys()
+    assert "diagnosis_id" not in call.kwargs["body"]
     assert company.repos.feedback_repo.list()[1] == before
     client._remote.side_effect = OctopError.localized(ErrorCode.ENTERPRISE_UNAVAILABLE)
     with pytest.raises(OctopError):
@@ -234,6 +305,31 @@ async def test_company_feedback_requires_verified_employee(api, monkeypatch):
     result = await api.client.post("/api/enterprise/feedback", json=draft().model_dump())
     assert result.status_code == 403
     assert api.company.repos.feedback_repo.list()[1] == 0
+
+
+@pytest.mark.parametrize("supports_links", [False, True])
+async def test_company_feedback_preserves_body_with_an_older_center(
+    company, monkeypatch, supports_links
+):
+    diagnosis_id = "D-" + "a" * 32
+    request = draft(diagnosis_id=diagnosis_id)
+    saved = company.service.create_local(company.admin, request).model_dump()
+
+    async def call(method, path, *, token, body):
+        if method == "GET":
+            assert path == "/api/enterprise/feedback/options"
+            return {"diagnosis_links": True} if supports_links else {}
+        assert path == "/api/enterprise/feedback"
+        assert body["content"] == request.content
+        assert body.get("diagnosis_id") == (diagnosis_id if supports_links else None)
+        return {**saved, "diagnosis_id": body.get("diagnosis_id")}
+
+    client = SimpleNamespace(
+        authorize=AsyncMock(), _state=lambda _: {"token": "test-device"}, _remote=call
+    )
+    monkeypatch.setattr(module, "client_for", lambda _: client)
+    result = await company.service.submit(company.alice, request)
+    assert result.diagnosis_id == (diagnosis_id if supports_links else None)
 
 
 async def test_options_cover_sidebar_boards_and_member_cannot_submit_admin_update(api):

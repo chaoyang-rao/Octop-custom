@@ -7,6 +7,7 @@ import { applyUserLocale } from "../utils/locale";
 import { isNetworkFetchError } from "../utils/networkError";
 import { CurrentUserProvider } from "../hooks/useCurrentUser";
 import BootOfflinePanel from "./BootOfflinePanel";
+import { startChatFaultReporting } from "../utils/chatFaultReporting";
 
 interface AuthGuardProps {
   children: React.ReactNode;
@@ -50,6 +51,12 @@ export default function AuthGuard({
   const [user, setUser] = useState<OctopUser | null>(null);
   const [offline, setOffline] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
+  const [companyAuthority, setCompanyAuthority] = useState<string | null>(null);
+  const userId = user?.id;
+  useEffect(() => {
+    if (authed && companyAuthority && userId !== undefined)
+      return startChatFaultReporting(companyAuthority, userId);
+  }, [authed, companyAuthority, userId]);
   const tokenRef = useRef(getAuthToken());
   const verifiedUserId = useRef<number | null>(null);
   const restartAuth = useCallback(() => {
@@ -135,6 +142,11 @@ export default function AuthGuard({
             return;
           }
           verifiedUserId.current = me.id;
+          setCompanyAuthority(
+            status.enterprise_login
+              ? status.enterprise_authority_url ?? null
+              : null,
+          );
           setUser(me);
           setAuthed(true);
           setChecking(false);
