@@ -22,6 +22,7 @@ PREFERENCES_KEY_SIDEBAR_NAV = "sidebar_nav"
 SIDEBAR_NAV_KEYS = frozenset(
     {
         "chat",
+        "boards",
         "conversations",
         "experts",
         "tasks",

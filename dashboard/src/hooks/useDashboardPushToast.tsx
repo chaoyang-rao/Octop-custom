@@ -79,21 +79,24 @@ export function useDashboardPushToast(): ReactNode {
       }
       ws = socket;
       socket.onopen = () => {
+        if (closed || ws !== socket) return;
         retry = 0;
+        window.dispatchEvent(new Event("octop:board-notice"));
       };
       socket.onmessage = (event) => {
+        if (closed || ws !== socket) return;
         let raw: unknown;
         try {
           raw = JSON.parse(String(event.data));
         } catch {
           return;
         }
-        if (
-          raw &&
-          typeof raw === "object" &&
-          (raw as { type?: string }).type === "pong"
-        ) {
-          return;
+        if (raw && typeof raw === "object" && "type" in raw) {
+          if (raw.type === "pong") return;
+          if (raw.type === "board_notice") {
+            window.dispatchEvent(new Event("octop:board-notice"));
+            return;
+          }
         }
         const parsed = parseDashboardPushFrame(raw);
         if (!parsed) return;

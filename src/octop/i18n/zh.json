@@ -1,4 +1,67 @@
 {
+  "boards": {
+    "monitorChat": {
+      "clarify": "请告诉我监控哪张卡片、哪个字段，以及满足什么条件时提醒你。",
+      "threshold": "达到什么数值时需要提醒？请说明高于还是低于，并带上单位。",
+      "stale": "这张卡片的取数规则已变化，请重新选择卡片。",
+      "metrics": {
+        "b_rate": "B 端质退率",
+        "c_rate": "C 端质退率",
+        "b_sales": "B 端销量",
+        "c_sales": "C 端销量",
+        "b_returns": "B 端质退量",
+        "c_returns": "C 端质退量",
+        "pass_rate": "整体通过率",
+        "repair_count": "维修完成量",
+        "repair_rate": "维修成功率",
+        "internal_time": "内部时效平均值",
+        "total_time": "整体时效平均值",
+        "negative_count": "负利润单量",
+        "total_profit": "负利润总额",
+        "avg_profit": "单均负利润"
+      }
+    },
+    "monitor": {
+      "alert": "小通 · 工作台预警\n{board} / {card}\n{name} 当前为 {value}{unit}，连续 {count} 次达到预警条件（{threshold}）。\n{time}",
+      "recovery": "小通 · 指标已恢复\n{board} / {card}\n{name} 当前为 {value}{unit}，已解除预警（{threshold}）。\n{time}",
+      "zero": "分母为零，无法计算。",
+      "missing": "没有匹配的有效数值，请核对字段、维度和数据完整性。",
+      "unavailable": "暂时无法取数。请检查数据源和本人授权。"
+    },
+    "pageCodeTitle": "自定义工作台",
+    "pageCodeInvalid": "小通未生成完整的工作台代码，请核对数据表和要求后重试。",
+    "widgetCodeTimeout": "生成代码超时。已保留原有内容，可以简化需求后重试。",
+    "widgetCodeTitle": "自定义组件",
+    "widgetCodeInvalid": "小通未生成完整的组件代码，请核对字段和要求后重试。",
+    "widgetCodeSensitive": "请移除指令或源码中的凭据后重试。",
+    "readEvidence": "原始读数（{source}，{scope}，前 {count}/{total} 行） {rows}",
+    "widgetMismatch": "组件未能绑定现有字段，请明确数值列、展示方式和高亮条件。",
+    "snapshot": "最近一轮生产快照",
+    "allCategories": "全部品类",
+    "businessEnd": "{end} 端",
+    "byDay": "按日",
+    "qualityRate": "质退率",
+    "sampled": "「{title}」共 {total} 行，模型使用全表数值范围和前 {n} 行样本。",
+    "sanitized": "「{title}」已排除敏感字段或过长文本。",
+    "lookedUp": "补查来源为 {source} · {tool}。",
+    "subset": "仅返回了部分数据。",
+    "noEvidence": "没有可用于分析的有效数据，请检查筛选条件和数据权限。",
+    "narrowEvidence": "所选字段超出分析容量，请减少字段或分开提问。",
+    "editSmart": "你可以在这里调整智能组件的位置、宽度或名称。要改绑定数据和分析要求，请打开该卡片的编辑菜单。",
+    "editClarify": "请指定要调整的卡片和改法，例如“把第 2 张卡片改成表格”。",
+    "editRead": "「{title}」的取数修改未能验证，请核对范围、字段和 MCP 权限。本次修改没有应用。",
+    "editNote": "笔记只支持移动、调整大小、改名或移除。请选择数据卡片修改取数。",
+    "custom": "自定义工作台",
+    "sourceDefault": "按数据源默认范围查询",
+    "access": "未找到本人已授权且可自动查询的企业 MCP，请核对连接和工具审批设置。",
+    "unavailable": "小通未能完成取数，请检查模型或连接状态后重试。",
+    "unsupported": "可用的只读工具无法满足这项要求，请补充数据来源、统计范围或字段。",
+    "noTools": "无法读取 {source} 的只读工具列表，请核对权限或连接。",
+    "readFailed": "{source} 的 {tool} 查询未成功，请核对筛选条件、权限和连接。",
+    "projectionFailed": "部分查询未得到可展示的匹配字段，可能没有数据或权限已变化。请核对查询范围。",
+    "incomplete": "来源提示数据不完整或覆盖范围待核实，请以实际统计日期为准。",
+    "missing": "部分本期或对照期指标暂缺。"
+  },
   "slash": {
     "error": {
       "unknown_command": "未知指令：/{name}。输入 /help 查看可用指令。"

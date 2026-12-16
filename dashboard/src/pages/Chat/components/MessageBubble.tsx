@@ -7,7 +7,7 @@ import {
   useEffect,
   type CSSProperties,
 } from "react";
-import { Image, Tooltip } from "antd";
+import { Button, Image, Tooltip } from "antd";
 import { message as antMessage } from "@/utils/antdMessage";
 
 import Markdown from "../../../components/Markdown/LazyMarkdown";
@@ -21,6 +21,7 @@ import {
   Settings,
   GitFork,
   PanelRight,
+  Pin,
 } from "../../../components/arcIcons";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -50,6 +51,7 @@ import {
   formatChatStreamError,
 } from "../../../utils/chatStreamError";
 import { MessageFileCard } from "./MessageFileCard";
+import PinBoardDialog from "./PinBoardDialog";
 import AskQuestionCard from "./AskQuestionCard";
 import HitlApprovalCard from "./HitlApprovalCard";
 import MessageSender, { ExpertMessageAvatar } from "./MessageSender";
@@ -650,6 +652,7 @@ function MessageBubble({
   const userName = accountDisplayName(user);
 
   const [isEditing, setIsEditing] = useState(false);
+  const [pinOpen, setPinOpen] = useState(false);
   const [editText, setEditText] = useState(message.content);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -769,6 +772,12 @@ function MessageBubble({
   const isStreaming = message.status === "streaming";
   const hasToolData = !!message.toolData;
   const isError = message.status === "error";
+  const canPin =
+    user &&
+    message.role === "assistant" &&
+    !isError &&
+    !isStreaming &&
+    textContent.trim();
   const errorSource = isError
     ? message.errorInfo?.message?.trim() || textContent
     : textContent;
@@ -1110,6 +1119,7 @@ function MessageBubble({
         {isLastInGroup &&
           !hasToolData &&
           (message.timestamp > 0 ||
+            canPin ||
             usageLine.length > 0 ||
             (isUser &&
               !isEditing &&
@@ -1224,6 +1234,27 @@ function MessageBubble({
                     </button>
                   )}
                 </div>
+              )}
+              {canPin && (
+                <>
+                  <Button
+                    type="text"
+                    size="small"
+                    style={{ fontSize: 12, color: "var(--fn-text-secondary)" }}
+                    icon={<Pin size={14} />}
+                    onClick={() => setPinOpen(true)}
+                  >
+                    {t("boardChat.pin")}
+                  </Button>
+                  {pinOpen && (
+                    <PinBoardDialog
+                      key={`${user.id}:${message.id}`}
+                      messageId={message.id}
+                      answer={textContent}
+                      onClose={() => setPinOpen(false)}
+                    />
+                  )}
+                </>
               )}
               {usageLine.length > 0 && (
                 <div className={styles.msgUsage}>{usageLine.join(" / ")}</div>

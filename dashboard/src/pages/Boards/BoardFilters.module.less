@@ -1,0 +1,79 @@
+.filters,
+.title,
+.dates {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.filters {
+  flex-wrap: wrap;
+  color: var(--fn-text-secondary);
+  font-size: 12px;
+  gap: 8px 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--fn-bg-secondary);
+  border: 1px solid var(--fn-border-secondary);
+}
+.title {
+  font-weight: 500;
+  color: var(--fn-text-primary);
+}
+.dimension {
+  min-width: 140px;
+  max-width: min(100%, 300px);
+  font-size: 12px;
+}
+.dates {
+  flex-wrap: wrap;
+  input {
+    padding: 0 7px;
+    background: var(--fn-bg-container);
+    border: 1px solid var(--fn-border-primary);
+    border-radius: 6px;
+    height: 26px;
+    min-width: 0;
+    font-family: inherit;
+    font-size: 12px;
+    color: var(--fn-text-primary);
+    transition: border-color var(--fn-transition-fast);
+    &:hover {
+      border-color: var(--fn-border-strong);
+    }
+    &:focus-visible {
+      outline: 2px solid var(--fn-border-focus);
+      outline-offset: 2px;
+    }
+  }
+}
+
+:global([data-board-point]) {
+  cursor: pointer;
+  border-radius: 3px;
+  &:focus-visible {
+    outline: 2px solid var(--fn-border-focus);
+    outline-offset: 1px;
+  }
+  &:hover,
+  &:focus-visible {
+    color: var(--fn-text-brand);
+    background: var(--fn-bg-active);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    > strong {
+      color: var(--fn-text-brand);
+    }
+    > circle:last-child {
+      stroke-width: 3;
+    }
+  }
+}
+
+// Preserve a real focus target around the bar while aligning values across periods.
+.plot[data-board-point] {
+  display: grid;
+  grid-column: 1/-1;
+  grid-template-columns: subgrid;
+  align-items: center;
+}

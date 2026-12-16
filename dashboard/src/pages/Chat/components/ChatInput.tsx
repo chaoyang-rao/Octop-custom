@@ -36,6 +36,7 @@ import { onSteerRestore } from "../hooks/chatStore";
 import { useSlashMentionInput } from "../hooks/useSlashMentionInput";
 import { stripThinkingTags } from "../utils/chatAttachments";
 import { isSlashCommandText } from "../utils/slashText";
+import { isBoardEdit } from "../utils/boardEdit";
 import {
   ensureExpertMentions,
   toggleExpertMention,
@@ -72,6 +73,7 @@ export interface ChatInputHandle {
 
 interface ChatInputProps {
   onSend: (text: string, attachments?: ChatAttachment[]) => void;
+  onEditBoard?: (prompt: string) => void;
   /** Queue a message while the current turn is still streaming. */
   onQueue?: (item: EnqueueChatItemInput) => "ok" | "empty" | "full";
   queuedItems?: QueuedChatItem[];
@@ -147,6 +149,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
   function ChatInput(
     {
       onSend,
+      onEditBoard,
       onQueue,
       queuedItems = [],
       onRemoveQueued,
@@ -651,12 +654,30 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         return;
       }
 
-      onSend(wireText, attachments.length > 0 ? attachments : undefined);
+      if (
+        onEditBoard &&
+        !isTeam &&
+        !attachments.length &&
+        !uploading &&
+        !selectedSkillSlugs.length &&
+        isBoardEdit(wireText)
+      ) {
+        if (wireText.length > 1200) {
+          antMessage.warning(t("boardChat.editTooLong"));
+          return;
+        }
+        onEditBoard(wireText);
+      } else {
+        onSend(wireText, attachments.length > 0 ? attachments : undefined);
+      }
       resetComposerAfterSubmit(prevHeight, trimmed);
     }, [
       text,
       attachments,
       onSend,
+      onEditBoard,
+      antMessage,
+      uploading,
       onQueue,
       disabled,
       isStreaming,
@@ -999,6 +1020,9 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
           )}
 
           <ChatInputActionsRow
+            onEditBoard={
+              onEditBoard && !isTeam ? () => onEditBoard("") : undefined
+            }
             isMobile={isMobile}
             isStreaming={isStreaming || holdSend}
             isTeam={isTeam}

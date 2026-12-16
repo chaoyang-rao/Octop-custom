@@ -180,10 +180,12 @@ interface ChatInputActionsRowProps {
   onToggleVoice: () => void;
   onCancel: () => void;
   onSubmit: () => void;
+  onEditBoard?: () => void;
 }
 
 export default function ChatInputActionsRow({
   isMobile,
+  onEditBoard,
   isStreaming,
   isTeam = false,
   disabled,
@@ -376,6 +378,7 @@ export default function ChatInputActionsRow({
   const activeSkillSlugs = parseSkillSlugsInText(text, skillTokenRefs);
   const showModePicker = Boolean(onConversationModeChange);
   const showOverflowMenu =
+    Boolean(onEditBoard) ||
     showModePicker ||
     showModelPicker ||
     showConnectorPicker ||
@@ -781,6 +784,23 @@ export default function ChatInputActionsRow({
             <span className={styles.mobileOverflowItemMetaLabel}>
               {t(`chat.conversationMode.${conversationMode}`)}
             </span>
+            <ChevronRight size={16} />
+          </span>
+        </button>
+      )}
+      {onEditBoard && (
+        <button
+          type="button"
+          className={styles.mobileOverflowItem}
+          onClick={() => {
+            closePlusMenu();
+            onEditBoard();
+          }}
+        >
+          <span className={styles.mobileOverflowItemMain}>
+            {t("boardChat.edit")}
+          </span>
+          <span className={styles.mobileOverflowItemMeta}>
             <ChevronRight size={16} />
           </span>
         </button>

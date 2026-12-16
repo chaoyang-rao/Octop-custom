@@ -6,6 +6,7 @@ const FeedbackAdminPage = lazy(() => import("../pages/Feedback/FeedbackAdmin"));
 const EnterpriseResourcesPage = lazy(
   () => import("../pages/EnterpriseResources"),
 );
+const BoardsPage = lazy(() => import("../pages/Boards"));
 const ExpertsPage = lazy(() => import("../pages/Experts"));
 const ConversationLibraryPage = lazy(
   () => import("../pages/ConversationLibrary"),
@@ -62,6 +63,7 @@ export interface RouteConfig {
 export const pathToKey: Record<string, string> = {
   "/chat": "chat",
   // Common
+  "/boards": "boards",
   "/conversations": "conversations",
   "/experts": "experts",
   "/enterprise-resources": "experts",
@@ -169,6 +171,7 @@ export const routeConfigs: RouteConfig[] = [
   { path: "/chat/:agentId/:threadId", element: null, useWrapper: true },
 
   // Common
+  { path: "/boards", element: <BoardsPage /> },
   { path: "/conversations", element: <ConversationLibraryPage /> },
   { path: "/experts", element: <ExpertsPage /> },
   { path: "/enterprise-resources", element: <EnterpriseResourcesPage /> },
