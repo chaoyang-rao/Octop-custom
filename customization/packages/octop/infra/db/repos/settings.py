@@ -16,6 +16,13 @@ class SettingsRepo:
             r = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
         return r["value"] if r else None
 
+    def keys_with_prefix(self, prefix: str) -> list[str]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT key FROM settings WHERE substr(key, 1, ?) = ?", (len(prefix), prefix)
+            ).fetchall()
+        return [str(row["key"]) for row in rows]
+
     def set(self, key: str, value: str) -> None:
         with self._db.transaction() as conn:
             conn.execute(
