@@ -1,5 +1,6 @@
 /** Map sidebar paths to their lazy route chunks for hover prefetch. */
 const ROUTE_PREFETCHERS: Record<string, () => Promise<unknown>> = {
+  "/boards": () => import("../pages/Boards"),
   "/chat": () => import("../pages/Chat"),
   "/experts": () => import("../pages/Experts"),
   "/tasks": () => import("../pages/Control/CronJobs"),

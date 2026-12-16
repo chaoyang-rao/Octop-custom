@@ -55,6 +55,18 @@ const baseProps = {
 };
 
 describe("ChatInputActionsRow plus menu", () => {
+  it("opens the board editor from the plus menu only when offered", () => {
+    const onEditBoard = vi.fn();
+    render(
+      <MemoryRouter>
+        <ChatInputActionsRow {...baseProps} onEditBoard={onEditBoard} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByTestId("composer-plus"));
+    fireEvent.click(screen.getByText("boardChat.edit"));
+    expect(onEditBoard).toHaveBeenCalledOnce();
+  });
+
   it("sends the scoped company AUTO ref instead of falling back to a pinned expert model", async () => {
     const onModelChange = vi.fn();
     render(

@@ -138,6 +138,39 @@ beforeEach(() => {
 });
 
 describe("ChatInput prefill clear-on-send", () => {
+  it("hands board instructions to the editor and leaves questions and group messages in chat", () => {
+    const props = {
+      onSend: vi.fn(),
+      onEditBoard: vi.fn(),
+      onCancel: vi.fn(),
+      onNewChat: vi.fn(),
+      isStreaming: false,
+    };
+    const { rerender } = render(<ChatInput {...props} />);
+    const textarea = screen.getByRole("textbox");
+    const submit = (value: string) => {
+      fireEvent.change(textarea, { target: { value } });
+      fireEvent.click(screen.getByRole("button", { name: "send" }));
+    };
+    const instruction = "把我的工作台第一张卡改成表格";
+    submit(instruction);
+    expect(props.onEditBoard).toHaveBeenCalledWith(instruction);
+    expect(props.onSend).not.toHaveBeenCalled();
+    expect(textarea).toHaveValue("");
+    submit("如何修改看板？");
+    expect(props.onSend).toHaveBeenCalledWith("如何修改看板？", undefined);
+    const monitor = "生产积压量超过1000台就通过飞书提醒我";
+    submit(monitor);
+    expect(props.onEditBoard).toHaveBeenCalledWith(monitor);
+    expect(props.onSend).toHaveBeenCalledTimes(1);
+    rerender(<ChatInput {...props} isTeam />);
+    submit(instruction);
+    expect(props.onSend).toHaveBeenCalledWith(instruction, undefined);
+    submit(monitor);
+    expect(props.onSend).toHaveBeenCalledWith(monitor, undefined);
+    expect(props.onEditBoard).toHaveBeenCalledTimes(2);
+  });
+
   it("does not restore stale initialText after send (skill-card prefill path)", async () => {
     // Mirrors welcome skill/quick-card flow:
     // 1) setPrefillText fills the composer imperatively while parent initialText

@@ -1,4 +1,67 @@
 {
+  "boards": {
+    "monitorChat": {
+      "clarify": "Which card and field should I monitor, and when should I alert you?",
+      "threshold": "What threshold should trigger an alert? Include the direction and unit.",
+      "stale": "This card’s data source changed. Select the card again.",
+      "metrics": {
+        "b_rate": "B quality return rate",
+        "c_rate": "C quality return rate",
+        "b_sales": "B sales",
+        "c_sales": "C sales",
+        "b_returns": "B quality returns",
+        "c_returns": "C quality returns",
+        "pass_rate": "Pass rate",
+        "repair_count": "Completed repairs",
+        "repair_rate": "Repair success rate",
+        "internal_time": "Internal lead time",
+        "total_time": "Overall lead time",
+        "negative_count": "Negative-profit orders",
+        "total_profit": "Total negative profit",
+        "avg_profit": "Average negative profit"
+      }
+    },
+    "monitor": {
+      "alert": "Xiaotong · Board alert\n{board} / {card}\n{name} is {value}{unit}. The condition ({threshold}) was met for {count} consecutive checks.\n{time}",
+      "recovery": "Xiaotong · Recovered\n{board} / {card}\n{name} is {value}{unit}. The alert ({threshold}) has cleared.\n{time}",
+      "zero": "Cannot divide by zero.",
+      "missing": "No matching numeric data. Check fields, filters and data completeness.",
+      "unavailable": "Could not load data. Check the source and your access."
+    },
+    "pageCodeTitle": "Custom dashboard",
+    "pageCodeInvalid": "Xiaotong could not produce a complete dashboard. Check the selected tables and instructions, then retry.",
+    "widgetCodeTimeout": "Code generation timed out. Your draft was kept. Try a simpler request.",
+    "widgetCodeTitle": "Custom widget",
+    "widgetCodeInvalid": "Xiaotong could not produce valid widget code. Check the fields and instructions, then retry.",
+    "widgetCodeSensitive": "Remove credentials from your instructions or source before trying again.",
+    "readEvidence": "Source values ({source}, {scope}, first {count}/{total} rows) {rows}",
+    "widgetMismatch": "Specify a numeric column, display style and any highlight condition using the selected fields.",
+    "snapshot": "Latest production snapshot",
+    "allCategories": "All categories",
+    "businessEnd": "Segment {end}",
+    "byDay": "Daily",
+    "qualityRate": "Quality return rate",
+    "sampled": "{title} has {total} rows. The model uses full numeric ranges and the first {n} rows.",
+    "sanitized": "Sensitive fields or long text were omitted from {title}.",
+    "lookedUp": "Additional read from {source} · {tool}.",
+    "subset": "Partial results only.",
+    "noEvidence": "No usable values. Check filters and access.",
+    "narrowEvidence": "Select fewer columns or split this question.",
+    "editSmart": "Change the layout or title here. Use Edit on the card to change data bindings and instructions.",
+    "editClarify": "Which card and change did you mean? For example, “Show card 2 as a table.”",
+    "editRead": "The revised query for “{title}” could not be verified. Check scope, fields and MCP access. No changes were applied.",
+    "editNote": "Notes can be moved, resized, renamed or removed. Choose a data card to edit a query.",
+    "custom": "Custom board",
+    "sourceDefault": "Source defaults",
+    "access": "No authorized enterprise MCP is available for unattended queries. Check connections and approvals.",
+    "unavailable": "Could not complete this query. Check the model and connection, then try again.",
+    "unsupported": "No matching read tool. Specify the source, scope or fields.",
+    "noTools": "No read tools available for {source}. Check permissions and connectivity.",
+    "readFailed": "{source} query {tool} failed. Check filters, permissions and connectivity.",
+    "projectionFailed": "Some queries returned no matching displayable fields. Check data availability, permissions and scope.",
+    "incomplete": "The source flagged incomplete or unverified coverage. Check the displayed dates.",
+    "missing": "Some current or comparison values are missing."
+  },
   "slash": {
     "error": {
       "unknown_command": "Unknown command: /{name}. Type /help for available commands."

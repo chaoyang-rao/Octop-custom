@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 CLIENT_PATH = "/api/auth/enterprise"
 CENTER_PATH = "/api/enterprise"
+BOARD_TEMPLATES_PATH = CENTER_PATH + "/resources/board-templates"
 FEISHU_SENDER_PATH = CENTER_PATH + "/im/feishu/verify"
 _SECRET_PURPOSE = "enterprise_identity_fernet"
 _CACHE_SECONDS = 30
@@ -156,7 +157,7 @@ class EnterpriseCenter:
             pairing_secret=secret, network_key=network_key, kind="enterprise"
         )
 
-    def profile(self, token: str) -> dict[str, Any]:
+    def profile(self, token: str, *, board_recipient: bool = False) -> dict[str, Any]:
         self.require_enabled()
         session = self.devices.authenticate(token)
         if session.scopes != ("enterprise",):
@@ -183,9 +184,25 @@ class EnterpriseCenter:
                     entry_id for entry_id in member_access["mcp_ids"] if entry_id in MCP_IDS
                 ],
             }
+        recipient = None
+        if board_recipient and "connector_enabled" in permissions:
+            # Only the verified employee's own union ID, never a client-supplied target.
+            identity = json.loads(
+                self.server.services.settings_repo.get(f"enterprise.feishu.{user.id}") or "{}"
+            )
+            if (
+                str(identity.get("subject")).startswith("on_")
+                and hashlib.sha256(
+                    f"{identity.get('client_id')}:{identity.get('subject')}".encode()
+                ).hexdigest()
+                == subject
+            ):
+                recipient = identity.get("subject")
         return {
+            **({"board_recipient": recipient} if recipient else {}),
             "subject": subject,
             "display_name": user.label,
+            "board_templates": True,
             "permissions": sorted(permissions),
             **({"member_access": member_access} if member_access else {}),
             "device_id": session.device_id,
@@ -261,6 +278,14 @@ class EnterpriseClient:
                 )
             if response.status_code in {401, 403}:
                 raise enterprise_error(ErrorCode.ENTERPRISE_ACCESS_DENIED)
+            if path.startswith(BOARD_TEMPLATES_PATH + "/"):
+                codes = {
+                    400: ErrorCode.ENTERPRISE_RESOURCE_INVALID,
+                    404: ErrorCode.NOT_FOUND,
+                    409: ErrorCode.ENTERPRISE_RESOURCE_CONFLICT,
+                }
+                if response.status_code in codes:
+                    raise enterprise_error(codes[response.status_code])
             response.raise_for_status()
             if response.status_code == 204:
                 return {}
@@ -500,12 +525,78 @@ class EnterpriseClient:
         )
         if proof.get("verified") is not True or proof.get("subject") != state["subject"]:
             raise enterprise_error(ErrorCode.ENTERPRISE_FEISHU_SENDER_MISMATCH)
+        # Older centers only support sender verification. Keep the verified identity
+        # (never a chat or thread handle) for revalidation when a personal alert fires.
+        if metadata.get("chat_type") == "p2p":
+            await asyncio.to_thread(self._remember_sender, owner_id, union_id, tenant_key)
         return owner_id
+
+    def _remember_sender(self, user_id: int, union_id: str, tenant_key: str) -> None:
+        repo = self.services.secret_repo
+        key = f"enterprise.board_sender.{user_id}"
+        payload = {"union_id": union_id, "tenant_key": tenant_key}
+        if (raw := repo.get(key)) is not None:
+            with suppress(InvalidToken):
+                if decrypt_json(repo, _SECRET_PURPOSE, raw) == payload:
+                    return
+        repo.set(key, encrypt_json(repo, _SECRET_PURPOSE, payload))
+
+    async def board_recipient(self, user_id: int, subject: str) -> str | None:
+        """Get only the grant owner's verified Feishu union ID for a private bot push."""
+        state = await asyncio.to_thread(self._state, user_id)
+        if not subject or state["subject"] != subject:
+            return None
+        profile = self._profile(
+            await self._remote(
+                "GET", CENTER_PATH + "/session?board_recipient=true", token=state["token"]
+            ),
+            subject,
+        )
+        if "connector_enabled" not in profile["permissions"]:
+            return None
+        recipient = profile.get("board_recipient")
+        if isinstance(recipient, str) and recipient.startswith("on_") and 3 < len(recipient) <= 128:
+            return recipient
+        repo = self.services.secret_repo
+        raw = await asyncio.to_thread(repo.get, f"enterprise.board_sender.{user_id}")
+        if not raw:
+            return None
+        sender = await asyncio.to_thread(decrypt_json, repo, _SECRET_PURPOSE, raw)
+        proof = await self._remote("POST", FEISHU_SENDER_PATH, token=state["token"], body=sender)
+        return (
+            str(sender["union_id"])
+            if proof.get("verified") is True
+            and proof.get("subject") == subject
+            and str(sender["union_id"]).startswith("on_")
+            else None
+        )
 
     def cached_member_access(self, user_id: int) -> dict[str, Any] | None:
         cached = self._cache.get(user_id)
         value = cached[1].get("member_access") if cached else None
         return value if isinstance(value, dict) else None
+
+    async def board_templates(
+        self, user: User, operation: str, body: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Old centers deny unknown device paths. Negotiate before sending any layout."""
+        current = await self.authorize(user, force=True)
+        if not user_has_permission(current, "connector_enabled"):
+            raise enterprise_error(ErrorCode.ENTERPRISE_ACCESS_DENIED)
+        profile = self._cache[user.id][1]
+        if profile.get("board_templates") is not True:
+            if operation == "catalog":
+                return {"mode": "unsupported", "members": [], "templates": []}
+            raise enterprise_error(ErrorCode.ENTERPRISE_NOT_CONFIGURED)
+        method = {"catalog": "GET", "publish": "POST", "copy": "POST", "withdraw": "POST"}[
+            operation
+        ]
+        state = await asyncio.to_thread(self._state, user.id)
+        if state["subject"] != profile["subject"]:
+            raise enterprise_error(ErrorCode.ENTERPRISE_ACCESS_DENIED)
+        return await self._remote(
+            method, BOARD_TEMPLATES_PATH + "/" + operation, token=state["token"], body=body
+        )
 
     async def fetch_mcp_catalog(self, user: User) -> tuple[str, dict[str, Any]]:
         """Use the company credential only for its dedicated read-only directory."""
@@ -566,6 +657,9 @@ class EnterpriseClient:
                 self._cache.pop(user_id, None)
                 await asyncio.to_thread(
                     self.services.secret_repo.delete, f"enterprise.identity.{user_id}"
+                )
+                await asyncio.to_thread(
+                    self.services.secret_repo.delete, f"enterprise.board_sender.{user_id}"
                 )
 
 

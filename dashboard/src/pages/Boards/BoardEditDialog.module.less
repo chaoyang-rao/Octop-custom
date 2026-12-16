@@ -1,0 +1,148 @@
+.heading,
+.pending,
+.intro > div,
+.summary,
+.confirm,
+.input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.heading svg {
+  color: var(--fn-color-brand);
+}
+.controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 12px 16px;
+  background: var(--fn-bg-container);
+  border-bottom: 1px solid var(--fn-border-secondary);
+}
+.content,
+.composer,
+.log {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.content {
+  padding: 16px;
+}
+.intro,
+.note,
+.pending,
+.summary span,
+.log span,
+.layout button span {
+  color: var(--fn-text-secondary);
+  font-size: 12px;
+}
+.intro > div,
+.summary {
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.log:empty {
+  display: none;
+}
+.log > div {
+  max-width: 94%;
+  white-space: pre-wrap;
+  scroll-margin-top: 66px;
+}
+.user {
+  justify-self: end;
+  span {
+    display: block;
+    text-align: right;
+  }
+  > div {
+    background: var(--fn-bg-active);
+    padding: 8px 12px;
+    border-radius: 12px;
+  }
+}
+.assistant span {
+  color: var(--fn-text-brand);
+}
+.changes {
+  margin: 0;
+  padding-inline-start: 18px;
+  line-height: 1.7;
+}
+.summary strong {
+  margin-inline-end: auto;
+}
+.layout {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+  button {
+    background: var(--fn-bg-secondary);
+    border: 1px solid var(--fn-border-secondary);
+    border-radius: 8px;
+    padding: 8px;
+    color: var(--fn-text-primary);
+    text-align: start;
+    font: inherit;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+    strong {
+      display: block;
+      font-weight: 500;
+    }
+    &.changed {
+      background: var(--fn-bg-active);
+      color: var(--fn-text-brand);
+    }
+    &:hover {
+      background: var(--fn-bg-hover);
+    }
+    &[aria-pressed="true"] {
+      border-color: var(--fn-color-brand);
+    }
+    &:focus-visible {
+      outline: 2px solid var(--fn-border-focus);
+      outline-offset: 2px;
+    }
+  }
+}
+.sample {
+  padding-top: 12px;
+  border-top: 1px solid var(--fn-border-secondary);
+  > strong {
+    display: block;
+    margin-bottom: 6px;
+  }
+}
+.confirm {
+  justify-content: end;
+}
+.input {
+  align-items: end;
+  > button {
+    flex-shrink: 0;
+  }
+}
+@media (max-width: 420px) {
+  .controls,
+  .content {
+    padding: 10px;
+  }
+  .layout button {
+    padding: 6px;
+  }
+}
+.openBoard {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  color: var(--fn-text-brand);
+}

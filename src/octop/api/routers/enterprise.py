@@ -78,6 +78,11 @@ class EnterpriseProfile(BaseModel):
     device_id: str
     expires_at: int
     member_access: MemberAccessStatus | None = None
+    board_templates: bool = False
+    board_recipient: str | None = Field(
+        default=None,
+        description="Verified owner Union ID, only requested for personal board alerts.",
+    )
 
 
 class FeishuSender(BaseModel):
@@ -198,13 +203,16 @@ async def approve_pairing(
 )
 async def profile(
     response: Response,
+    board_recipient: bool = False,
     user: User = Depends(current_user),
     authorization: str | None = Header(default=None),
     server: Any = Depends(get_server),
 ) -> Any:
     _no_store(response)
     return await asyncio.to_thread(
-        center_for(server).profile, extract_raw_token(authorization=authorization) or ""
+        center_for(server).profile,
+        extract_raw_token(authorization=authorization) or "",
+        board_recipient=board_recipient,
     )
 
 

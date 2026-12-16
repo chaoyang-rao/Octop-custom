@@ -43,6 +43,7 @@ export interface NavSection {
 /** Every nav item key the sidebar can show. Keep in sync with `SIDEBAR_NAV_KEYS` in `octop.infra.users.preferences`. */
 export const SIDEBAR_NAV_KEYS = [
   "chat",
+  "boards",
   "conversations",
   "experts",
   "tasks",
@@ -141,6 +142,12 @@ export function buildNavSections(
       path: "/chat",
       icon: sidebarNavIcons.chat,
       labelKey: "nav.chat",
+    },
+    {
+      key: "boards",
+      path: "/boards",
+      icon: sidebarNavIcons.boards,
+      labelKey: "nav.boards",
     },
     {
       key: "conversations",

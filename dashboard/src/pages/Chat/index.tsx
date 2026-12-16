@@ -70,6 +70,12 @@ import type { TokenUsage } from "../../api/types";
 import type { ChatAttachment } from "./hooks/useChat";
 import MessageList from "./components/MessageList";
 import ChatInput, { type ChatInputHandle } from "./components/ChatInput";
+import ChatBoardEdit from "./components/ChatBoardEdit";
+import {
+  canEditBoards,
+  wantsCodePage,
+  wantsCodeWidget,
+} from "./utils/boardEdit";
 import {
   ConversationAnnotations,
   QuotedReplyDraft,
@@ -617,6 +623,27 @@ function ChatPageInner() {
     composerSession?.conversationMode,
     composerSession?.hitlPolicy,
   );
+
+  const boardScope =
+    user &&
+    canEditBoards(activeAgent) &&
+    !quoteDraft &&
+    !pendingAsk &&
+    !hasPendingHitlPause &&
+    !browserRecording &&
+    conversationMode === "craft"
+      ? JSON.stringify([
+          user.id,
+          user.username,
+          resolvedAgentId,
+          activeThreadId,
+        ])
+      : null;
+  const [boardEdit, setBoardEdit] = useState<{
+    scope: string;
+    prompt: string;
+  }>();
+  useEffect(() => setBoardEdit(undefined), [boardScope]);
 
   const { contextMaxTokens, contextUsedTokens } = useChatContextWindow(
     messages,
@@ -1988,9 +2015,37 @@ function ChatPageInner() {
                 )}
               </div>
             )}
+            {boardEdit && boardEdit.scope === boardScope && (
+              <ChatBoardEdit
+                prompt={boardEdit.prompt}
+                onClose={() => setBoardEdit(undefined)}
+              />
+            )}
             <ChatInput
               ref={chatInputRef}
               onSend={wrappedHandleSend}
+              onEditBoard={
+                boardScope
+                  ? (prompt) => {
+                      if (wantsCodePage(prompt)) {
+                        navigate("/boards", {
+                          state: {
+                            pageRequest: {
+                              prompt,
+                              editing: /改写|修改|重写|调整|edit|revise/i.test(
+                                prompt,
+                              ),
+                            },
+                          },
+                        });
+                      } else if (wantsCodeWidget(prompt))
+                        navigate("/boards", {
+                          state: { codeWidgetPrompt: prompt },
+                        });
+                      else setBoardEdit({ scope: boardScope, prompt });
+                    }
+                  : undefined
+              }
               onQueue={(item) => {
                 const result = enqueueQueued({
                   ...item,

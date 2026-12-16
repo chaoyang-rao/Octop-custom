@@ -787,7 +787,10 @@ class OctopServer:
             and config.enterprise_authority_url
             and not self._client_update_pending
         ):
+            from octop.infra.connectors.board_monitors import monitors_for
+
             company_mcp.start()
+            monitors_for(self).start()
             from octop.infra.enterprise_resources.node import resources_for
 
             resources_for(self).start()
@@ -858,11 +861,13 @@ class OctopServer:
         await rt.proactive_scheduler.start_all()
         if rt.task_manager is not None:
             await rt.task_manager.start()
+        from octop.infra.connectors.board_monitors import monitors_for
         from octop.infra.connectors.enterprise_mcp_sync import sync_for
         from octop.infra.enterprise_resources.node import resources_for
         from octop.infra.knowledge.jobs import resume_pending_index_jobs
 
         sync_for(self).start()
+        monitors_for(self).start()
         resources_for(self).start()
         from octop.infra.knowledge.meeting_node import meeting_node_for
 
@@ -959,7 +964,12 @@ class OctopServer:
             return
         try:
             client_updates = getattr(self, "_client_updates", None)
-            for name in ("_meeting_knowledge", "_meeting_transcript_node", "_companion_inference"):
+            for name in (
+                "_board_monitors",
+                "_meeting_knowledge",
+                "_meeting_transcript_node",
+                "_companion_inference",
+            ):
                 meeting_worker = getattr(self, name, None)
                 if meeting_worker is not None:
                     await meeting_worker.stop()
