@@ -791,9 +791,13 @@ class OctopServer:
 
             company_mcp.start()
             monitors_for(self).start()
+            from octop.infra.enterprise_resources.chat_sync import chat_sync_for
             from octop.infra.enterprise_resources.node import resources_for
 
             resources_for(self).start()
+            chat_sync = chat_sync_for(self)
+            chat_sync.start()
+            gateway.processor.set_chat_sync_notifier(chat_sync.notify_dirty)
         if os.environ.get("OCTOP_DESKTOP_UPDATER_PROTOCOL") == "1" or self._client_update_pending:
             from octop.infra.client_updates.node import updates_for
 
@@ -969,12 +973,16 @@ class OctopServer:
                 "_meeting_knowledge",
                 "_meeting_transcript_node",
                 "_companion_inference",
+                "_enterprise_chat_sync",
             ):
                 meeting_worker = getattr(self, name, None)
                 if meeting_worker is not None:
                     await meeting_worker.stop()
             if client_updates is not None:
                 await client_updates.stop()
+            chat_sync_store = getattr(self, "_enterprise_chat_sync_store", None)
+            if chat_sync_store is not None:
+                chat_sync_store.close()
             company_resources = getattr(self, "_enterprise_resources", None)
             if company_resources is not None:
                 await company_resources.stop()

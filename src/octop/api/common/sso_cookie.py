@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 
 SSO_STATE_COOKIE = "octop_sso_state"
 SSO_COOKIE_PATH = "/api/auth"
@@ -17,7 +17,7 @@ def request_is_https(request: Request) -> bool:
     return request.url.scheme == "https"
 
 
-def set_sso_state_cookie(response: JSONResponse, request: Request, state: str) -> None:
+def set_sso_state_cookie(response: Response, request: Request, state: str) -> None:
     response.set_cookie(
         SSO_STATE_COOKIE,
         state,

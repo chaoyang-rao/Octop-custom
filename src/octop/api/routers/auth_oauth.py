@@ -134,11 +134,17 @@ async def oauth_callback(
         frontend = _login_error_redirect(server, public_base)
         response = RedirectResponse(f"{frontend}/login?oidc_error=state", status_code=302)
     else:
+        enterprise_approver = None
+        if getattr(getattr(server.services, "config", None), "enterprise_center_enabled", False):
+            from octop.infra.auth.enterprise import center_for
+
+            enterprise_approver = center_for(server).approve
         result = await _service(server).handle_callback(
             code=auth_code,
             state=state,
             error=error,
             public_base=public_base,
+            enterprise_approver=enterprise_approver,
         )
         response = RedirectResponse(result.url, status_code=302)
     delete_sso_state_cookie(response, request)

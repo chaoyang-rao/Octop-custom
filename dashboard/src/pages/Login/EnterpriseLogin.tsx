@@ -48,10 +48,13 @@ export default function EnterpriseLogin({
         bindCurrent,
       );
       setChallenge(next);
-      // The desktop bridge opens this in the system browser. Browser users
-      // retain the ordinary link below if their popup policy blocks opening.
+      // The desktop bridge opens this in the system browser. Prefer the
+      // one-click direct Feishu OAuth entry when the center provides it.
       window.open(
-        enterpriseVerificationUrl(next.verification_uri, next.user_code),
+        enterpriseVerificationUrl(
+          next.direct_login_uri || next.verification_uri,
+          next.user_code,
+        ),
         "_blank",
         "noopener,noreferrer",
       );
@@ -203,7 +206,7 @@ export default function EnterpriseLogin({
               <Button
                 type="primary"
                 href={enterpriseVerificationUrl(
-                  challenge.verification_uri,
+                  challenge.direct_login_uri || challenge.verification_uri,
                   challenge.user_code,
                 )}
                 target="_blank"

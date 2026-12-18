@@ -73,7 +73,7 @@ func (installer *Installer) Install(ctx context.Context) error {
 	if _, err = os.Lstat(stage); !os.IsNotExist(err) {
 		return errors.New("unfinished installation stage")
 	}
-	backendContext, cancel := context.WithTimeout(ctx, 30*time.Second)
+	backendContext, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if err = waitGone(backendContext, job.OldBackendPID); err != nil {
 		return err
@@ -131,7 +131,7 @@ func (installer *Installer) Install(ctx context.Context) error {
 	if err = installer.phase("ready_to_swap"); err != nil {
 		return err
 	}
-	oldContext, cancelOld := context.WithTimeout(ctx, 45*time.Second)
+	oldContext, cancelOld := context.WithTimeout(ctx, 60*time.Second)
 	defer cancelOld()
 	if err = waitGone(oldContext, job.OldPID); err != nil {
 		return err
@@ -162,7 +162,7 @@ func (installer *Installer) Install(ctx context.Context) error {
 	job.CandidatePID = pid
 	timeout := installer.ReadyTimeout
 	if timeout == 0 {
-		timeout = 3 * time.Minute
+		timeout = 5 * time.Minute
 	}
 	readyContext, cancelReady := context.WithTimeout(ctx, timeout)
 	defer cancelReady()
@@ -324,16 +324,29 @@ func replaceProgramForProduct(candidate, target, platform, product string) error
 	}
 	// Windows packages contain exactly these files. Replace the executable last,
 	// atomically, so a crash cannot remove the application's launch path.
+	// Retry briefly to ride out asynchronous OS/antivirus handle release after exit.
 	for _, name := range []string{"client-updater.exe", "client-update-build.json", "OctopCustom.exe"} {
 		content, err := os.ReadFile(filepath.Join(candidate, name))
 		if err != nil {
 			return err
 		}
-		if err = AtomicWrite(filepath.Join(target, name), content, 0755); err != nil {
+		if err = atomicWriteWithRetry(filepath.Join(target, name), content, 0755); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func atomicWriteWithRetry(path string, data []byte, mode os.FileMode) error {
+	var err error
+	for attempt := 0; attempt < 10; attempt++ {
+		err = AtomicWrite(path, data, mode)
+		if err == nil {
+			return nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return err
 }
 
 func launchApplication(executable string, args, environment []string) (int, error) {

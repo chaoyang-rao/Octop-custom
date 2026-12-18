@@ -36,6 +36,8 @@ TOKEN_PREFIX = "octop_mobile_"
 SHARE_PREFIX = TOKEN_PREFIX + "share_"
 PAIRING_TTL = 300
 DEVICE_TTL = 30 * 86400
+ENTERPRISE_DEVICE_TTL = 180 * 86400
+_ENTERPRISE_RENEW_THRESHOLD = 90 * 86400
 SCOPES = frozenset(
     {
         "chat",
@@ -181,15 +183,28 @@ class MobileAccessService:
         return hashlib.sha256(key).hexdigest()
 
     async def begin_pairing(
-        self, *, name: str, platform: str, network_key: str, kind: str = "mobile"
+        self,
+        *,
+        name: str,
+        platform: str,
+        network_key: str,
+        kind: str = "mobile",
+        machine_id: str | None = None,
     ) -> dict[str, Any]:
         if kind not in {"mobile", "enterprise"}:
             raise ValueError("mobile_access.invalid_device")
         async with self._lock:
-            return await asyncio.to_thread(self._begin_pairing, name, platform, network_key, kind)
+            return await asyncio.to_thread(
+                self._begin_pairing, name, platform, network_key, kind, machine_id
+            )
 
     def _begin_pairing(
-        self, name: str, platform: str, network_key: str, kind: str = "mobile"
+        self,
+        name: str,
+        platform: str,
+        network_key: str,
+        kind: str = "mobile",
+        machine_id: str | None = None,
     ) -> dict[str, Any]:
         self._rate_limit(f"begin:{network_key}", 30 if kind == "enterprise" else 6)
         self._rate_limit("begin:global", 120 if kind == "enterprise" else 30)
@@ -199,6 +214,11 @@ class MobileAccessService:
         name = name.strip()[:80]
         if not name or platform not in {"ios", "android", "web"}:
             raise ValueError("mobile_access.invalid_device")
+        clean_machine: str | None = None
+        if isinstance(machine_id, str):
+            candidate = machine_id.strip()[:80]
+            if candidate and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", candidate):
+                clean_machine = candidate
         code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(8))
         while any(row["code_hash"] == _hash(code) for row in rows):
             code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(8))
@@ -214,6 +234,7 @@ class MobileAccessService:
                 "expires_at": expires,
                 "state": "pending",
                 "kind": kind,
+                **({"machine_id": clean_machine} if clean_machine else {}),
             }
         )
         self._write(_PAIRINGS_KEY, rows)
@@ -224,6 +245,18 @@ class MobileAccessService:
             "host_fingerprint": self._host_fingerprint(),
             "interval": 3,
         }
+
+    def has_pending_pairing(self, *, code: str, kind: str = "enterprise") -> bool:
+        normalized = normalize_code(code)
+        if not normalized:
+            return False
+        digest = _hash(normalized)
+        return any(
+            secrets.compare_digest(r["code_hash"], digest)
+            and r["state"] == "pending"
+            and r.get("kind", "mobile") == kind
+            for r in self._pending()
+        )
 
     async def inspect_pairing(
         self, *, user_id: int, code: str, kind: str = "mobile"
@@ -271,11 +304,33 @@ class MobileAccessService:
         if versions is None:
             raise _error()
         devices = self._read(f"mobile_access.devices.{user_id}", [])
+        now = int(time.time())
+        machine_id = row.get("machine_id") if kind == "enterprise" else None
+        if kind == "enterprise" and machine_id:
+            for existing in devices:
+                if (
+                    existing.get("scopes") == ["enterprise"]
+                    and existing.get("machine_id") == machine_id
+                    and self._device_is_current(user_id, existing)
+                ):
+                    existing["revoked_at"] = now
         if sum(self._device_is_current(user_id, r) for r in devices) >= 20:
-            raise OctopError(ErrorCode.FORBIDDEN, "mobile device limit reached")
+            if kind == "enterprise":
+                active_ent = [
+                    r
+                    for r in devices
+                    if r.get("scopes") == ["enterprise"] and self._device_is_current(user_id, r)
+                ]
+                active_ent.sort(
+                    key=lambda r: int(r.get("last_seen_at") or r.get("created_at") or 0)
+                )
+                if active_ent:
+                    active_ent[0]["revoked_at"] = now
+            if sum(self._device_is_current(user_id, r) for r in devices) >= 20:
+                raise OctopError(ErrorCode.FORBIDDEN, "mobile device limit reached")
         device_id = new_ulid()
         token = f"{TOKEN_PREFIX}{user_id}.{device_id}.{secrets.token_urlsafe(32)}"
-        now = int(time.time())
+        ttl = ENTERPRISE_DEVICE_TTL if kind == "enterprise" else DEVICE_TTL
         device = {
             "device_id": device_id,
             "name": row["name"],
@@ -283,10 +338,12 @@ class MobileAccessService:
             "scopes": scopes,
             "token_hash": _hash(token),
             "created_at": now,
-            "expires_at": now + DEVICE_TTL,
+            "last_seen_at": now,
+            "expires_at": now + ttl,
             "revoked_at": None,
             "password_version": versions[0],
             "mfa_version": versions[1],
+            **({"machine_id": machine_id} if machine_id else {}),
         }
         devices.append(device)
         self._write(f"mobile_access.devices.{user_id}", devices)
@@ -358,8 +415,19 @@ class MobileAccessService:
         scopes = tuple(
             scope for scope in row["scopes"] if not is_share or scope in {"chat", "files", "tasks"}
         )
+        expires_at = int(row["expires_at"])
+        now = int(time.time())
+        if (
+            not is_share
+            and scopes == ("enterprise",)
+            and expires_at - now < _ENTERPRISE_RENEW_THRESHOLD
+        ):
+            expires_at = now + ENTERPRISE_DEVICE_TTL
+            row["expires_at"] = expires_at
+            row["last_seen_at"] = now
+            self._write(f"mobile_access.devices.{user_id}", rows)
         return DeviceSession(
-            user_id, parts[1], scopes, int(row["expires_at"]), "share" if is_share else "device"
+            user_id, parts[1], scopes, expires_at, "share" if is_share else "device"
         )
 
     async def share_grant(self, token: str) -> dict[str, Any]:

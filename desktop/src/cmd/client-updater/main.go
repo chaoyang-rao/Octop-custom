@@ -78,10 +78,14 @@ func main() {
 	}
 	if err != nil || *recover {
 		job = installer.Job
+		if err != nil {
+			clientupdate.SetErrorDetail(job, err.Error())
+		}
 		if !clientupdate.ProcessAlive(job.OldPID) || job.ProgramMoved {
 			recovery, recoveryCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer recoveryCancel()
-			if installer.Rollback(recovery) != nil {
+			if rollbackErr := installer.Rollback(recovery); rollbackErr != nil {
+				clientupdate.SetErrorDetail(job, rollbackErr.Error())
 				_ = clientupdate.Fail(job, "CLIENT_UPDATE_RECOVERY_REQUIRED")
 			}
 		} else {
