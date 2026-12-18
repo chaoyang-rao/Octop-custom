@@ -6,7 +6,7 @@ import asyncio
 import logging
 import secrets
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -259,6 +259,7 @@ class SsoService:
         state: str | None,
         error: str | None,
         public_base: str,
+        enterprise_approver: Callable[[User, str], Awaitable[Any]] | None = None,
     ) -> RedirectResult:
         self._services.sso_repo.delete_expired()
         frontend = self._frontend_base(public_base)
@@ -355,6 +356,22 @@ class SsoService:
             return self._error_redirect(frontend, "generic")
         except Exception:
             return self._error_redirect(frontend, "generic")
+
+        if company_tenant is not None and enterprise_approver is not None:
+            from octop.infra.auth.enterprise import (
+                FEISHU_DIRECT_COMPLETE_PREFIX,
+                FEISHU_DIRECT_DONE_PATH,
+            )
+
+            if login_state.redirect_after.startswith(FEISHU_DIRECT_COMPLETE_PREFIX):
+                pairing_code = login_state.redirect_after.removeprefix(
+                    FEISHU_DIRECT_COMPLETE_PREFIX
+                )
+                try:
+                    await enterprise_approver(user, pairing_code)
+                    return RedirectResult(f"{frontend}{FEISHU_DIRECT_DONE_PATH}?ok=1")
+                except OctopError:
+                    return RedirectResult(f"{frontend}{FEISHU_DIRECT_DONE_PATH}?ok=0&error=expired")
 
         login_code = secrets.token_urlsafe(32)
         self._services.sso_repo.attach_login_code(

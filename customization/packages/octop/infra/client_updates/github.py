@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any
 from urllib.parse import urlsplit
@@ -22,6 +23,33 @@ from octop.infra.client_updates.models import (
 )
 from octop.infra.errors import ErrorCode
 
+DEFAULT_OSS_MIRROR_BASE = "https://octop-custom-dl.oss-cn-shenzhen.aliyuncs.com/octop-custom"
+
+
+def configured_mirror_base() -> str | None:
+    raw = os.environ.get("OCTOP_CLIENT_UPDATE_MIRROR_URL", DEFAULT_OSS_MIRROR_BASE).strip()
+    if not raw or raw.lower() in {"none", "off", "disabled"}:
+        return None
+    parsed = urlsplit(raw)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.port not in (None, 443)
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    return raw.rstrip("/")
+
+
+def download_mirror_urls(tag: str, filename: str) -> list[str]:
+    base = configured_mirror_base()
+    if not base:
+        return []
+    return [f"{base}/{tag}/{filename}"]
+
 
 def github_download_host(url: str) -> bool:
     parsed = urlsplit(url)
@@ -35,6 +63,25 @@ def github_download_host(url: str) -> bool:
             or (parsed.hostname or "").endswith(".githubusercontent.com")
         )
     )
+
+
+def allowed_download_host(url: str) -> bool:
+    if github_download_host(url):
+        return True
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme != "https"
+        or parsed.username
+        or parsed.password
+        or parsed.port not in (None, 443)
+        or not parsed.hostname
+    ):
+        return False
+    allowed_hosts = {urlsplit(DEFAULT_OSS_MIRROR_BASE).hostname}
+    base = configured_mirror_base()
+    if base:
+        allowed_hosts.add(urlsplit(base).hostname)
+    return parsed.hostname in allowed_hosts
 
 
 async def release_index() -> list[dict[str, Any]]:

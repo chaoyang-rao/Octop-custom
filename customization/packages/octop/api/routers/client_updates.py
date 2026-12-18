@@ -155,6 +155,7 @@ class UpdateJob(BaseModel):
     downloaded_bytes: int
     total_bytes: int
     error_code: str | None
+    error_detail: str | None = None
     target_version: str
 
 

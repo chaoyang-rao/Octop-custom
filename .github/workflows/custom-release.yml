@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261217.1"
+        default: "custom-1.0.3b3-20261218.1"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261217.1' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261218.1' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -512,11 +512,11 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 121701 / 哆啦 0.10.29。
+          Octop Custom 121801 / 哆啦 0.10.29。
 
-          - 新增自由度更高的「我的工作台」：支持让小通从已授权 MCP 实时取数建看板、对话修改布局与卡片、对话设置指标公式和飞书/软件内预警，以及企业模板共享。
-          - 支持 5 套纯色工作台皮肤一键切换、一键自动排版（含预设与撤销）、拖拽自由调节卡片宽高、单张卡片独立刷新、卡片放大全屏看数、顶部提问框专注折叠与一键复制工作台。
-          - 提供 Windows x64、Intel Mac 和 Apple 芯片 Mac 的安装包、更新包、便携包与 SHA-256 校验文件。
+          - 更新通道升级为阿里云 OSS 国内高速直连（失败自动回退 GitHub），支持 HTTP Range 断点续传与自动重试，并修复 Windows 安装备份过重导致的回滚及“下载完不动”问题。
+          - 企业登录升级为一键飞书直登（跳过中转页、配对码与设备审批页），会话延长至 180 天并自动续期，支持多设备同时登录与设备信息上报。
+          - 新增按飞书账号隔离的跨设备聊天记录云同步（仅同步对话与上下文，不上传本地文件），换电脑登录即可无缝续聊。
 
           EOF
             gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft --prerelease --title "Octop Custom $RELEASE_TAG" --notes-file release-notes.md
@@ -531,3 +531,15 @@ jobs:
           assert actual == expected, "Uploaded release is incomplete; leave it in draft"
           PY
           gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
+
+      - name: Mirror release artifacts to Aliyun OSS
+        if: env.ALIYUN_OSS_BUCKET != '' && env.ALIYUN_OSS_ACCESS_KEY_ID != '' && env.ALIYUN_OSS_ACCESS_KEY_SECRET != ''
+        env:
+          ALIYUN_OSS_BUCKET: ${{ secrets.ALIYUN_OSS_BUCKET }}
+          ALIYUN_OSS_ENDPOINT: ${{ secrets.ALIYUN_OSS_ENDPOINT }}
+          ALIYUN_OSS_ACCESS_KEY_ID: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}
+          ALIYUN_OSS_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}
+          ALIYUN_OSS_PUBLIC_BASE_URL: ${{ secrets.ALIYUN_OSS_PUBLIC_BASE_URL }}
+        run: |
+          python3 -m pip install --quiet oss2
+          python3 scripts/custom/upload_oss.py --dir release-assets --tag "$RELEASE_TAG" --prefix octop-custom

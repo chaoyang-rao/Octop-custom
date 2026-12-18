@@ -19,7 +19,10 @@ import httpx
 from packaging.version import Version
 
 from octop.infra.auth.enterprise import client_for
-from octop.infra.client_updates.github import github_download_host
+from octop.infra.client_updates.github import (
+    allowed_download_host,
+    download_mirror_urls,
+)
 from octop.infra.client_updates.models import (
     ClientRelease,
     DeviceReport,
@@ -303,6 +306,7 @@ class ClientUpdateNode:
                             "downloaded_bytes",
                             "total_bytes",
                             "error_code",
+                            "error_detail",
                             "target_version",
                         )
                     }
@@ -362,66 +366,151 @@ class ClientUpdateNode:
             await asyncio.to_thread(self._write_job, value)
             await asyncio.to_thread(self._change, user.id, {"job_id": identifier})
             self._downloads[identifier] = asyncio.create_task(
-                self._download(user, value, package.url, package.sha256),
+                self._download(
+                    user,
+                    value,
+                    package.url,
+                    package.sha256,
+                    mirror_urls=download_mirror_urls(release.tag, package.filename),
+                ),
                 name="client-update-download",
             )
         return await self.status(user)
 
+    async def _download_from_url(
+        self,
+        value: dict[str, Any],
+        url: str,
+        partial: Path,
+        *,
+        max_attempts: int = 4,
+    ) -> tuple[int, str]:
+        digest = hashlib.sha256()
+        count = 0
+        last_write = time.monotonic()
+        last_error: Exception | None = None
+        for attempt in range(max_attempts):
+            current_url = url
+            try:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(connect=20.0, read=90.0, write=30.0, pool=30.0),
+                    follow_redirects=False,
+                ) as client:
+                    for _ in range(5):
+                        if not allowed_download_host(current_url):
+                            raise failure(ErrorCode.CLIENT_UPDATE_INTEGRITY)
+                        headers = {"User-Agent": "OctopCustom-Updater/1"}
+                        if count > 0:
+                            headers["Range"] = f"bytes={count}-"
+                        async with client.stream("GET", current_url, headers=headers) as response:
+                            if response.status_code in {301, 302, 303, 307, 308}:
+                                current_url = str(response.url.join(response.headers["location"]))
+                                continue
+                            response.raise_for_status()
+                            resuming = (
+                                count > 0
+                                and response.status_code == 206
+                                and str(response.headers.get("content-range", "")).startswith(
+                                    f"bytes {count}-"
+                                )
+                            )
+                            if not resuming:
+                                count = 0
+                                digest = hashlib.sha256()
+                            mode = "ab" if resuming else "wb"
+                            stream = await asyncio.to_thread(partial.open, mode)
+                            try:
+                                await asyncio.to_thread(os.chmod, partial, 0o600)
+                                async for block in response.aiter_bytes():
+                                    count += len(block)
+                                    if count > value["total_bytes"]:
+                                        raise failure(ErrorCode.CLIENT_UPDATE_INTEGRITY)
+                                    digest.update(block)
+                                    await asyncio.to_thread(stream.write, block)
+                                    if time.monotonic() - last_write >= 0.5:
+                                        value["downloaded_bytes"] = count
+                                        await asyncio.to_thread(self._write_job, value)
+                                        last_write = time.monotonic()
+                            finally:
+                                await asyncio.to_thread(stream.close)
+                            return count, digest.hexdigest()
+                    raise failure(ErrorCode.CLIENT_UPDATE_DOWNLOAD_FAILED)
+            except OctopError as exc:
+                if exc.code == ErrorCode.CLIENT_UPDATE_INTEGRITY:
+                    raise
+                last_error = exc
+            except (httpx.HTTPError, OSError, ValueError, KeyError) as exc:
+                # 404/403 from a mirror should fail over quickly instead of sleeping repeatedly.
+                if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {
+                    400,
+                    403,
+                    404,
+                    410,
+                }:
+                    raise
+                last_error = exc
+            if attempt + 1 < max_attempts:
+                await asyncio.sleep(min(4.0, 0.5 * (2**attempt)))
+        assert last_error is not None
+        raise last_error
+
     async def _download(
-        self, user: User, value: dict[str, Any], url: str, expected_sha: str
+        self,
+        user: User,
+        value: dict[str, Any],
+        url: str,
+        expected_sha: str,
+        *,
+        mirror_urls: list[str] | tuple[str, ...] = (),
     ) -> None:
         directory = await asyncio.to_thread(self._directory, value["id"])
         partial = directory / "payload.part"
         try:
-            digest = hashlib.sha256()
+            candidates = [*(candidate for candidate in mirror_urls if candidate), url]
             count = 0
-            last_write = time.monotonic()
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(30, read=120), follow_redirects=False
-            ) as client:
-                for _ in range(5):
-                    if not github_download_host(url):
+            actual_sha = ""
+            last_exc: Exception | None = None
+            for index, candidate in enumerate(candidates):
+                has_fallback = index + 1 < len(candidates)
+                try:
+                    count, actual_sha = await self._download_from_url(
+                        value,
+                        candidate,
+                        partial,
+                        max_attempts=3 if has_fallback else 4,
+                    )
+                    if count != value["total_bytes"] or actual_sha != expected_sha:
                         raise failure(ErrorCode.CLIENT_UPDATE_INTEGRITY)
-                    async with client.stream(
-                        "GET", url, headers={"User-Agent": "OctopCustom-Updater/1"}
-                    ) as response:
-                        if response.status_code in {301, 302, 303, 307, 308}:
-                            url = str(response.url.join(response.headers["location"]))
-                            continue
-                        response.raise_for_status()
-                        stream = await asyncio.to_thread(partial.open, "xb")
-                        try:
-                            await asyncio.to_thread(os.chmod, partial, 0o600)
-                            async for block in response.aiter_bytes(1024 * 1024):
-                                count += len(block)
-                                if count > value["total_bytes"]:
-                                    raise failure(ErrorCode.CLIENT_UPDATE_INTEGRITY)
-                                digest.update(block)
-                                await asyncio.to_thread(stream.write, block)
-                                if time.monotonic() - last_write >= 0.5:
-                                    value["downloaded_bytes"] = count
-                                    await asyncio.to_thread(self._write_job, value)
-                                    last_write = time.monotonic()
-                        finally:
-                            await asyncio.to_thread(stream.close)
-                        break
-                else:
-                    raise failure(ErrorCode.CLIENT_UPDATE_DOWNLOAD_FAILED)
-            if count != value["total_bytes"] or digest.hexdigest() != expected_sha:
-                raise failure(ErrorCode.CLIENT_UPDATE_INTEGRITY)
+                    last_exc = None
+                    break
+                except OctopError as exc:
+                    if exc.code == ErrorCode.CLIENT_UPDATE_INTEGRITY and not has_fallback:
+                        raise
+                    last_exc = exc
+                except (OSError, httpx.HTTPError, ValueError, KeyError) as exc:
+                    last_exc = exc
+                await asyncio.to_thread(partial.unlink, missing_ok=True)
+            if last_exc is not None:
+                raise last_exc
             _, latest = await self._fetch(user)
             if not latest or not latest.enabled or latest.revision != value["revision"]:
                 raise failure(ErrorCode.CLIENT_UPDATE_CONFLICT)
             await asyncio.to_thread(partial.replace, directory / "payload.zip")
-            value.update(phase="downloaded", downloaded_bytes=count)
+            value.update(phase="downloaded", downloaded_bytes=count, error_detail=None)
         except asyncio.CancelledError:
             value.update(phase="cancelled")
         except (OctopError, OSError, httpx.HTTPError, ValueError, KeyError) as exc:
+            detail = (
+                f"{type(exc).__name__}: {exc}"
+                if not isinstance(exc, OctopError)
+                else exc.code.value
+            )[:220]
             value.update(
                 phase="failed",
                 error_code=exc.code.value
                 if isinstance(exc, OctopError)
                 else ErrorCode.CLIENT_UPDATE_DOWNLOAD_FAILED.value,
+                error_detail=detail,
             )
         finally:
             await asyncio.to_thread(partial.unlink, missing_ok=True)
@@ -535,6 +624,13 @@ class ClientUpdateNode:
         credentials = await asyncio.to_thread(client._state, user.id)
         if value and value.get("subject") != credentials["subject"]:
             return
+        detail_raw = value.get("error_detail") if value else None
+        error_detail = str(detail_raw)[:240] if isinstance(detail_raw, str) and detail_raw else None
+        machine_id = None
+        with contextlib.suppress(Exception):
+            from octop.infra.auth.enterprise import local_machine_id
+
+            machine_id = await asyncio.to_thread(local_machine_id, self.server.services)
         report = DeviceReport(
             product=self.product,
             platform=self.platform,
@@ -543,12 +639,14 @@ class ClientUpdateNode:
             target_version=value.get("target_version") if value else None,
             phase=value["phase"] if value else "idle",
             error_code=value.get("error_code") if value else None,
+            error_detail=error_detail,
+            machine_id=machine_id,
         )
         await client._remote(
             "POST",
             "/api/enterprise/client-updates/report",
             token=credentials["token"],
-            body=report.model_dump(mode="json"),
+            body=report.model_dump(mode="json", exclude_none=True),
         )
 
     def start(self) -> None:

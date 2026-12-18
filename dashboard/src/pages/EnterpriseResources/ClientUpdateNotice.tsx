@@ -193,7 +193,9 @@ export default function ClientUpdateNotice() {
         "candidate_ready",
         "rolling_back",
       ].includes(job.phase));
-  const show = state.available && dismissed !== state.revision;
+  const show =
+    (state.available && dismissed !== state.revision) ||
+    (downloaded && !superseded && !open);
   return (
     <>
       {show && !open && (
@@ -214,13 +216,34 @@ export default function ClientUpdateNotice() {
               {t("clientUpdates.available", { version: state.version })}
             </Typography.Text>
             <Typography.Text type="secondary">
-              {t("clientUpdates.memberHint")}
+              {downloaded && !superseded
+                ? t(`clientUpdates.phases.${job!.phase}`)
+                : t("clientUpdates.memberHint")}
             </Typography.Text>
             {state.busy && (
               <Typography.Text>{t("clientUpdates.waitIdle")}</Typography.Text>
             )}
             <Space>
-              <Button type="primary" onClick={() => setOpen(true)}>
+              {downloaded && !superseded && job && (
+                <Button
+                  type="primary"
+                  loading={working}
+                  onClick={() => {
+                    setOpen(true);
+                    if (state.busy || hasQueuedChatMessages()) {
+                      setConfirmImmediate(true);
+                    } else {
+                      void install(job.id);
+                    }
+                  }}
+                >
+                  {t("clientUpdates.installNow")}
+                </Button>
+              )}
+              <Button
+                type={downloaded && !superseded ? "default" : "primary"}
+                onClick={() => setOpen(true)}
+              >
                 {t("clientUpdates.viewUpdate")}
               </Button>
               <Button onClick={() => setDismissed(state.revision)}>
@@ -265,6 +288,7 @@ export default function ClientUpdateNotice() {
               message={t(`apiErrors.${job.error_code}`, {
                 defaultValue: t("clientUpdates.failed"),
               })}
+              description={job.error_detail || undefined}
             />
           )}
           {job && (

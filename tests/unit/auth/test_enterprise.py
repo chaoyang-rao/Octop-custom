@@ -893,3 +893,36 @@ async def test_private_expert_enterprise_admission_preserves_owner_validation():
         await manager._authorize_enterprise_owner("private")
 
     manager.enterprise_authorizer.assert_awaited_once_with(7)
+
+
+@pytest.mark.asyncio
+async def test_multi_device_enterprise_grants_dedup_same_machine_and_keep_others(servers):
+    server = servers("center-multi", OctopConfig(enterprise_center_enabled=True))
+    user = await employee(server, subject="on_multi")
+    center = EnterpriseCenter(server)
+
+    # Machine A logs in
+    c_a1 = await center.begin("MacBook", "net-1", machine_id="mach-a")
+    assert c_a1["direct_login_uri"] == "/api/enterprise/feishu/start"
+    assert center.has_pending_pairing(c_a1["user_code"])
+    await center.approve(user, c_a1["user_code"])
+    g_a1 = await center.exchange(c_a1["pairing_secret"], "net-1")
+    assert g_a1["expires_at"] - int(time.time()) > 150 * 86400
+
+    # Machine B logs in simultaneously — both A and B remain active
+    c_b = await center.begin("WindowsPC", "net-2", machine_id="mach-b")
+    await center.approve(user, c_b["user_code"])
+    g_b = await center.exchange(c_b["pairing_secret"], "net-2")
+    assert (
+        center.profile(g_a1["access_token"])["subject"]
+        == center.profile(g_b["access_token"])["subject"]
+    )
+
+    # Machine A re-logs in — replaces old grant for mach-a, keeps mach-b active!
+    c_a2 = await center.begin("MacBook", "net-1", machine_id="mach-a")
+    await center.approve(user, c_a2["user_code"])
+    g_a2 = await center.exchange(c_a2["pairing_secret"], "net-1")
+    with pytest.raises(OctopError):
+        center.profile(g_a1["access_token"])
+    assert center.profile(g_a2["access_token"])["display_name"] == user.label
+    assert center.profile(g_b["access_token"])["display_name"] == user.label

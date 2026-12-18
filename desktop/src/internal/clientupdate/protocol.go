@@ -80,6 +80,7 @@ type Job struct {
 	Downloaded     int64    `json:"downloaded_bytes"`
 	Total          int64    `json:"total_bytes"`
 	ErrorCode      *string  `json:"error_code"`
+	ErrorDetail    *string  `json:"error_detail,omitempty"`
 	Envelope       Envelope `json:"envelope"`
 	ApprovedAt     int64    `json:"approved_at"`
 	ExpiresAt      int64    `json:"expires_at"`
@@ -323,6 +324,17 @@ func Fail(job *Job, code string) error {
 	job.Phase = "failed"
 	job.ErrorCode = &code
 	return SaveJob(job)
+}
+
+func SetErrorDetail(job *Job, detail string) {
+	trimmed := strings.TrimSpace(detail)
+	if trimmed == "" {
+		return
+	}
+	if len(trimmed) > 220 {
+		trimmed = trimmed[:220]
+	}
+	job.ErrorDetail = &trimmed
 }
 
 func ProgramRoot(executable string) (string, error) {

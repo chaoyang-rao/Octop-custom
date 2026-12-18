@@ -25,6 +25,7 @@ export interface ClientUpdateJob {
   total_bytes: number;
   target_version: string;
   error_code: string | null;
+  error_detail?: string | null;
 }
 export interface ClientUpdateStatus {
   supported: boolean;
@@ -64,6 +65,8 @@ export interface ClientDeviceReport {
   phase: ClientUpdatePhase;
   last_seen_at: number;
   error_code: string | null;
+  error_detail?: string | null;
+  machine_id?: string | null;
 }
 export interface ClientUpdateAdmin {
   product: ClientProduct;

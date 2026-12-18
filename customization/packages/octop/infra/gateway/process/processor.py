@@ -249,6 +249,7 @@ class GlobalProcessor:
         self._hitl = hitl or HitlChannelCoordinator()
         self._trajectory_service = trajectory_service
         self._history_archive = history_archive
+        self._chat_sync_notifier: Callable[[int | None], None] | None = None
         self._title_inflight: set[str] = set()
         self._pending_system_prompt: set[str] = set()
         self.teams = TeamManager(
@@ -1187,6 +1188,7 @@ class GlobalProcessor:
         hitl_paused = False
         failure_saved = False
         usage_tracker = UsageTracker()
+        await self._seed_synced_history_checkpoint(agent_id, thread_id)
         history_tracker = await self._begin_history(agent_id, thread_id, request)
         projection_state = StreamProjectionState()
         try:
@@ -1531,6 +1533,7 @@ class GlobalProcessor:
             thread_id=thread_id,
             meta=meta,
         )
+        await self._seed_synced_history_checkpoint(agent_id, thread_id)
         history_tracker = await self._begin_history(agent_id, thread_id, request)
         if coordinator is None or visible_user_text:
             self._observe_trajectory(
@@ -2269,6 +2272,36 @@ class GlobalProcessor:
         self._touch_thread_after_turn(thread_id, title_source)
         await self._record_turn_history(thread_id, tracker, completed=False)
 
+    def set_chat_sync_notifier(self, notifier: Callable[[int | None], None] | None) -> None:
+        self._chat_sync_notifier = notifier
+
+    async def _seed_synced_history_checkpoint(self, agent_id: str, thread_id: str) -> None:
+        """Seed an empty local checkpoint from cloud-synced history on a new device."""
+        if self._thread_message_repo is None:
+            return
+        try:
+            harness = self._agent_manager.get_agent(agent_id)
+            if (
+                harness is None
+                or not hasattr(harness, "graph")
+                or not hasattr(harness, "aappend_messages")
+            ):
+                return
+            state = await harness.graph.aget_state({"configurable": {"thread_id": thread_id}})
+            if getattr(state, "values", None) and state.values.get("messages"):
+                return
+            from octop.infra.enterprise_resources.chat_sync import (  # noqa: PLC0415
+                restore_synced_checkpoint_messages,
+            )
+
+            restored = await asyncio.to_thread(
+                restore_synced_checkpoint_messages, self._thread_message_repo, thread_id
+            )
+            if restored:
+                await harness.aappend_messages(thread_id, restored)
+        except Exception:
+            logger.debug("skipping synced checkpoint seed for thread=%s", thread_id, exc_info=True)
+
     async def _record_turn_history(
         self,
         thread_id: str,
@@ -2309,6 +2342,14 @@ class GlobalProcessor:
             await asyncio.to_thread(self._thread_registry.mark_reply_completed, thread_id)
         except Exception:
             logger.warning("failed to mark reply complete thread=%s", thread_id, exc_info=True)
+        if self._chat_sync_notifier is not None:
+            try:
+                row = await asyncio.to_thread(self._thread_registry.get_thread, thread_id)
+                self._chat_sync_notifier(row.user_id if row is not None else None)
+            except Exception:
+                logger.debug(
+                    "failed to notify enterprise chat sync thread=%s", thread_id, exc_info=True
+                )
 
     async def _append_slash_checkpoint(
         self,

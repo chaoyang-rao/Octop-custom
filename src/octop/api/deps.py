@@ -55,6 +55,8 @@ _JWT_EXEMPT_EXACT = (
     "/api/auth/enterprise/poll",
     "/api/enterprise/pairings",
     "/api/enterprise/pairings/exchange",
+    "/api/enterprise/feishu/start",
+    "/api/enterprise/feishu/done",
     "/api/mobile-access/identity",
     "/api/mobile-access/pairings/request",
     "/api/mobile-access/pairings/exchange",

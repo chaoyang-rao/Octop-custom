@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import platform
 import secrets
 import time
 from contextlib import suppress
@@ -29,8 +30,27 @@ CLIENT_PATH = "/api/auth/enterprise"
 CENTER_PATH = "/api/enterprise"
 BOARD_TEMPLATES_PATH = CENTER_PATH + "/resources/board-templates"
 FEISHU_SENDER_PATH = CENTER_PATH + "/im/feishu/verify"
+FEISHU_DIRECT_START_PATH = CENTER_PATH + "/feishu/start"
+FEISHU_DIRECT_COMPLETE_PREFIX = CENTER_PATH + "/feishu/complete?code="
+FEISHU_DIRECT_DONE_PATH = CENTER_PATH + "/feishu/done"
 _SECRET_PURPOSE = "enterprise_identity_fernet"
 _CACHE_SECONDS = 30
+
+
+def local_machine_id(services: Any) -> str:
+    """Stable per-installation machine identifier for device diagnostics (never blocks login)."""
+    settings = getattr(services, "settings_repo", None)
+    if settings is None:
+        return hashlib.sha256(platform.node().encode("utf-8", errors="ignore")).hexdigest()[:24]
+    existing = settings.get("enterprise.machine_id")
+    if isinstance(existing, str) and existing.strip():
+        return existing.strip()[:64]
+    generated = secrets.token_hex(16)
+    if hasattr(settings, "set_if_missing"):
+        return str(settings.set_if_missing("enterprise.machine_id", generated))[:64]
+    if hasattr(settings, "set"):
+        settings.set("enterprise.machine_id", generated)
+    return generated
 
 
 @dataclass
@@ -125,11 +145,22 @@ class EnterpriseCenter:
     def devices(self) -> MobileAccessService:
         return service_for(self.server)
 
-    async def begin(self, name: str, network_key: str) -> dict[str, Any]:
+    async def begin(
+        self, name: str, network_key: str, *, machine_id: str | None = None
+    ) -> dict[str, Any]:
         self.require_enabled()
-        return await self.devices.begin_pairing(
-            name=name, platform="web", network_key=network_key, kind="enterprise"
+        result = await self.devices.begin_pairing(
+            name=name,
+            platform="web",
+            network_key=network_key,
+            kind="enterprise",
+            machine_id=machine_id,
         )
+        return {**result, "direct_login_uri": FEISHU_DIRECT_START_PATH}
+
+    def has_pending_pairing(self, code: str) -> bool:
+        self.require_enabled()
+        return self.devices.has_pending_pairing(code=code, kind="enterprise")
 
     async def inspect(self, user: User, code: str) -> dict[str, Any]:
         await asyncio.to_thread(self.require_employee, user)
@@ -304,7 +335,20 @@ class EnterpriseClient:
         self._pending = {key: row for key, row in self._pending.items() if row["expires_at"] > now}
         if len(self._pending) >= 32:
             raise enterprise_error(ErrorCode.ENTERPRISE_ACCESS_DENIED)
-        challenge = await self._remote("POST", CENTER_PATH + "/pairings", body={"name": name})
+        machine_id = await asyncio.to_thread(local_machine_id, self.services)
+        host_label = platform.node().strip()
+        device_label = name.strip() or host_label or "Octop Desktop"
+        if (
+            host_label
+            and host_label not in device_label
+            and len(device_label) + len(host_label) + 3 <= 80
+        ):
+            device_label = f"{device_label} ({host_label})"
+        challenge = await self._remote(
+            "POST",
+            CENTER_PATH + "/pairings",
+            body={"name": device_label[:80], "machine_id": machine_id},
+        )
         try:
             credential = str(challenge["pairing_secret"])
             code = str(challenge["user_code"])
@@ -320,12 +364,19 @@ class EnterpriseClient:
             "next_poll": 0.0,
             "binding_user_id": binding_user_id,
         }
+        direct_path = challenge.get("direct_login_uri")
+        direct_login_uri = (
+            self.authority + direct_path + "?" + urlencode({"code": code})
+            if isinstance(direct_path, str) and direct_path.startswith("/api/enterprise/")
+            else None
+        )
         return {
             "login_id": login_id,
             "user_code": code,
             "verification_uri": self.authority + "/enterprise/approve?" + urlencode({"code": code}),
+            **({"direct_login_uri": direct_login_uri} if direct_login_uri else {}),
             "expires_at": expires,
-            "interval": 3,
+            "interval": 2,
         }
 
     def _state(self, user_id: int) -> dict[str, Any]:
@@ -389,7 +440,7 @@ class EnterpriseClient:
                 return {"status": "expired"}, None
             if row["next_poll"] > time.monotonic() and not (confirmed and row.get("grant")):
                 return {"status": "pending"}, None
-            row["next_poll"] = time.monotonic() + 3
+            row["next_poll"] = time.monotonic() + 2
             result = row.get("grant")
             if result is None:
                 result = await self._remote(

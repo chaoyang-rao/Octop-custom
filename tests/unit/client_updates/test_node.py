@@ -375,3 +375,70 @@ async def test_companion_polls_only_its_signed_product_and_reports_its_own_versi
     }
     withdrawn = await node.manager.status(node.user, refresh=True)
     assert not withdrawn["available"] and withdrawn["version"] is None
+
+
+async def test_oss_mirror_preferred_with_range_resume_and_github_fallback(node, monkeypatch):
+    from octop.infra.client_updates.github import download_mirror_urls
+
+    value = await saved_download(node)
+    value["phase"] = "downloading"
+    value["total_bytes"] = 8
+    node.manager._write_job(value)
+    payload = b"abcdefgh"
+    expected = hashlib.sha256(payload).hexdigest()
+    gh_url = next(p.url for p in node.release.packages if p.platform == "darwin-arm64")
+    oss_urls = download_mirror_urls(node.release.tag, "OctopCustom-update-darwin-arm64.zip")
+    assert oss_urls and "octop-custom-dl.oss-cn-shenzhen.aliyuncs.com" in oss_urls[0]
+
+    seen: list[tuple[str, str | None]] = []
+    original_client = httpx.AsyncClient
+
+    class FlakyStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield payload[:4]
+            raise httpx.ReadTimeout("simulated stall")
+
+    async def handler(request: httpx.Request):
+        seen.append((str(request.url), request.headers.get("range")))
+        if "oss-cn-shenzhen" in str(request.url):
+            if request.headers.get("range") == "bytes=4-":
+                return httpx.Response(
+                    206,
+                    content=payload[4:],
+                    headers={"Content-Range": "bytes 4-7/8"},
+                )
+            return httpx.Response(200, stream=FlakyStream())
+        return httpx.Response(200, content=payload)
+
+    monkeypatch.setattr(
+        "octop.infra.client_updates.node.httpx.AsyncClient",
+        lambda **kwargs: original_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    node.manager.report = AsyncMock()
+    await node.manager._download(node.user, value, gh_url, expected, mirror_urls=oss_urls)
+    assert node.manager._job(value["id"])["phase"] == "downloaded"
+    assert len(seen) == 2
+    assert seen[0][1] is None and seen[1][1] == "bytes=4-"
+    assert all("oss-cn-shenzhen" in url for url, _ in seen)
+
+    # Now verify fallback to GitHub when OSS returns 404
+    value2 = await saved_download(node)
+    value2["phase"] = "downloading"
+    value2["total_bytes"] = 8
+    node.manager._write_job(value2)
+    seen.clear()
+
+    async def fallback_handler(request: httpx.Request):
+        seen.append((str(request.url), request.headers.get("range")))
+        if "oss-cn-shenzhen" in str(request.url):
+            return httpx.Response(404)
+        return httpx.Response(200, content=payload)
+
+    monkeypatch.setattr(
+        "octop.infra.client_updates.node.httpx.AsyncClient",
+        lambda **kwargs: original_client(transport=httpx.MockTransport(fallback_handler), **kwargs),
+    )
+    await node.manager._download(node.user, value2, gh_url, expected, mirror_urls=oss_urls)
+    assert node.manager._job(value2["id"])["phase"] == "downloaded"
+    assert any("oss-cn-shenzhen" in url for url, _ in seen)
+    assert any("github.com" in url for url, _ in seen)

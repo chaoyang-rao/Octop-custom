@@ -5,6 +5,7 @@ export interface EnterpriseChallenge {
   login_id: string;
   user_code: string;
   verification_uri: string;
+  direct_login_uri?: string;
   expires_at: number;
   interval: number;
 }

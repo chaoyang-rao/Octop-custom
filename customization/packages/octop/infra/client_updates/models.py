@@ -160,6 +160,8 @@ class DeviceReport(StrictModel):
     protocol: Literal[1] = 1
     phase: Phase
     error_code: str | None = Field(default=None, pattern=r"^[A-Z_]{1,80}$")
+    error_detail: str | None = Field(default=None, max_length=240)
+    machine_id: str | None = Field(default=None, max_length=80)
 
     @model_validator(mode="after")
     def validate_version(self) -> Self:

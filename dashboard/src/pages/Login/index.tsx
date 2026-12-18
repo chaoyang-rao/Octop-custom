@@ -300,7 +300,7 @@ export default function LoginPage() {
     [navigate, remember, loginTarget],
   );
   const finishEnterpriseLogin = useCallback(
-    (token: string, locale: string) => finishLogin(token, locale, "/welcome"),
+    (token: string, locale: string) => finishLogin(token, locale, "/chat"),
     [finishLogin],
   );
 

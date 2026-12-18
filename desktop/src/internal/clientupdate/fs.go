@@ -74,7 +74,22 @@ func CopyTree(source, destination string, skip func(string) bool) error {
 
 func DataExcluded(relative string) bool {
 	name := strings.Split(filepath.ToSlash(relative), "/")[0]
-	return name == "client-updates" || name == "backups"
+	switch name {
+	case "client-updates",
+		"backups",
+		"customization-backups",
+		"downloads",
+		"logs",
+		"portable",
+		"custom-runtime",
+		"embedding_models",
+		"browser-profiles",
+		"chrome-devtools-profiles",
+		"task-worktrees":
+		return true
+	default:
+		return false
+	}
 }
 
 func RestoreData(snapshot, home string) error {
