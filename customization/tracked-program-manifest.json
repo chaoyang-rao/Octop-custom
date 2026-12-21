@@ -10537,7 +10537,7 @@
     },
     {
       "path": "octop/infra/client_updates/node.py",
-      "sha256": "26a0e8fb69b45371c1fa431204e383b17f5fe0be4e968bfc774a1b74ff4cd62f",
+      "sha256": "5b8ebe63099e24096fcd5a5b34067af9fc1e9d86cf81a486a30d86954fe1c26b",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
