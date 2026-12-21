@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261221.1"
+        default: "custom-1.0.3b3-20261222.1"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261221.1' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261222.1' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -512,10 +512,11 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 122101
+          Octop Custom 122201
 
-          - 企业登录优先连接 https://octop.yongdeshang.cn。遇到网络错误或网关不可用时自动使用原地址，权限拒绝和限流仍按原规则处理。已有账号、设备授权和更新校验保持兼容。
-          - Windows 启动页和主窗口的最小化、最大化或还原、关闭按钮移到右上角。页面操作区为窗口按钮预留空间，macOS 和 Linux 保持原布局。
+          - 已确认的空闲更新遇到临时忙碌或网络中断时会继续等待，页面刷新后仍可恢复同一账号、同一任务的安装安排。
+          - 下载完整且校验通过的更新包在企业中心暂时不可用时会保留，安装前仍复核授权和版本。取消等待、撤回版本或更换任务后不会自动安装。
+          - 修正旧任务进度误显示为新版下载完成的问题。
 
           EOF
             gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft --prerelease --title "Octop Custom $RELEASE_TAG" --notes-file release-notes.md

@@ -442,3 +442,38 @@ async def test_oss_mirror_preferred_with_range_resume_and_github_fallback(node, 
     assert node.manager._job(value2["id"])["phase"] == "downloaded"
     assert any("oss-cn-shenzhen" in url for url, _ in seen)
     assert any("github.com" in url for url, _ in seen)
+
+
+async def test_completed_download_survives_temporary_catalog_outage(node, monkeypatch):
+    value = await saved_download(node)
+    value["phase"] = "downloading"
+    node.manager._write_job(value)
+
+    async def download(_value, _url, partial, **kwargs):
+        partial.write_bytes(b"data")
+        return 4, hashlib.sha256(b"data").hexdigest()
+
+    monkeypatch.setattr(node.manager, "_download_from_url", download)
+    node.manager.report = AsyncMock()
+    node.client._remote.side_effect = OctopError.localized(ErrorCode.ENTERPRISE_UNAVAILABLE)
+    await node.manager._download(
+        node.user, value, "https://example.test", hashlib.sha256(b"data").hexdigest()
+    )
+    assert node.manager._job(value["id"])["phase"] == "downloaded"
+    assert (node.manager._directory(value["id"]) / "payload.zip").read_bytes() == b"data"
+    with pytest.raises(OctopError) as error:
+        await node.manager.prepare_install(node.user, value["id"])
+    assert error.value.code == ErrorCode.ENTERPRISE_UNAVAILABLE
+    assert not node.manager.applying
+    node.client._remote.side_effect = None
+    assert await node.manager.prepare_install(node.user, value["id"]) == {"job_id": value["id"]}
+
+
+@pytest.mark.parametrize("phase", ["accepted", "cancelled", "failed", "rolled_back"])
+async def test_new_release_does_not_display_the_last_job_progress(node, phase):
+    value = await saved_download(node)
+    value.update(phase=phase, target_version=node.manager.native_version)
+    node.manager._write_job(value)
+    status = await node.manager.status(node.user)
+    assert status["available"] and status["job"] is None
+    assert node.manager._job(value["id"])["phase"] == phase
