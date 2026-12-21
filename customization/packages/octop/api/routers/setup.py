@@ -258,6 +258,7 @@ async def status(server: Any = Depends(get_server)) -> dict[str, Any]:
         deployment = {
             "enterprise_login": True,
             "enterprise_authority_url": enterprise.authority,
+            "enterprise_login_url": enterprise.login_url,
             "enterprise_local_login": await asyncio.to_thread(has_local_password_account, server),
         }
     elif getattr(

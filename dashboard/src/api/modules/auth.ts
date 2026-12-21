@@ -34,6 +34,7 @@ export interface AuthStatus {
   enterprise_login?: boolean;
   enterprise_center?: boolean;
   enterprise_authority_url?: string | null;
+  enterprise_login_url?: string | null;
   enterprise_local_login?: boolean;
   /** True when no admin exists yet — UI must redirect to /setup. */
   setup_required: boolean;
@@ -276,6 +277,7 @@ interface RawSetupStatus {
   enterprise_login?: boolean;
   enterprise_center?: boolean;
   enterprise_authority_url?: string | null;
+  enterprise_login_url?: string | null;
   enterprise_local_login?: boolean;
   setup_required: boolean;
   wizard_password_required?: boolean;
@@ -348,6 +350,7 @@ export const authApi = {
           enterprise_login: raw.enterprise_login,
           enterprise_center: raw.enterprise_center,
           enterprise_authority_url: raw.enterprise_authority_url,
+          enterprise_login_url: raw.enterprise_login_url,
           enterprise_local_login: raw.enterprise_local_login,
           setup_required: raw.setup_required,
           setup_done: !raw.setup_required,

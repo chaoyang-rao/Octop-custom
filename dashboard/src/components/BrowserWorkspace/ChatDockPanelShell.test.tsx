@@ -22,23 +22,25 @@ function renderShell(
 }
 
 describe("ChatDockPanelShell chrome inset", () => {
-  it("leaves right-dock and popup toolbars clear with window controls on the left", () => {
+  it("reserves space for Windows controls on right and popup toolbars", () => {
     const { container, rerender } = renderShell("right", "mac");
     expect(
       container.querySelector(`[${WINDOW_CONTROLS_SPACER_ATTR}]`),
     ).toBeNull();
 
-    rerender(
-      <DesktopChromeProvider value="windows">
-        <ChatDockPanelShell {...baseProps} mode="popup" />
-      </DesktopChromeProvider>,
-    );
-    expect(
-      container.querySelector(`[${WINDOW_CONTROLS_SPACER_ATTR}]`),
-    ).toBeNull();
+    for (const mode of ["right", "popup"] as const) {
+      rerender(
+        <DesktopChromeProvider value="windows">
+          <ChatDockPanelShell {...baseProps} mode={mode} />
+        </DesktopChromeProvider>,
+      );
+      expect(
+        container.querySelector(`[${WINDOW_CONTROLS_SPACER_ATTR}]`),
+      ).toHaveStyle({ width: "132px" });
+    }
 
     rerender(
-      <DesktopChromeProvider value="mac">
+      <DesktopChromeProvider value="windows">
         <ChatDockPanelShell {...baseProps} mode="bottom" />
       </DesktopChromeProvider>,
     );

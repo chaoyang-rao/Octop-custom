@@ -76,8 +76,12 @@ func TestSplashHTMLHasFramelessWindowControls(t *testing.T) {
 			t.Fatalf("splash HTML missing %q", needle)
 		}
 	}
-	if !strings.Contains(cssRule(body, ".window-controls"), "left: 0") {
-		t.Fatal("splash window controls must sit at the top left")
+	if !strings.Contains(cssRule(body, `html[data-chrome="mac"] .ctrl-mac`), "left: 0") {
+		t.Fatal("macOS window controls must sit at the top left")
+	}
+	if !strings.Contains(cssRule(body, `html[data-chrome="windows"] .ctrl-win`), "right: 0") ||
+		strings.Contains(cssRule(body, ".window-controls"), "left:") {
+		t.Fatal("Windows window controls must sit at the top right")
 	}
 	if !strings.Contains(body, `data-chrome="mac"`) || !strings.Contains(body, `data-chrome="windows"`) {
 		t.Fatal("splash HTML must ship both mac and windows caption groups")
