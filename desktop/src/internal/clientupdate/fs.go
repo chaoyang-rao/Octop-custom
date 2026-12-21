@@ -54,6 +54,11 @@ func CopyTree(source, destination string, skip func(string) bool) error {
 		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 			return err
 		}
+		if cloned, err := cloneRegularFile(path, target, info.Mode().Perm()); err != nil {
+			return err
+		} else if cloned {
+			return nil
+		}
 		input, err := os.Open(path)
 		if err != nil {
 			return err
@@ -73,8 +78,8 @@ func CopyTree(source, destination string, skip func(string) bool) error {
 }
 
 func DataExcluded(relative string) bool {
-	name := strings.Split(filepath.ToSlash(relative), "/")[0]
-	switch name {
+	parts := strings.Split(filepath.ToSlash(relative), "/")
+	switch parts[0] {
 	case "client-updates",
 		"backups",
 		"customization-backups",
@@ -87,9 +92,19 @@ func DataExcluded(relative string) bool {
 		"chrome-devtools-profiles",
 		"task-worktrees":
 		return true
-	default:
-		return false
 	}
+	for _, part := range parts {
+		switch part {
+		case "__pycache__",
+			".pytest_cache",
+			".mypy_cache",
+			".ruff_cache",
+			".DS_Store",
+			"Thumbs.db":
+			return true
+		}
+	}
+	return false
 }
 
 func RestoreData(snapshot, home string) error {

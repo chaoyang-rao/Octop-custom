@@ -104,6 +104,7 @@ func (a *App) StartClientUpdate(identifier string) error {
 		}
 	}()
 	directory, _ := clientupdate.JobDir(octopHome(), identifier)
+	_ = clientupdate.CleanupJobs(octopHome(), clientupdate.CleanupOptions{KeepJobID: identifier})
 	helper := filepath.Join(directory, filepath.Base(clientupdate.Helper(root, job.Platform)))
 	content, err := os.ReadFile(clientupdate.Helper(root, job.Platform))
 	if err != nil {
@@ -212,7 +213,11 @@ func (a *App) completeManagedCandidate(base string) error {
 			return readErr
 		}
 		if current.Phase == "accepted" && clientUpdateReleased(base, build.Version) {
+			acceptedID := current.ID
 			managedClientUpdateID = ""
+			go func() {
+				_ = clientupdate.CleanupJobs(octopHome(), clientupdate.CleanupOptions{KeepJobID: acceptedID})
+			}()
 			return nil
 		}
 		if current.Phase == "rolling_back" || current.Phase == "rolled_back" || current.Phase == "failed" {
@@ -272,6 +277,9 @@ func initializeClientUpdater() bool {
 	}
 	data, err := os.ReadFile(filepath.Join(octopHome(), "client-updates", "active.json"))
 	if err != nil {
+		go func() {
+			_ = clientupdate.CleanupJobs(octopHome(), clientupdate.CleanupOptions{})
+		}()
 		return true
 	}
 	var active struct {
@@ -286,6 +294,9 @@ func initializeClientUpdater() bool {
 		return true
 	}
 	if job.Phase == "accepted" || job.Phase == "rolled_back" || job.Phase == "cancelled" || (job.Phase == "failed" && (job.ErrorCode == nil || *job.ErrorCode != "CLIENT_UPDATE_RECOVERY_REQUIRED")) {
+		go func() {
+			_ = clientupdate.CleanupJobs(octopHome(), clientupdate.CleanupOptions{})
+		}()
 		return true
 	}
 	if clientupdate.ProcessAlive(active.PID) {

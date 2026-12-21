@@ -38,6 +38,127 @@ from octop.infra.tasks.conversations import conversation_statuses
 from octop.infra.users.identity import User
 
 NAMESPACE = "client-updates"
+_JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_DEFAULT_MAX_RETAINED_JOBS = 1
+_DEFAULT_MAX_JOB_AGE_SECONDS = 7 * 24 * 3600
+_ORPHAN_JOB_GRACE_SECONDS = 3600
+_TERMINAL_CLEANUP_PHASES = frozenset({"accepted", "rolled_back", "cancelled"})
+_HELPER_BINARY_NAMES = (
+    "client-updater",
+    "client-updater.exe",
+    "Dora-updater",
+    "Dora-updater.exe",
+)
+
+
+def _process_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = getattr(ctypes, "windll", None)
+        if kernel32 is None:
+            return False
+        handle = kernel32.kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_uint32()
+            if not kernel32.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return bool(code.value == 259)
+        finally:
+            kernel32.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _is_terminal_cleanup_phase(phase: Any, error_code: Any) -> bool:
+    if phase in _TERMINAL_CLEANUP_PHASES:
+        return True
+    return bool(phase == "failed" and error_code != "CLIENT_UPDATE_RECOVERY_REQUIRED")
+
+
+def _remove_tree_best_effort(target: Path) -> bool:
+    try:
+        shutil.rmtree(target)
+        return True
+    except FileNotFoundError:
+        return True
+    except PermissionError:
+        pass
+    except OSError:
+        return False
+    for current_root, dir_names, file_names in os.walk(target, followlinks=False):
+        root_path = Path(current_root)
+        with contextlib.suppress(OSError):
+            if not root_path.is_symlink():
+                os.chmod(root_path, root_path.stat().st_mode | 0o700)
+        for name in (*dir_names, *file_names):
+            child = root_path / name
+            with contextlib.suppress(OSError):
+                if child.is_symlink():
+                    continue
+                mode = child.lstat().st_mode
+                os.chmod(child, mode | (0o700 if child.is_dir() else 0o600))
+    try:
+        shutil.rmtree(target)
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def _trim_terminal_job_dir(directory: Path) -> tuple[bool, int]:
+    trimmed = False
+    errors = 0
+    for name in ("payload.zip", "payload.part", *_HELPER_BINARY_NAMES):
+        path = directory / name
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            errors += 1
+            continue
+        try:
+            path.unlink()
+            trimmed = True
+        except FileNotFoundError:
+            continue
+        except OSError:
+            errors += 1
+    backup = directory / "backup"
+    try:
+        backup_info = backup.lstat()
+    except FileNotFoundError:
+        backup_info = None
+    except OSError:
+        backup_info = None
+        errors += 1
+    if backup_info is not None:
+        if backup.is_symlink():
+            try:
+                backup.unlink()
+                trimmed = True
+            except FileNotFoundError:
+                pass
+            except OSError:
+                errors += 1
+        elif _remove_tree_best_effort(backup):
+            trimmed = True
+        else:
+            errors += 1
+    return trimmed, errors
 
 
 def host_platform() -> Platform | None:
@@ -156,6 +277,151 @@ class ClientUpdateNode:
             if self.settings.compare_and_set(self._key(user_id), raw, canonical(state).decode()):
                 return state
         raise failure(ErrorCode.CLIENT_UPDATE_CONFLICT)
+
+    def cleanup_jobs(
+        self,
+        *,
+        keep_job_id: str | None = None,
+        max_retained: int = _DEFAULT_MAX_RETAINED_JOBS,
+        max_age_seconds: float = _DEFAULT_MAX_JOB_AGE_SECONDS,
+        now: float | None = None,
+    ) -> dict[str, int]:
+        """Reclaim terminal job artifacts and expired job directories safely."""
+        report = {"trimmed": 0, "removed": 0, "errors": 0}
+        now_ts = time.time() if now is None else now
+        keep_limit = max_retained if max_retained > 0 else _DEFAULT_MAX_RETAINED_JOBS
+        max_age = max_age_seconds if max_age_seconds > 0 else _DEFAULT_MAX_JOB_AGE_SECONDS
+        jobs_dir = self.root / "jobs"
+        for directory in (self.root, jobs_dir):
+            try:
+                directory.lstat()
+            except FileNotFoundError:
+                return report
+            except OSError:
+                report["errors"] += 1
+                return report
+            if directory.is_symlink() or not directory.is_dir():
+                return report
+
+        protected_ids: set[str] = set()
+        if keep_job_id and _JOB_ID_RE.fullmatch(keep_job_id):
+            protected_ids.add(keep_job_id)
+        for identifier, task in self._downloads.items():
+            if not task.done() and _JOB_ID_RE.fullmatch(identifier):
+                protected_ids.add(identifier)
+        if self._lease and _JOB_ID_RE.fullmatch(self._lease[0]):
+            protected_ids.add(self._lease[0])
+        pending_env = os.environ.get("OCTOP_CLIENT_UPDATE_PENDING", "")
+        if _JOB_ID_RE.fullmatch(pending_env):
+            protected_ids.add(pending_env)
+
+        active_job_id: str | None = None
+        active_helper_alive = False
+        active_unreadable = False
+        active_path = self.root / "active.json"
+        try:
+            active_stat = active_path.lstat()
+        except FileNotFoundError:
+            active_stat = None
+        except OSError:
+            active_stat = None
+            active_unreadable = True
+        if active_stat is not None:
+            if (
+                active_path.is_symlink()
+                or not active_path.is_file()
+                or active_stat.st_size > 1_000_000
+            ):
+                active_unreadable = True
+            else:
+                try:
+                    active_data = json.loads(active_path.read_text(encoding="utf-8"))
+                    candidate_id = (
+                        active_data.get("job_id") if isinstance(active_data, dict) else None
+                    )
+                    if isinstance(candidate_id, str) and _JOB_ID_RE.fullmatch(candidate_id):
+                        active_job_id = candidate_id
+                        helper_pid = active_data.get("helper_pid")
+                        if (
+                            isinstance(helper_pid, int)
+                            and not isinstance(helper_pid, bool)
+                            and _process_alive(helper_pid)
+                        ):
+                            active_helper_alive = True
+                    else:
+                        active_unreadable = True
+                except (OSError, ValueError):
+                    active_unreadable = True
+
+        try:
+            entries = list(jobs_dir.iterdir())
+        except OSError:
+            report["errors"] += 1
+            return report
+
+        terminal: list[tuple[float, str, Path, bool]] = []
+        for entry in entries:
+            name = entry.name
+            if not _JOB_ID_RE.fullmatch(name):
+                continue
+            try:
+                entry_stat = entry.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                report["errors"] += 1
+                continue
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if name == active_job_id and active_helper_alive:
+                continue
+            is_protected = name == active_job_id or name in protected_ids
+            job_file = entry / "job.json"
+            try:
+                job_stat = job_file.lstat()
+            except FileNotFoundError:
+                if (
+                    not is_protected
+                    and not active_unreadable
+                    and now_ts - entry_stat.st_mtime >= _ORPHAN_JOB_GRACE_SECONDS
+                ):
+                    if _remove_tree_best_effort(entry):
+                        report["removed"] += 1
+                    else:
+                        report["errors"] += 1
+                continue
+            except OSError:
+                report["errors"] += 1
+                continue
+            if job_file.is_symlink() or not job_file.is_file() or job_stat.st_size > 1_000_000:
+                continue
+            try:
+                meta = json.loads(job_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(meta, dict) or meta.get("id") != name:
+                continue
+            if not _is_terminal_cleanup_phase(meta.get("phase"), meta.get("error_code")):
+                continue
+            terminal.append((job_stat.st_mtime, name, entry, is_protected))
+
+        terminal.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        retained = sum(1 for _, _, _, is_protected in terminal if is_protected)
+        for mtime, _, entry, is_protected in terminal:
+            keep = is_protected
+            if not keep and now_ts - mtime <= max_age and retained < keep_limit:
+                keep = True
+                retained += 1
+            if keep:
+                trimmed, err_count = _trim_terminal_job_dir(entry)
+                report["errors"] += err_count
+                if trimmed:
+                    report["trimmed"] += 1
+            elif _remove_tree_best_effort(entry):
+                report["removed"] += 1
+            else:
+                report["errors"] += 1
+        return report
 
     def _directory(self, identifier: str) -> Path:
         if not re.fullmatch(r"[0-9a-f]{32}", identifier):
@@ -353,6 +619,7 @@ class ClientUpdateNode:
             ):
                 raise failure(ErrorCode.CLIENT_UPDATE_CONFLICT)
             package = next(item for item in release.packages if item.platform == self.platform)
+            await asyncio.to_thread(self.cleanup_jobs)
             if (
                 await asyncio.to_thread(shutil.disk_usage, self.server.paths.root)
             ).free < package.size * 3:
@@ -688,12 +955,12 @@ class ClientUpdateNode:
                 self.release_install()
             if self._pending:
                 with contextlib.suppress(OSError, ValueError, KeyError, OctopError):
-                    value = await asyncio.to_thread(
-                        self._job, os.environ["OCTOP_CLIENT_UPDATE_PENDING"]
-                    )
+                    pending_id = os.environ["OCTOP_CLIENT_UPDATE_PENDING"]
+                    value = await asyncio.to_thread(self._job, pending_id)
                     if value["phase"] == "accepted":
                         await self.server.resume_after_client_update()
                         self._pending = False
+                        await asyncio.to_thread(self.cleanup_jobs, keep_job_id=pending_id)
             if self.supported and not self.pending_activation():
                 users = await asyncio.to_thread(self.server.services.user_repo.list)
                 for row in users:
@@ -705,11 +972,10 @@ class ClientUpdateNode:
                         continue
                     with contextlib.suppress(OctopError, ValueError, OSError, KeyError):
                         state, release = await self._fetch(user)
-                        job = (
-                            await asyncio.to_thread(self._job, state["job_id"])
-                            if state["job_id"]
-                            else None
-                        )
+                        job = None
+                        if state["job_id"]:
+                            with contextlib.suppress(OSError, ValueError, KeyError, OctopError):
+                                job = await asyncio.to_thread(self._job, state["job_id"])
                         if (
                             release
                             and (job is None or _previous_job(job, release))

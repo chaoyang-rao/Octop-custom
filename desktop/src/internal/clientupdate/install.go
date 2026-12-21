@@ -78,6 +78,10 @@ func (installer *Installer) Install(ctx context.Context) error {
 	if err = waitGone(backendContext, job.OldBackendPID); err != nil {
 		return err
 	}
+	_ = CleanupJobs(job.DataRoot, CleanupOptions{
+		KeepJobID:    job.ID,
+		CurrentJobID: job.ID,
+	})
 	programSize, err := TreeSize(job.AppRoot, nil)
 	if err != nil {
 		return err
@@ -173,7 +177,15 @@ func (installer *Installer) Install(ctx context.Context) error {
 				return errors.New("candidate readiness mismatch")
 			}
 			installer.Job = current
-			return installer.phase("accepted")
+			if err := installer.phase("accepted"); err != nil {
+				return err
+			}
+			_ = removeTreeBestEffort(stage)
+			_ = CleanupJobs(job.DataRoot, CleanupOptions{
+				KeepJobID:    job.ID,
+				CurrentJobID: job.ID,
+			})
+			return nil
 		}
 		if !ProcessAlive(pid) {
 			return errors.New("candidate exited before readiness")

@@ -477,3 +477,193 @@ async def test_new_release_does_not_display_the_last_job_progress(node, phase):
     status = await node.manager.status(node.user)
     assert status["available"] and status["job"] is None
     assert node.manager._job(value["id"])["phase"] == phase
+
+
+def _seed_cleanup_job(
+    manager: ClientUpdateNode,
+    identifier: str,
+    phase: str,
+    *,
+    error_code: str | None = None,
+    age_seconds: float = 60.0,
+    now: float = 1_800_000_000.0,
+) -> Path:
+    import json
+    import os
+
+    directory = manager.root / "jobs" / identifier
+    directory.mkdir(parents=True, exist_ok=True)
+    job_file = directory / "job.json"
+    job_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "id": identifier,
+                "phase": phase,
+                "error_code": error_code,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (directory / "payload.zip").write_bytes(b"zip")
+    (directory / "payload.part").write_bytes(b"part")
+    (directory / "client-updater").write_bytes(b"bin")
+    backup = directory / "backup" / "data"
+    backup.mkdir(parents=True, exist_ok=True)
+    (backup / "octop.db").write_bytes(b"db")
+    mtime = now - age_seconds
+    os.utime(job_file, (mtime, mtime))
+    return directory
+
+
+def test_cleanup_jobs_trims_accepted_prunes_old_and_skips_active_and_non_terminal(
+    node, monkeypatch
+):
+    import json
+
+    now = 1_800_000_000.0
+    live_pid = 424242
+    monkeypatch.setattr(
+        "octop.infra.client_updates.node._process_alive", lambda pid: pid == live_pid
+    )
+    active_id = "1" * 32
+    newest_terminal_id = "2" * 32
+    older_terminal_id = "3" * 32
+    expired_terminal_id = "4" * 32
+    waiting_id = "5" * 32
+    recovery_id = "6" * 32
+
+    active_dir = _seed_cleanup_job(
+        node.manager, active_id, "accepted", age_seconds=9 * 86400, now=now
+    )
+    newest_dir = _seed_cleanup_job(
+        node.manager, newest_terminal_id, "accepted", age_seconds=600, now=now
+    )
+    older_dir = _seed_cleanup_job(
+        node.manager, older_terminal_id, "rolled_back", age_seconds=3600, now=now
+    )
+    expired_dir = _seed_cleanup_job(
+        node.manager, expired_terminal_id, "cancelled", age_seconds=10 * 86400, now=now
+    )
+    waiting_dir = _seed_cleanup_job(
+        node.manager, waiting_id, "waiting_idle", age_seconds=12 * 86400, now=now
+    )
+    recovery_dir = _seed_cleanup_job(
+        node.manager,
+        recovery_id,
+        "failed",
+        error_code="CLIENT_UPDATE_RECOVERY_REQUIRED",
+        age_seconds=12 * 86400,
+        now=now,
+    )
+    (node.manager.root / "active.json").write_text(
+        json.dumps({"job_id": active_id, "helper_pid": live_pid}),
+        encoding="utf-8",
+    )
+
+    report = node.manager.cleanup_jobs(now=now)
+    assert report == {"trimmed": 1, "removed": 2, "errors": 0}
+    # Active job with live helper is completely untouched.
+    assert (active_dir / "payload.zip").exists()
+    assert (active_dir / "backup" / "data" / "octop.db").exists()
+    # Newest terminal job keeps job.json and drops payload.zip / backup / helper.
+    assert (newest_dir / "job.json").exists()
+    assert not (newest_dir / "payload.zip").exists()
+    assert not (newest_dir / "backup").exists()
+    assert not (newest_dir / "client-updater").exists()
+    # Excess older and >7d terminal jobs are completely deleted.
+    assert not older_dir.exists()
+    assert not expired_dir.exists()
+    # Non-terminal and recovery-required jobs are strictly untouched.
+    assert (waiting_dir / "payload.zip").exists()
+    assert (recovery_dir / "backup" / "data" / "octop.db").exists()
+
+
+async def test_download_runs_cleanup_before_starting_new_job_and_ignores_cleanup_errors(
+    node, monkeypatch
+):
+    import json
+    import os
+
+    now = 1_800_000_000.0
+    monkeypatch.setattr("octop.infra.client_updates.node.time.time", lambda: now)
+    monkeypatch.setattr("octop.infra.client_updates.node._process_alive", lambda _: False)
+    active_id = "a" * 32
+    old_id = "b" * 32
+    active_dir = _seed_cleanup_job(node.manager, active_id, "accepted", age_seconds=300, now=now)
+    old_dir = _seed_cleanup_job(node.manager, old_id, "accepted", age_seconds=3600, now=now)
+    (node.manager.root / "active.json").write_text(
+        json.dumps({"job_id": active_id, "helper_pid": 99999}),
+        encoding="utf-8",
+    )
+
+    async def noop_download(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(node.manager, "_download", noop_download)
+    status = await node.manager.download(node.user)
+    assert status["job"] is not None
+    # Active accepted job was trimmed (job.json kept) and older accepted job was deleted.
+    assert (active_dir / "job.json").exists()
+    assert not (active_dir / "payload.zip").exists()
+    assert not (active_dir / "backup").exists()
+    assert not old_dir.exists()
+    await asyncio.gather(*node.manager._downloads.values())
+
+    # Permission error during cleanup must not block cleanup_jobs or a subsequent download.
+    if os.name != "nt" and os.geteuid() != 0:
+        stale_dir = _seed_cleanup_job(
+            node.manager, "c" * 32, "cancelled", age_seconds=10 * 86400, now=now
+        )
+        jobs_dir = node.manager.root / "jobs"
+        os.chmod(jobs_dir, 0o500)
+        try:
+            err_report = node.manager.cleanup_jobs(now=now)
+            assert err_report["errors"] >= 1
+            assert stale_dir.exists()
+        finally:
+            os.chmod(jobs_dir, 0o700)
+
+
+async def test_pending_accepted_transition_triggers_cleanup_without_blocking_resume(
+    node, monkeypatch
+):
+    import json
+
+    now = 1_800_000_000.0
+    monkeypatch.setattr("octop.infra.client_updates.node.time.time", lambda: now)
+    monkeypatch.setattr("octop.infra.client_updates.node._process_alive", lambda _: False)
+    pending_id = "d" * 32
+    old_id = "e" * 32
+    pending_dir = _seed_cleanup_job(node.manager, pending_id, "accepted", age_seconds=10, now=now)
+    old_dir = _seed_cleanup_job(node.manager, old_id, "accepted", age_seconds=3600, now=now)
+    (node.manager.root / "active.json").write_text(
+        json.dumps({"job_id": pending_id, "helper_pid": 99999}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OCTOP_CLIENT_UPDATE_PENDING", pending_id)
+    node.manager._pending = True
+    resumed = asyncio.Event()
+
+    async def resume() -> None:
+        resumed.set()
+
+    node.server.resume_after_client_update = resume
+    monkeypatch.delenv("OCTOP_DESKTOP_PROGRAM_ROOT", raising=False)
+    task = asyncio.create_task(node.manager._run())
+    try:
+        await asyncio.wait_for(resumed.wait(), timeout=2.0)
+        # Allow cleanup_jobs call right after resume_after_client_update to complete.
+        for _ in range(20):
+            if not old_dir.exists() and not (pending_dir / "payload.zip").exists():
+                break
+            await asyncio.sleep(0.05)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert not node.manager.pending_activation()
+    assert (pending_dir / "job.json").exists()
+    assert not (pending_dir / "payload.zip").exists()
+    assert not (pending_dir / "backup").exists()
+    assert not old_dir.exists()
