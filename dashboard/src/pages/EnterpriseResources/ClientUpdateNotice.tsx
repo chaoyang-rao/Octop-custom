@@ -8,7 +8,8 @@ import {
 } from "../../api/modules/clientUpdates";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { isDesktopShell } from "../../utils/desktopChrome";
-import { apiErrorMessage } from "../../utils/apiError";
+import { apiErrorMessage, parseApiError } from "../../utils/apiError";
+import { isNetworkFetchError } from "../../utils/networkError";
 import { hasQueuedChatMessages } from "../Chat/hooks/useChatMessageQueue";
 
 export default function ClientUpdateNotice() {
@@ -23,19 +24,45 @@ export default function ClientUpdateNotice() {
   const [scheduled, setScheduled] = useState(false);
   const [confirmImmediate, setConfirmImmediate] = useState(false);
   const installing = useRef(false);
+  const lastAttempt = useRef<ClientUpdateStatus | null>(null);
   const startingDownload = useRef(false);
   const readGeneration = useRef(0);
   const owner = useRef(user?.id);
   const consentOwner = useRef<number | undefined>();
-  owner.current = user?.id;
+  const consentJob = useRef<string | null>(null);
+  const storageKey = "octop:idle-install:" + userId;
+  owner.current = userId;
+  const schedule = useCallback(
+    (id: string | null) => {
+      lastAttempt.current = null;
+      consentOwner.current = id ? userId : undefined;
+      consentJob.current = id;
+      setScheduled(!!id);
+      try {
+        if (id) localStorage.setItem(storageKey, id);
+        else localStorage.removeItem(storageKey);
+      } catch {
+        /* Keep in-memory consent if storage is unavailable. */
+      }
+    },
+    [userId, storageKey],
+  );
   useEffect(() => {
     readGeneration.current += 1;
-    setScheduled(false);
+    let pending: string | null = null;
+    try {
+      if (userId) pending = localStorage.getItem(storageKey);
+    } catch {
+      /* A fresh session requires explicit consent. */
+    }
+    consentOwner.current = pending ? userId : undefined;
+    consentJob.current = pending;
+    setScheduled(!!pending);
     setState(null);
     setDismissed(null);
     setOpen(false);
     setConfirmImmediate(false);
-  }, [user?.id]);
+  }, [userId, storageKey]);
   const load = useCallback(async () => {
     if (!isDesktopShell() || startingDownload.current) return;
     const identity = owner.current;
@@ -89,9 +116,11 @@ export default function ClientUpdateNotice() {
     async (id: string, interrupt = false) => {
       if (installing.current) return;
       if (!interrupt && hasQueuedChatMessages()) {
-        setScheduled(true);
+        schedule(id);
         return;
       }
+      const identity = owner.current;
+      const automatic = !interrupt && consentJob.current === id;
       installing.current = true;
       setWorking(true);
       setError("");
@@ -99,6 +128,16 @@ export default function ClientUpdateNotice() {
         const ready = interrupt
           ? await clientUpdatesApi.prepare(id, true)
           : await clientUpdatesApi.prepare(id);
+        if (
+          identity !== owner.current ||
+          (automatic && consentJob.current !== id)
+        ) {
+          await clientUpdatesApi.abort(id);
+          installing.current = false;
+          setWorking(false);
+          return;
+        }
+        schedule(null);
         try {
           await installNativeClientUpdate(ready.job_id);
         } catch (err) {
@@ -106,14 +145,26 @@ export default function ClientUpdateNotice() {
           throw err;
         }
       } catch (err) {
-        setScheduled(false);
         installing.current = false;
-        setError(apiErrorMessage(err, t("clientUpdates.failed"), t));
         setWorking(false);
+        if (identity !== owner.current) return;
+        const code = parseApiError(err)?.code;
+        if (
+          automatic &&
+          consentJob.current === id &&
+          (code === "CLIENT_UPDATE_BUSY" ||
+            code === "ENTERPRISE_UNAVAILABLE" ||
+            isNetworkFetchError(err))
+        ) {
+          // The next status poll will retry after the server becomes idle.
+          return;
+        }
+        schedule(null);
+        setError(apiErrorMessage(err, t("clientUpdates.failed"), t));
         await load();
       }
     },
-    [load, t],
+    [load, schedule, t],
   );
   useEffect(() => {
     if (
@@ -123,7 +174,11 @@ export default function ClientUpdateNotice() {
     )
       return;
     if (
+      lastAttempt.current === state ||
+      installing.current ||
       consentOwner.current !== owner.current ||
+      consentJob.current !== state.job.id ||
+      state.error_code ||
       confirmImmediate ||
       state.busy ||
       hasQueuedChatMessages() ||
@@ -131,7 +186,7 @@ export default function ClientUpdateNotice() {
       !state.available
     )
       return;
-    setScheduled(false);
+    lastAttempt.current = state;
     void install(state.job.id);
   }, [state, scheduled, confirmImmediate, install]);
   async function download() {
@@ -150,13 +205,14 @@ export default function ClientUpdateNotice() {
       // Discard reads started while the new job was being created, including
       // late replies describing the previous accepted installation.
       readGeneration.current += 1;
+      if (consentOwner.current === identity) schedule(next.job?.id ?? null);
       setState(next);
       setOpen(true);
     } catch (err) {
       if (identity !== owner.current || generation !== readGeneration.current)
         return;
       readGeneration.current += 1;
-      setScheduled(false);
+      schedule(null);
       setError(apiErrorMessage(err, t("clientUpdates.failed"), t));
     } finally {
       startingDownload.current = false;
@@ -164,23 +220,30 @@ export default function ClientUpdateNotice() {
     }
   }
   useEffect(() => {
-    if (startingDownload.current) return;
     if (
-      state &&
-      (!state.available ||
-        (state.job && state.job.target_version !== state.version) ||
-        (state.job &&
-          ["failed", "rolled_back", "cancelled", "accepted"].includes(
-            state.job.phase,
-          )))
+      startingDownload.current ||
+      !state ||
+      !scheduled ||
+      state.error_code === "ENTERPRISE_UNAVAILABLE"
     )
-      setScheduled(false);
-  }, [state]);
+      return;
+    if (
+      !state.available ||
+      !state.job ||
+      state.job.id !== consentJob.current ||
+      state.job.target_version !== state.version ||
+      ["failed", "rolled_back", "cancelled", "accepted"].includes(
+        state.job.phase,
+      )
+    )
+      schedule(null);
+  }, [state, scheduled, schedule]);
   if (!state?.supported) return null;
   const job = state.job;
   const downloaded =
     !!job && ["downloaded", "waiting_idle"].includes(job.phase);
-  const superseded = downloaded && job.target_version !== state.version;
+  const superseded =
+    downloaded && !!state.version && job.target_version !== state.version;
   const applying =
     installing.current ||
     (!!job &&
@@ -280,6 +343,14 @@ export default function ClientUpdateNotice() {
               message={t("clientUpdates.downloadSuperseded")}
             />
           )}
+          {state.error_code && (
+            <Alert
+              type="warning"
+              message={t(`apiErrors.${state.error_code}`, {
+                defaultValue: t("clientUpdates.failed"),
+              })}
+            />
+          )}
           {error && <Alert role="alert" type="error" message={error} />}
           {job?.error_code && (
             <Alert
@@ -298,7 +369,7 @@ export default function ClientUpdateNotice() {
               </Typography.Text>
               <Progress
                 percent={Math.min(
-                  100,
+                  job.phase === "downloading" ? 99 : 100,
                   Math.round(
                     (job.downloaded_bytes / Math.max(1, job.total_bytes)) * 100,
                   ),
@@ -320,7 +391,7 @@ export default function ClientUpdateNotice() {
           )}
           <Space wrap>
             {scheduled && (
-              <Button onClick={() => setScheduled(false)}>
+              <Button onClick={() => schedule(null)}>
                 {t("clientUpdates.cancelScheduled")}
               </Button>
             )}
@@ -345,8 +416,7 @@ export default function ClientUpdateNotice() {
                   loading={working}
                   disabled={!state.available || scheduled}
                   onClick={() => {
-                    consentOwner.current = owner.current;
-                    setScheduled(true);
+                    schedule(job.id);
                   }}
                 >
                   {t(
@@ -367,7 +437,7 @@ export default function ClientUpdateNotice() {
             {job?.phase === "downloading" && (
               <Button
                 onClick={() => {
-                  setScheduled(false);
+                  schedule(null);
                   void clientUpdatesApi
                     .cancel(job.id)
                     .then(setState)
@@ -395,7 +465,7 @@ export default function ClientUpdateNotice() {
         onOk={() => {
           if (!job || working || applying) return;
           setConfirmImmediate(false);
-          setScheduled(false);
+          schedule(null);
           void install(job.id, true);
         }}
       >

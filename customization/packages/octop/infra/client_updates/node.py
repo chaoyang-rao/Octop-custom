@@ -63,6 +63,16 @@ def atomic_json(path: Path, value: Any) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _previous_job(job: dict[str, Any], release: ClientRelease) -> bool:
+    """Do not report a finished job for an older release as this download."""
+    return job.get("target_version") != release.version and job.get("phase") in {
+        "accepted",
+        "failed",
+        "rolled_back",
+        "cancelled",
+    }
+
+
 class ClientUpdateNode:
     def __init__(self, server: Any, *, native_platform: Platform | None = None) -> None:
         self.server = server
@@ -297,7 +307,9 @@ class ClientUpdateNode:
         if state["job_id"]:
             with contextlib.suppress(OSError, ValueError, KeyError, OctopError):
                 saved = await asyncio.to_thread(self._job, state["job_id"])
-                if saved["owner_user_id"] == user.id:
+                if saved["owner_user_id"] == user.id and not (
+                    available and release and _previous_job(saved, release)
+                ):
                     job = {
                         key: saved.get(key)
                         for key in (
@@ -492,9 +504,16 @@ class ClientUpdateNode:
                 await asyncio.to_thread(partial.unlink, missing_ok=True)
             if last_exc is not None:
                 raise last_exc
-            _, latest = await self._fetch(user)
-            if not latest or not latest.enabled or latest.revision != value["revision"]:
-                raise failure(ErrorCode.CLIENT_UPDATE_CONFLICT)
+            try:
+                _, latest = await self._fetch(user)
+            except OctopError as exc:
+                # The bytes already match the signed release. prepare_install
+                # must still fetch and authorize it again before native handoff.
+                if exc.code != ErrorCode.ENTERPRISE_UNAVAILABLE:
+                    raise
+            else:
+                if not latest or not latest.enabled or latest.revision != value["revision"]:
+                    raise failure(ErrorCode.CLIENT_UPDATE_CONFLICT)
             await asyncio.to_thread(partial.replace, directory / "payload.zip")
             value.update(phase="downloaded", downloaded_bytes=count, error_detail=None)
         except asyncio.CancelledError:
@@ -692,8 +711,8 @@ class ClientUpdateNode:
                             else None
                         )
                         if (
-                            job is None
-                            and release
+                            release
+                            and (job is None or _previous_job(job, release))
                             and release.enabled
                             and Version(release.version) > Version(self.native_version)
                         ):
