@@ -43,7 +43,7 @@ describe("desktopChrome", () => {
     ).toBe("mac");
   });
 
-  it("uses caption-button chrome on Windows and Linux", () => {
+  it("distinguishes Windows and Linux caption placement", () => {
     expect(
       resolveDesktopChromeStyle(
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0",
@@ -53,11 +53,11 @@ describe("desktopChrome", () => {
       resolveDesktopChromeStyle(
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
       ),
-    ).toBe("windows");
+    ).toBe("linux");
   });
 
-  it("keeps the trailing edge clear with window controls on the left", () => {
-    expect(WINDOW_CONTROLS_INSET).toEqual({ mac: 0, windows: 0 });
+  it("reserves the right edge for Windows caption buttons", () => {
+    expect(WINDOW_CONTROLS_INSET).toEqual({ mac: 0, linux: 0, windows: 150 });
     expect(titleRowEndPadding(32)).toContain("--window-controls-inset-end");
     expect(titleRowEndPadding(32)).toContain("32px");
     expect(CHROME_END_PAD_ATTR).toBe("data-octop-chrome-end-pad");
@@ -67,7 +67,8 @@ describe("desktopChrome", () => {
     expect(chromeEndPadValue(12)).toContain("--window-controls-inset-end");
     expect(chromeEndPadValue(12)).toContain("12px");
     expect(windowControlsEndSpacerPx("mac", true)).toBe(0);
-    expect(windowControlsEndSpacerPx("windows", true)).toBe(0);
+    expect(windowControlsEndSpacerPx("windows", true)).toBe(150);
+    expect(windowControlsEndSpacerPx("windows", false)).toBe(0);
     expect(
       windowControlsEndSpacerPx("mac", true, DOCK_WINDOW_CONTROLS_PAD_PX),
     ).toBe(0);
@@ -91,6 +92,13 @@ describe("desktopChrome", () => {
   });
 
   it("writes the inset token on <html> and can clear it", () => {
+    applyDesktopChrome("windows");
+    expect(
+      document.documentElement.style.getPropertyValue(
+        "--window-controls-inset-end",
+      ),
+    ).toBe("150px");
+
     applyDesktopChrome("mac");
     expect(document.documentElement.dataset.octopDesktopChrome).toBe("mac");
     expect(

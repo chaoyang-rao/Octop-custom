@@ -2,13 +2,14 @@ type DesktopWindow = Window & {
   _wails?: { invoke?: (message: string) => void };
 };
 
-export type DesktopChromeStyle = "mac" | "windows";
+export type DesktopChromeStyle = "mac" | "windows" | "linux";
 export type DesktopWindowAction = "minimise" | "toggle-maximise" | "close";
 
-// Native caption buttons occupy the leading rail, so the right edge is free.
+// Windows uses three 46px caption buttons and a 12px gap to page actions.
 export const WINDOW_CONTROLS_INSET: Record<DesktopChromeStyle, number> = {
   mac: 0,
-  windows: 0,
+  linux: 0,
+  windows: 3 * 46 + 12,
 };
 
 /** Right-edge overlay chrome (dock toolbar, etc.) to keep clear of caption buttons. */
@@ -57,6 +58,7 @@ export function resolveDesktopChromeStyle(
   userAgent = navigator.userAgent,
 ): DesktopChromeStyle {
   if (/Mac|iPhone|iPad/.test(userAgent)) return "mac";
+  if (/Linux/.test(userAgent)) return "linux";
   return "windows";
 }
 

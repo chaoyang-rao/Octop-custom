@@ -1,12 +1,11 @@
 .mac,
+.linux,
 .windows {
   position: fixed;
   top: 0;
-  left: 0;
   z-index: 10000;
   display: flex;
   align-items: center;
-  width: var(--fn-desktop-rail-width, 60px);
   height: var(--fn-chat-chrome-height, 40px);
   justify-content: center;
   flex-shrink: 0;
@@ -14,8 +13,19 @@
   -webkit-app-region: no-drag;
 }
 
+.mac,
+.linux {
+  left: 0;
+  width: var(--fn-desktop-rail-width, 60px);
+}
+
 .mac {
   gap: 5px;
+}
+
+.windows {
+  right: 0;
+  width: calc(var(--window-controls-inset-end, 150px) - 12px);
 }
 
 .light {

@@ -310,6 +310,106 @@ def connect_transport(monkeypatch, center):
     return requests
 
 
+_PRIMARY = "https://octop.yongdeshang.cn"
+_BACKUP = "https://120.79.0.171:18443"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed_step", [None, "/pairings", "/pairings/exchange", "/session"])
+async def test_company_login_uses_matching_browser_and_device_endpoints(
+    servers, monkeypatch, failed_step
+):
+    center_server = servers("center", OctopConfig(enterprise_center_enabled=True))
+    user = await employee(center_server)
+    center = EnterpriseCenter(center_server)
+    original_client = httpx.AsyncClient
+    connect_transport(monkeypatch, center)
+    request = original_client.request
+    attempts = []
+
+    async def send(client, method, url, **kwargs):
+        attempts.append(url)
+        if failed_step and url == _PRIMARY + enterprise.CENTER_PATH + failed_step:
+            if failed_step == "/pairings":
+                raise httpx.ConnectError("DNS unavailable")
+            return httpx.Response(524, request=httpx.Request(method, url))
+        return await request(client, method, url, **kwargs)
+
+    monkeypatch.setattr(original_client, "request", send)
+    node = servers("node", OctopConfig(enterprise_authority_url=_BACKUP))
+    client = client_for(node)
+    assert client.login_url == _PRIMARY
+    challenge = await client.begin("Laptop")
+    browser_origin = _BACKUP if failed_step == "/pairings" else _PRIMARY
+    assert challenge["verification_uri"].startswith(browser_origin + "/enterprise/approve?")
+    assert challenge["direct_login_uri"].startswith(
+        browser_origin + "/api/enterprise/feishu/start?"
+    )
+    await center.approve(user, challenge["user_code"])
+    result, local = await client.poll(challenge["login_id"])
+    assert result["status"] == "approved"
+    assert client._state(local.id)["authority"] == _BACKUP
+    expected = []
+    origin = _PRIMARY
+    for step in ("/pairings", "/pairings/exchange", "/session"):
+        expected.append(origin + enterprise.CENTER_PATH + step)
+        if step == failed_step:
+            origin = _BACKUP
+            expected.append(origin + enterprise.CENTER_PATH + step)
+    assert attempts == expected
+    # A new sign-in retries the primary and keeps the same local account.
+    attempts.clear()
+    failed_step = None
+    again = await EnterpriseClient(node).authorize(local)
+    assert again.id == local.id
+    assert attempts == [_PRIMARY + enterprise.CENTER_PATH + "/session"]
+    challenge = await client.begin("Laptop")
+    assert challenge["verification_uri"].startswith(_PRIMARY + "/")
+    await center.approve(user, challenge["user_code"])
+    _, same_user = await client.poll(challenge["login_id"])
+    assert same_user.id == local.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403, 429, 302, 502])
+async def test_login_does_not_retry_denials_redirects_or_rate_limits(servers, monkeypatch, status):
+    node = servers("node", OctopConfig(enterprise_authority_url=_BACKUP))
+    send = AsyncMock(
+        return_value=httpx.Response(
+            status,
+            request=httpx.Request("POST", _PRIMARY),
+            headers={"Location": "https://other.example"},
+        )
+    )
+    monkeypatch.setattr(httpx.AsyncClient, "request", send)
+    with pytest.raises(OctopError) as error:
+        await client_for(node).begin("Laptop")
+    assert error.value.code == (
+        ErrorCode.ENTERPRISE_ACCESS_DENIED
+        if status in {401, 403}
+        else ErrorCode.ENTERPRISE_UNAVAILABLE
+    )
+    assert send.await_count == (2 if status == 502 else 1)
+
+
+@pytest.mark.asyncio
+async def test_no_failover_for_custom_centers_or_non_login_operations(servers, monkeypatch):
+    other = servers("other", OctopConfig(enterprise_authority_url="https://other.example"))
+    node = servers("node", OctopConfig(enterprise_authority_url=_BACKUP))
+    send = AsyncMock(side_effect=httpx.ConnectTimeout("timeout"))
+    monkeypatch.setattr(httpx.AsyncClient, "request", send)
+    with pytest.raises(OctopError):
+        await client_for(other).begin("Laptop")
+    with pytest.raises(OctopError):
+        await client_for(node)._remote(
+            "POST", enterprise.CENTER_PATH + "/resources/board-templates/publish"
+        )
+    assert [call.args[1] for call in send.await_args_list] == [
+        "https://other.example/api/enterprise/pairings",
+        _BACKUP + "/api/enterprise/resources/board-templates/publish",
+    ]
+
+
 @pytest.fixture
 def clock(monkeypatch):
     value = SimpleNamespace(now=time.time(), mono=time.monotonic())

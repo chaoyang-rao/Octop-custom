@@ -9,6 +9,8 @@
         navigator.userAgent,
       )
         ? "mac"
+        : /Linux/.test(navigator.userAgent)
+        ? "linux"
         : "windows";
       if (new URLSearchParams(location.search).get("settings") === "1") {
         document.documentElement.dataset.mode = "settings";
@@ -57,7 +59,6 @@
       .window-controls {
         position: fixed;
         top: 0;
-        left: 0;
         z-index: 30;
         display: none;
         align-items: center;
@@ -65,8 +66,13 @@
         user-select: none;
         -webkit-app-region: no-drag;
       }
-      html[data-chrome="mac"] .ctrl-mac,
+      html[data-chrome="linux"] .ctrl-win,
+      html[data-chrome="mac"] .ctrl-mac {
+        left: 0;
+        display: flex;
+      }
       html[data-chrome="windows"] .ctrl-win {
+        right: 0;
         display: flex;
       }
       html[data-mode="settings"],

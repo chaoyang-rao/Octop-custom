@@ -187,7 +187,9 @@ export default function LoginPage() {
         if (cancelled) return;
         setConfigurationState("ready");
         if (status.enterprise_login && status.enterprise_authority_url) {
-          setEnterpriseAuthority(status.enterprise_authority_url);
+          setEnterpriseAuthority(
+            status.enterprise_login_url ?? status.enterprise_authority_url,
+          );
           setEnterpriseLocalLogin(status.enterprise_local_login === true);
           if (!localLink) return;
         }

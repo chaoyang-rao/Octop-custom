@@ -64,7 +64,7 @@ export default function DesktopWindowControls({
 
   return (
     <div
-      className={styles.windows}
+      className={styles[chrome]}
       data-octop-no-drag="true"
       aria-label={t("desktopChrome.group", "Window controls")}
     >

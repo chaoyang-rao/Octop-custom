@@ -36,6 +36,16 @@ FEISHU_DIRECT_DONE_PATH = CENTER_PATH + "/feishu/done"
 _SECRET_PURPOSE = "enterprise_identity_fernet"
 _CACHE_SECONDS = 30
 
+# The original authority keys existing identities, MCP grants and signed updates.
+# Only login traffic can use its second, explicitly trusted HTTPS endpoint.
+_COMPANY_AUTHORITY = "https://120.79.0.171:18443"
+_COMPANY_LOGIN = "https://octop.yongdeshang.cn"
+_LOGIN_PATHS = {
+    CENTER_PATH + suffix
+    for suffix in ("/pairings", "/pairings/exchange", "/session", "/session/revoke")
+}
+_GATEWAY_FAILURES = {502, 503, 504, 520, 521, 522, 523, 524, 525, 526}
+
 
 def local_machine_id(services: Any) -> str:
     """Stable per-installation machine identifier for device diagnostics (never blocks login)."""
@@ -274,6 +284,7 @@ class EnterpriseClient:
         config = server.services.config
         self.services = server.services
         self.authority = validate_server_url(config.enterprise_authority_url)
+        self.login_url = _COMPANY_LOGIN if self.authority == _COMPANY_AUTHORITY else self.authority
         if config.enterprise_center_enabled or config.bind_host not in {
             "127.0.0.1",
             "::1",
@@ -295,18 +306,43 @@ class EnterpriseClient:
         token: str | None = None,
         body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        _, data = await self._remote_with_origin(method, path, token=token, body=body)
+        return data
+
+    async def _remote_with_origin(
+        self,
+        method: str,
+        path: str,
+        *,
+        token: str | None = None,
+        body: dict[str, Any] | None = None,
+        use_backup: bool = False,
+    ) -> tuple[str, dict[str, Any]]:
+        origins: tuple[str, ...] = (self.authority,)
+        if path in _LOGIN_PATHS and self.login_url == _COMPANY_LOGIN:
+            origins = (_COMPANY_AUTHORITY,) if use_backup else (_COMPANY_LOGIN, _COMPANY_AUTHORITY)
         try:
             headers = {"Authorization": f"Bearer {token}"} if token else {}
             if path == CENTER_PATH + "/mcp/catalog":
                 headers["X-Octop-MCP-Protocols"] = "http,https"
                 headers["X-Octop-MCP-Gateway"] = "1"
             async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
-                response = await client.request(
-                    method,
-                    self.authority + path,
-                    headers=headers,
-                    json=body,
-                )
+                for origin in origins:
+                    can_retry = origin != origins[-1]
+                    try:
+                        response = await client.request(
+                            method,
+                            origin + path,
+                            headers=headers,
+                            json=body,
+                            timeout=httpx.Timeout(10, connect=3) if can_retry else 10,
+                        )
+                    except httpx.TransportError:
+                        if can_retry:
+                            continue
+                        raise
+                    if not can_retry or response.status_code not in _GATEWAY_FAILURES:
+                        break
             if response.status_code in {401, 403}:
                 raise enterprise_error(ErrorCode.ENTERPRISE_ACCESS_DENIED)
             if path.startswith(BOARD_TEMPLATES_PATH + "/"):
@@ -319,11 +355,11 @@ class EnterpriseClient:
                     raise enterprise_error(codes[response.status_code])
             response.raise_for_status()
             if response.status_code == 204:
-                return {}
+                return origin, {}
             result = response.json()
             if not isinstance(result, dict):
                 raise ValueError("invalid enterprise response")
-            return result
+            return origin, result
         except OctopError:
             raise
         except (httpx.HTTPError, ValueError):
@@ -344,7 +380,7 @@ class EnterpriseClient:
             and len(device_label) + len(host_label) + 3 <= 80
         ):
             device_label = f"{device_label} ({host_label})"
-        challenge = await self._remote(
+        origin, challenge = await self._remote_with_origin(
             "POST",
             CENTER_PATH + "/pairings",
             body={"name": device_label[:80], "machine_id": machine_id},
@@ -360,20 +396,21 @@ class EnterpriseClient:
         login_id = secrets.token_urlsafe(32)
         self._pending[login_id] = {
             "secret": credential,
+            "use_backup": origin != self.login_url,
             "expires_at": expires,
             "next_poll": 0.0,
             "binding_user_id": binding_user_id,
         }
         direct_path = challenge.get("direct_login_uri")
         direct_login_uri = (
-            self.authority + direct_path + "?" + urlencode({"code": code})
+            origin + direct_path + "?" + urlencode({"code": code})
             if isinstance(direct_path, str) and direct_path.startswith("/api/enterprise/")
             else None
         )
         return {
             "login_id": login_id,
             "user_code": code,
-            "verification_uri": self.authority + "/enterprise/approve?" + urlencode({"code": code}),
+            "verification_uri": origin + "/enterprise/approve?" + urlencode({"code": code}),
             **({"direct_login_uri": direct_login_uri} if direct_login_uri else {}),
             "expires_at": expires,
             "interval": 2,
@@ -443,21 +480,23 @@ class EnterpriseClient:
             row["next_poll"] = time.monotonic() + 2
             result = row.get("grant")
             if result is None:
-                result = await self._remote(
+                origin, result = await self._remote_with_origin(
                     "POST",
                     CENTER_PATH + "/pairings/exchange",
+                    use_backup=row["use_backup"],
                     body={"pairing_secret": row["secret"]},
                 )
+                row["use_backup"] = origin != self.login_url
             if result.get("status") == "pending":
                 return {"status": "pending"}, None
             token = result.get("access_token")
             if result.get("status") != "approved" or not isinstance(token, str):
                 raise enterprise_error(ErrorCode.ENTERPRISE_UNAVAILABLE)
             row["grant"] = result
-            profile = self._profile(
-                await self._remote("GET", CENTER_PATH + "/session", token=token),
-                row.get("company_subject"),
+            _, raw_profile = await self._remote_with_origin(
+                "GET", CENTER_PATH + "/session", token=token, use_backup=row["use_backup"]
             )
+            profile = self._profile(raw_profile, row.get("company_subject"))
             row["company_subject"] = profile["subject"]
             if row["binding_user_id"] is not None and not confirmed:
                 local_user = self.server.user_manager.get_by_id(row["binding_user_id"])

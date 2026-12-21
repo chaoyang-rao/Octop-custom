@@ -88,11 +88,15 @@ describe("login configuration discovery", () => {
     mocks.status.mockResolvedValue({
       setup_required: false,
       enterprise_login: true,
-      enterprise_authority_url: "https://company.example",
+      enterprise_authority_url: "https://120.79.0.171:18443",
+      enterprise_login_url: "https://octop.yongdeshang.cn",
     });
     renderLogin();
     expect(
       await screen.findByRole("button", { name: "enterprise.signIn" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("https://octop.yongdeshang.cn"),
     ).toBeInTheDocument();
     expect(mocks.oauth).not.toHaveBeenCalled();
     expect(screen.queryByPlaceholderText("login.username")).toBeNull();
