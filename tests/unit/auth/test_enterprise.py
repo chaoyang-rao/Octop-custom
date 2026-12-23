@@ -1026,3 +1026,68 @@ async def test_multi_device_enterprise_grants_dedup_same_machine_and_keep_others
         center.profile(g_a1["access_token"])
     assert center.profile(g_a2["access_token"])["display_name"] == user.label
     assert center.profile(g_b["access_token"])["display_name"] == user.label
+
+
+@pytest.mark.parametrize(
+    ("method", "suffix"),
+    [
+        ("GET", "/companion/inference/profile"),
+        ("GET", "/resources/catalog"),
+        ("GET", "/resources/bundles/" + "a" * 64),
+        ("GET", "/mcp/catalog"),
+        ("GET", "/client-updates/catalog?product=octop-desktop"),
+        ("POST", "/client-updates/report"),
+    ],
+)
+async def test_company_sync_retries_domain_without_changing_identity(
+    servers, monkeypatch, method, suffix
+):
+    client = client_for(servers("node", OctopConfig(enterprise_authority_url=_BACKUP)))
+    path = enterprise.CENTER_PATH + suffix
+    attempts = []
+
+    async def send(_, verb, url, **kwargs):
+        attempts.append(url)
+        assert verb == method
+        assert kwargs["headers"]["Authorization"] == "Bearer fixture"
+        if len(attempts) == 1:
+            raise httpx.ConnectTimeout("gateway unreachable")
+        return httpx.Response(200, request=httpx.Request(verb, url), json={"revision": 1})
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", send)
+    assert await client._remote_with_origin(method, path, token="fixture") == (
+        _PRIMARY,
+        {"revision": 1},
+    )
+    assert client.authority == _BACKUP
+    assert await client._remote_with_origin(method, path, token="fixture") == (
+        _BACKUP,
+        {"revision": 1},
+    )
+    assert attempts == [_BACKUP + path, _PRIMARY + path, _BACKUP + path]
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 302, 502])
+async def test_company_sync_retries_only_transient_gateway_responses(servers, monkeypatch, status):
+    client = client_for(servers("node", OctopConfig(enterprise_authority_url=_BACKUP)))
+    path = enterprise.CENTER_PATH + "/companion/inference/profile"
+    send = AsyncMock(
+        return_value=httpx.Response(status, request=httpx.Request("GET", _BACKUP + path))
+    )
+    monkeypatch.setattr(httpx.AsyncClient, "request", send)
+    with pytest.raises(OctopError):
+        await client._remote("GET", path)
+    assert send.await_count == (2 if status == 502 else 1)
+
+
+async def test_no_sync_fallback_for_other_authorities_or_inference_posts(servers, monkeypatch):
+    send = AsyncMock(side_effect=httpx.ConnectError("unavailable"))
+    monkeypatch.setattr(httpx.AsyncClient, "request", send)
+    for authority, method, path in [
+        ("https://other.example", "GET", "/companion/inference/profile"),
+        (_BACKUP, "POST", "/companion/inference/v1/chat/completions"),
+    ]:
+        client = client_for(servers(method, OctopConfig(enterprise_authority_url=authority)))
+        with pytest.raises(OctopError):
+            await client._remote(method, enterprise.CENTER_PATH + path)
+    assert send.await_count == 2

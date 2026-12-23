@@ -37,12 +37,21 @@ _SECRET_PURPOSE = "enterprise_identity_fernet"
 _CACHE_SECONDS = 30
 
 # The original authority keys existing identities, MCP grants and signed updates.
-# Only login traffic can use its second, explicitly trusted HTTPS endpoint.
+# Login prefers the domain. Company sync prefers the original endpoint.
 _COMPANY_AUTHORITY = "https://120.79.0.171:18443"
 _COMPANY_LOGIN = "https://octop.yongdeshang.cn"
 _LOGIN_PATHS = {
     CENTER_PATH + suffix
     for suffix in ("/pairings", "/pairings/exchange", "/session", "/session/revoke")
+}
+_SYNC_READ_PATHS = {
+    CENTER_PATH + suffix
+    for suffix in (
+        "/companion/inference/profile",
+        "/mcp/catalog",
+        "/resources/catalog",
+        "/client-updates/catalog",
+    )
 }
 _GATEWAY_FAILURES = {502, 503, 504, 520, 521, 522, 523, 524, 525, 526}
 
@@ -319,8 +328,21 @@ class EnterpriseClient:
         use_backup: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         origins: tuple[str, ...] = (self.authority,)
+        route = path.partition("?")[0]
         if path in _LOGIN_PATHS and self.login_url == _COMPANY_LOGIN:
             origins = (_COMPANY_AUTHORITY,) if use_backup else (_COMPANY_LOGIN, _COMPANY_AUTHORITY)
+        elif self.authority == _COMPANY_AUTHORITY and (
+            (
+                method == "GET"
+                and (
+                    route in _SYNC_READ_PATHS
+                    or route.startswith(CENTER_PATH + "/resources/bundles/")
+                )
+            )
+            # Device status is an upsert. Never replay inference or other writes.
+            or (method == "POST" and route == CENTER_PATH + "/client-updates/report")
+        ):
+            origins = (_COMPANY_AUTHORITY, _COMPANY_LOGIN)
         try:
             headers = {"Authorization": f"Bearer {token}"} if token else {}
             if path == CENTER_PATH + "/mcp/catalog":
