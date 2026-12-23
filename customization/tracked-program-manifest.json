@@ -769,7 +769,7 @@
     },
     {
       "path": "octop/api/routers/health.py",
-      "sha256": "296b56330c60c04cf99dce4838b3f17fb821b9cadeb3d26dc8db5c3f7860e287",
+      "sha256": "9c358ed02cc42f2d5f7e104cff584da6443b5f62fd97ff8bdd02294364bfefff",
       "upstream_program_sha256": "663f856556eb5222d6d5f5bf3e97ca96f1acb2d2584d47b6070877699a1f751b",
       "changed_from_saved_original": true
     },
@@ -10135,7 +10135,7 @@
     },
     {
       "path": "octop/infra/auth/enterprise.py",
-      "sha256": "bbb17924b8c97f2370301d26f0c6cf8e75e5cbea7a4490b8bde323818f2846a0",
+      "sha256": "dd04848ec0ec9c3485ceb738fa678f8d10152805d7f3b7d87b4b902bf02538ef",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
@@ -12079,7 +12079,7 @@
     },
     {
       "path": "octop/infra/enterprise_resources/inference_node.py",
-      "sha256": "8d54a0e5b266f5821c567e6fe05e3e4141b806243d6b5cde65507c9b71aa176e",
+      "sha256": "b70c31e7c34ab9933418781da8187581a75551d80c3cd01da3e8d5d19509c89e",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },

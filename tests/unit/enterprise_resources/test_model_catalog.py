@@ -361,7 +361,7 @@ async def test_background_catalogue_sync_waits_for_active_expert_then_retries(co
     client = SimpleNamespace(
         authority="https://company.example",
         _state=lambda _: {"token": "fixture-member-grant"},
-        _remote=AsyncMock(return_value=next_profile),
+        _remote_with_origin=AsyncMock(return_value=("https://company.example", next_profile)),
     )
     monkeypatch.setattr(inference_node, "client_for", lambda _: client)
     node.registry.is_agent_active = lambda _: True

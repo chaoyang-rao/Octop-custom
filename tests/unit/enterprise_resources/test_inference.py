@@ -446,7 +446,9 @@ async def test_regular_octop_provisions_company_models_and_preserves_personal_de
     client = SimpleNamespace(
         authority="https://company.example",
         _state=lambda uid: {"token": "fixture-personal-company-grant"},
-        _remote=AsyncMock(return_value=service.profile(company.alice)),
+        _remote_with_origin=AsyncMock(
+            return_value=("https://company.example", service.profile(company.alice))
+        ),
     )
     monkeypatch.setattr(inference_node, "client_for", lambda server: client)
     await BuiltinModels(node.server).ensure(node.user)
@@ -454,7 +456,7 @@ async def test_regular_octop_provisions_company_models_and_preserves_personal_de
     assert agents.get("automatic").default_model == f"词元内置-{node.user.id}/test-model"
     row = node.server.services.provider_repo.get_by_name(f"词元内置-{node.user.id}")
     assert row.api_key == "fixture-personal-company-grant"
-    client._remote.assert_awaited_once()
+    client._remote_with_origin.assert_awaited_once()
 
 
 async def test_resource_sync_recovers_models_after_failed_first_login(company, monkeypatch):
@@ -471,10 +473,10 @@ async def test_resource_sync_recovers_models_after_failed_first_login(company, m
     client = SimpleNamespace(
         authority="https://company.example",
         _state=lambda uid: {"token": "fixture-personal-company-grant"},
-        _remote=AsyncMock(
+        _remote_with_origin=AsyncMock(
             side_effect=[
                 OctopError.localized(ErrorCode.ENTERPRISE_UNAVAILABLE),
-                service.profile(company.alice),
+                ("https://octop.yongdeshang.cn", service.profile(company.alice)),
             ]
         ),
     )
@@ -491,6 +493,9 @@ async def test_resource_sync_recovers_models_after_failed_first_login(company, m
     await node.sync.sync(node.user)
     name = f"词元内置-{node.user.id}"
     assert node.server.services.provider_repo.get_by_name(name).enabled
+    assert node.server.services.provider_repo.get_by_name(name).base_url == (
+        "https://octop.yongdeshang.cn/api/enterprise/companion/inference/v1"
+    )
     assert agents.get("stranded").last_state == "running"
     assert node.server.services.settings_repo.get(f"companion.models.error.{node.user.id}") is None
     node.registry.on_provider_changed.assert_awaited_once_with(provider_name=name)
@@ -513,7 +518,9 @@ async def test_directory_failure_does_not_prevent_model_recovery(company, monkey
     client = SimpleNamespace(
         authority="https://company.example",
         _state=lambda uid: {"token": "fixture-personal-company-grant"},
-        _remote=AsyncMock(return_value=service.profile(company.alice)),
+        _remote_with_origin=AsyncMock(
+            return_value=("https://company.example", service.profile(company.alice))
+        ),
     )
     monkeypatch.setattr(inference_node, "client_for", lambda server: client)
     company.clients[id(node.server)].fetch_resource_catalog.side_effect = OctopError.localized(
@@ -534,7 +541,9 @@ async def test_model_failure_does_not_block_other_enterprise_resources(company, 
     client = SimpleNamespace(
         authority="https://company.example",
         _state=lambda uid: {"token": "fixture-personal-company-grant"},
-        _remote=AsyncMock(side_effect=OctopError.localized(ErrorCode.DORA_MODEL_UNAVAILABLE)),
+        _remote_with_origin=AsyncMock(
+            side_effect=OctopError.localized(ErrorCode.DORA_MODEL_UNAVAILABLE)
+        ),
     )
     monkeypatch.setattr(inference_node, "client_for", lambda server: client)
     result = await node.sync.sync(node.user)

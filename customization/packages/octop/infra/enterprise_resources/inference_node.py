@@ -130,7 +130,9 @@ class BuiltinModels:
             if client is None:
                 return
             identity = await asyncio.to_thread(client._state, user.id)
-            profile = await client._remote("GET", PROFILE_PATH, token=identity["token"])
+            origin, profile = await client._remote_with_origin(
+                "GET", PROFILE_PATH, token=identity["token"]
+            )
             registry = getattr(getattr(self.server, "app_runtime", None), "agent_registry", None)
             active = getattr(registry, "is_agent_active", None)
             if callable(active):
@@ -140,9 +142,7 @@ class BuiltinModels:
                     # applies the update after user-visible tasks finish.
                     return
             previous = await asyncio.to_thread(managed_connection, self.services, user.id)
-            changed, name = await asyncio.to_thread(
-                self._apply, user, identity, profile, client.authority
-            )
+            changed, name = await asyncio.to_thread(self._apply, user, identity, profile, origin)
             registry = getattr(getattr(self.server, "app_runtime", None), "agent_registry", None)
             refresh = getattr(registry, "on_provider_changed", None)
             if changed and callable(refresh):
@@ -150,7 +150,7 @@ class BuiltinModels:
                 await refresh(provider_name=name if previous == current else None)
 
     def _apply(
-        self, user: User, identity: dict[str, Any], profile: dict[str, Any], authority: str
+        self, user: User, identity: dict[str, Any], profile: dict[str, Any], origin: str
     ) -> tuple[bool, str]:
         default = profile.get("default_model")
         models = profile.get("models")
@@ -169,7 +169,7 @@ class BuiltinModels:
         embedding_row = repo.get_by_name(embedding)
         if any(item is not None and item.kind != BUILTIN_KIND for item in (row, embedding_row)):
             raise OctopError.localized(ErrorCode.DORA_MODEL_MANAGED)
-        base = authority.rstrip("/") + "/api/enterprise/companion/inference/v1"
+        base = origin.rstrip("/") + "/api/enterprise/companion/inference/v1"
         model_json = canonical(models)
         try:
             capabilities = InferenceCapabilities.model_validate(profile.get("capabilities", {}))
