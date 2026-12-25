@@ -9,6 +9,7 @@ from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResp
 from langchain_core.exceptions import ContextOverflowError
 
 from octop_harness.context_usage import breakdown_from_model_request
+from octop_harness.middleware.query_compaction import QueryBudget
 
 
 class ContextBudgetGuardMiddleware(AgentMiddleware[Any, Any]):
@@ -17,9 +18,13 @@ class ContextBudgetGuardMiddleware(AgentMiddleware[Any, Any]):
     def _check(self, request: ModelRequest[Any]) -> None:
         profile = getattr(request.model, "profile", None)
         cap = profile.get("max_input_tokens", 0) if isinstance(profile, dict) else 0
-        if isinstance(cap, int) and cap > 0:
+        maximum = int(cap * 0.95) if isinstance(cap, int) and cap > 0 else None
+        query = getattr(request.model, "_harness_query_budget", None)
+        if isinstance(query, QueryBudget):
+            maximum = min(maximum, query.maximum) if maximum is not None else query.maximum
+        if maximum is not None:
             count = sum(breakdown_from_model_request(request).values())
-            if count > int(cap * 0.95):
+            if count > maximum:
                 raise ContextOverflowError("context_length_exceeded: final model request exceeds its input budget")
 
     def wrap_model_call(

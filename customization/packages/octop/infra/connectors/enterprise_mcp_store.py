@@ -12,6 +12,7 @@ from typing import Any
 
 from cryptography.fernet import InvalidToken
 
+from octop.infra.auth.enterprise import mcp_transport_origin
 from octop.infra.connectors.enterprise_catalog import (
     CatalogEntry,
     CatalogSnapshot,
@@ -19,7 +20,7 @@ from octop.infra.connectors.enterprise_catalog import (
     entry_fingerprint,
     validate_snapshot,
 )
-from octop.infra.connectors.enterprise_mcp_protocol import is_gateway_entry
+from octop.infra.connectors.enterprise_mcp_protocol import gateway_url, is_gateway_entry
 from octop.infra.crypto.fernet import decrypt_json, encrypt_json
 from octop.infra.db.repos.secrets import SecretRepo
 from octop.infra.db.repos.settings import SettingsRepo
@@ -57,6 +58,11 @@ class EnterpriseMcpStore:
 
     def gateway_entry(self, entry: CatalogEntry) -> bool:
         return is_gateway_entry(entry, self.authority)
+
+    def connection_url(self, entry: CatalogEntry, via_domain: bool) -> str:
+        if not self.gateway_entry(entry):
+            return entry.url
+        return gateway_url(mcp_transport_origin(self.authority, via_domain), entry.entry_id)
 
     def headers(self, entry: CatalogEntry, credentials: dict[str, str]) -> dict[str, str]:
         return authorization_headers(entry, credentials, gateway=self.gateway_entry(entry))
@@ -124,13 +130,16 @@ class EnterpriseMcpStore:
         if self.state(user_id)["subject"] != subject:
             self._save(user_id, self._empty(subject))
 
-    def receive(self, user_id: int, subject: str, snapshot: CatalogSnapshot) -> None:
+    def receive(
+        self, user_id: int, subject: str, snapshot: CatalogSnapshot, *, via_domain: bool = False
+    ) -> None:
         state = self.state(user_id)
         if state["subject"] != subject:
             state = self._empty(subject)
         if snapshot.revision < state["desired"]["revision"]:
             raise OctopError.localized(ErrorCode.ENTERPRISE_MCP_CATALOG_INVALID)
         state["desired"] = snapshot.model_dump(mode="json")
+        state["via_domain"] = via_domain
         state["allow_use"] = True
         state["last_synced_at"] = int(time.time())
         state["sync_error"] = None
@@ -148,6 +157,7 @@ class EnterpriseMcpStore:
         return bool(
             state["desired"]["checksum"] != state["applied"]["checksum"]
             or state["auth_revision"] != state["applied_auth_revision"]
+            or state.get("via_domain", False) != state.get("applied_via_domain", False)
         )
 
     @staticmethod
@@ -286,6 +296,7 @@ class EnterpriseMcpStore:
             entry_id for entry_id in state["local_disabled"] if entry_id not in reconnecting
         ]
         state["applied"] = state["desired"]
+        state["applied_via_domain"] = state.get("via_domain", False)
         state["applied_auth"] = dict(state["desired_auth"])
         self._save(user_id, state)
         return before
@@ -305,6 +316,7 @@ class EnterpriseMcpStore:
         state = self.state(user_id)
         for key in ("applied", "applied_auth", "applied_auth_revision", "local_disabled"):
             state[key] = before[key]
+        state["applied_via_domain"] = before.get("applied_via_domain", False)
         state["sync_error"] = ErrorCode.ENTERPRISE_MCP_SYNC_FAILED.value
         self._save(user_id, state)
 
@@ -349,6 +361,8 @@ class EnterpriseMcpStore:
             return ""
         ref = state["applied_auth"].get(entry_id, {})
         value = [state["subject"], entry_fingerprint(entry), ref.get("key", "none")]
+        if state.get("applied_via_domain") and self.gateway_entry(entry):
+            value.append(self.connection_url(entry, True))
         return hashlib.sha256(json.dumps(value, separators=(",", ":")).encode()).hexdigest()
 
     def binding_for_spec(self, user_id: int, server_name: str, spec: dict[str, Any]) -> str:
@@ -360,7 +374,7 @@ class EnterpriseMcpStore:
         credentials = self._credential(user_id, state, entry, "applied_auth")
         if credentials is None or spec != {
             "transport": "streamable_http",
-            "url": entry.url,
+            "url": self.connection_url(entry, state.get("applied_via_domain", False)),
             "headers": self.headers(entry, credentials),
         }:
             return ""
@@ -390,7 +404,7 @@ class EnterpriseMcpStore:
             assert credentials is not None
             configs[name] = {
                 "transport": "streamable_http",
-                "url": entry.url,
+                "url": self.connection_url(entry, state.get("applied_via_domain", False)),
                 "headers": self.headers(entry, credentials),
             }
         return configs

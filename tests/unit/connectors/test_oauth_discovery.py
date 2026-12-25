@@ -158,3 +158,49 @@ async def test_discover_oauth_from_mcp_url_uses_cache(monkeypatch: pytest.Monkey
     bypass = await discover_oauth_from_mcp_url("https://example.com/mcp", use_cache=False)
     assert bypass == cached_result
     assert calls == 2
+
+
+@pytest.mark.parametrize("placeholder", ["********", "Bearer ****abc=", "••••••••", "[REDACTED]"])
+def test_masked_mcp_credentials_match_only_same_server_and_endpoint(placeholder):
+    from octop.infra.errors import ErrorCode, OctopError
+
+    spec = {
+        "transport": "streamable_http",
+        "url": "https://example.com/mcp",
+        "headers": {"Authorization": "Bearer stored", "X-Token": "saved"},
+        "oauth": {"access_token": "private"},
+    }
+    preview = redact_server_for_api(spec)
+    assert preview["headers"] == {"Authorization": "********", "X-Token": "********"}
+    preview["headers"]["Authorization"] = placeholder
+    preview["headers"]["X-Token"] = "updated"
+    merged = merge_preserved_oauth({"a": preview}, {"a": spec})["a"]
+    assert merged["headers"] == {"Authorization": "Bearer stored", "X-Token": "updated"}
+    assert merged["oauth"] == spec["oauth"]
+    with pytest.raises(OctopError) as unknown:
+        merge_preserved_oauth({"b": preview}, {"a": spec})
+    assert unknown.value.code == ErrorCode.CONNECTOR_MCP_MASKED_SECRET
+    preview["url"] += "/new"
+    with pytest.raises(OctopError) as moved:
+        merge_preserved_oauth({"a": preview}, {"a": spec})
+    assert moved.value.code == ErrorCode.CONNECTOR_MCP_SECRET_REAUTH_REQUIRED
+    preview["headers"] = {}
+    assert "oauth" not in merge_preserved_oauth({"a": preview}, {"a": spec})["a"]
+    assert spec["headers"]["X-Token"] == "saved"
+
+
+def test_stdio_rejects_reuse_after_command_or_argument_change():
+    from octop.infra.errors import OctopError
+
+    spec = {
+        "transport": "stdio",
+        "command": "node",
+        "args": ["server.js"],
+        "env": {"KEY": "secret"},
+    }
+    preview = redact_server_for_api(spec)
+    assert preview["env"]["KEY"] == "********"
+    assert merge_preserved_oauth({"a": preview}, {"a": spec})["a"] == spec
+    for patch in ({"args": ["other.js"]}, {"command": "other"}):
+        with pytest.raises(OctopError):
+            merge_preserved_oauth({"a": {**preview, **patch}}, {"a": spec})

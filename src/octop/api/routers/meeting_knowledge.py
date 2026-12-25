@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from octop.api.deps import current_user, get_server
 from octop.infra.auth.enterprise import client_for
 from octop.infra.knowledge.meeting_obsidian import plugin_archive
+from octop.infra.knowledge.meeting_todos import meeting_todos_for
 from octop.infra.knowledge.meeting_vault import MeetingVault, read_company_meeting_library
 from octop.infra.knowledge.meetings import MeetingConfig, MeetingSubmission, meetings_for
 from octop.infra.users.identity import User
@@ -101,6 +102,36 @@ class MeetingDocument(BaseModel):
     text: str
 
 
+class TodoExtract(BaseModel):
+    document_id: str | None = Field(default=None, max_length=80)
+    text: str | None = Field(default=None, max_length=20000)
+
+
+class TodoDraft(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    owner: str = Field(default="", max_length=80)
+    due_date: str = Field(min_length=8, max_length=32)
+    meeting_id: str = Field(default="paste", max_length=80)
+    source_doc_id: str = Field(default="", max_length=80)
+    excerpt: str = Field(default="", max_length=400)
+
+
+class TodoConfirm(BaseModel):
+    items: list[TodoDraft] = Field(min_length=1, max_length=50)
+
+
+class TodoPatch(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    owner: str | None = Field(default=None, max_length=80)
+    due_date: str | None = Field(default=None, max_length=32)
+    status: str | None = Field(default=None, pattern=r"^(open|done)$")
+    postpone_days: int | None = Field(default=None, ge=1, le=365)
+
+
+class TodoAck(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=100)
+
+
 @router.get(
     "/enterprise/meeting-knowledge/library",
     response_model=VaultManifest,
@@ -147,6 +178,95 @@ async def access(
         return await client.meeting_vault_request(user, "access")
     config = await asyncio.to_thread(meetings_for(server).allowed, user)
     return {"enabled": config.enabled, "kb_id": config.kb_id, "name": config.name}
+
+
+@router.get(
+    "/enterprise/meeting-knowledge/todos",
+    summary="List the signed-in member's personal meeting todos",
+    description="Regular department members only. Rechecks live meeting access and returns no titles or excerpts after revocation.",
+)
+async def list_todos(
+    response: Response, user: User = Depends(current_user), server: Any = Depends(get_server)
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return await meeting_todos_for(server).list_items(user)
+
+
+@router.get(
+    "/enterprise/meeting-knowledge/todos/summaries",
+    summary="List meeting summaries the signed-in member may read",
+)
+async def list_todo_summaries(
+    response: Response, user: User = Depends(current_user), server: Any = Depends(get_server)
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return await meeting_todos_for(server).list_summaries(user)
+
+
+@router.post(
+    "/enterprise/meeting-knowledge/todos/extract",
+    summary="Extract editable todo candidates from a readable summary or pasted minutes",
+    description="Does not create todos for other members and does not send reminders outside Octop.",
+)
+async def extract_todos(
+    body: TodoExtract, user: User = Depends(current_user), server: Any = Depends(get_server)
+) -> dict[str, Any]:
+    return await meeting_todos_for(server).extract(
+        user, document_id=body.document_id, text=body.text
+    )
+
+
+@router.post(
+    "/enterprise/meeting-knowledge/todos",
+    summary="Confirm personal meeting todos after the member edits title, owner and due date",
+)
+async def confirm_todos(
+    body: TodoConfirm, user: User = Depends(current_user), server: Any = Depends(get_server)
+) -> dict[str, Any]:
+    return await meeting_todos_for(server).confirm(user, [item.model_dump() for item in body.items])
+
+
+@router.patch(
+    "/enterprise/meeting-knowledge/todos/{todo_id}",
+    summary="Postpone, complete or edit one personal meeting todo",
+)
+async def patch_todo(
+    todo_id: str,
+    body: TodoPatch,
+    user: User = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    return await meeting_todos_for(server).update(
+        user,
+        todo_id,
+        title=body.title,
+        owner=body.owner,
+        due_date=body.due_date,
+        status=body.status,
+        postpone_days=body.postpone_days,
+    )
+
+
+@router.get(
+    "/enterprise/meeting-knowledge/todos/reminders",
+    summary="List in-app upcoming, due and overdue meeting-todo reminders",
+    description="Uses the server timezone. The same todo is omitted after it has been acknowledged on that calendar day.",
+)
+async def list_todo_reminders(
+    response: Response, user: User = Depends(current_user), server: Any = Depends(get_server)
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return await meeting_todos_for(server).reminders(user)
+
+
+@router.post(
+    "/enterprise/meeting-knowledge/todos/reminders/ack",
+    summary="Acknowledge today's in-app meeting-todo reminders",
+)
+async def ack_todo_reminders(
+    body: TodoAck, user: User = Depends(current_user), server: Any = Depends(get_server)
+) -> dict[str, Any]:
+    return await meeting_todos_for(server).ack_reminders(user, body.ids)
 
 
 @router.get(

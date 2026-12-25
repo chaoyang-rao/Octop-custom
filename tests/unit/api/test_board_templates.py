@@ -135,7 +135,7 @@ async def company(api, servers, monkeypatch):
         )
 
     async def fetch(user):
-        return subjects[user.id], api.remote[user.id]
+        return subjects[user.id], api.remote[user.id], False
 
     api.client.fetch_mcp_catalog.side_effect = fetch
     await authorize(api)

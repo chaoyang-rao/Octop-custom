@@ -1,5 +1,6 @@
 import { ChevronDown, ShieldAlert } from "../../../components/arcIcons";
 import { useTranslation } from "react-i18next";
+import { useOutboundDelay } from "../../../hooks/useOutboundDelay";
 import { Dropdown } from "antd";
 import cx from "classnames";
 import type { HitlActionRequest } from "../../../api/types/hitl";
@@ -43,6 +44,7 @@ export default function HitlApprovalCard({
   const { t } = useTranslation();
   const toolLabelOf = useToolDisplayNames();
   const interactive = status === "pending" && Boolean(onDecision);
+  const delay = useOutboundDelay(actions, pendingId, interactive);
   const emit = (
     decisions: Array<{ type: string; message?: string }>,
     policy?: Parameters<NonNullable<HitlDecisionHandler>>[1],
@@ -115,53 +117,79 @@ export default function HitlApprovalCard({
           </div>
         );
       })}
-      {interactive ? (
+      {interactive && delay.remaining > 0 ? (
+        <div className={styles.actions}>
+          <span>{t("boards.report.delay", { count: delay.remaining })}</span>
+          <button
+            type="button"
+            className={cx(styles.actionButton, styles.primaryAction)}
+            onClick={delay.cancel}
+          >
+            {t("boards.report.cancel")}
+          </button>
+          <button
+            type="button"
+            className={cx(styles.actionButton, styles.secondaryAction)}
+            onClick={delay.release}
+          >
+            {t("boards.report.now")}
+          </button>
+        </div>
+      ) : interactive ? (
         <div className={styles.actions}>
           <button
             type="button"
             className={cx(styles.actionButton, styles.primaryAction)}
-            onClick={() => emit(actions.map(() => ({ type: "approve" })))}
+            onClick={() =>
+              delay.approve(() =>
+                emit(actions.map(() => ({ type: "approve" }))),
+              )
+            }
           >
-            {t("chat.hitl.approve", "Approve")}
+            {delay.required && pendingId
+              ? t("boards.report.confirm")
+              : t("chat.hitl.approve", "Approve")}
           </button>
-          <Dropdown
-            trigger={["click"]}
-            menu={{
-              items: [
-                { key: "allow_tools", label: allowToolsLabel },
-                {
-                  key: "allow_all",
-                  label: t("chat.hitl.allowAll", "Allow all for this chat"),
-                },
-              ],
-              onClick: ({ key }) => {
-                if (key === "allow_all") {
+          {!delay.required && (
+            <Dropdown
+              trigger={["click"]}
+              menu={{
+                items: [
+                  { key: "allow_tools", label: allowToolsLabel },
+                  {
+                    key: "allow_all",
+                    label: t("chat.hitl.allowAll", "Allow all for this chat"),
+                  },
+                ],
+                onClick: ({ key }) => {
+                  if (key === "allow_all") {
+                    emit(
+                      actions.map(() => ({ type: "approve" })),
+                      {
+                        mode: "allow_all",
+                      },
+                    );
+                    return;
+                  }
                   emit(
                     actions.map(() => ({ type: "approve" })),
                     {
-                      mode: "allow_all",
+                      mode: "allow_tools",
+                      tools: toolNames,
                     },
                   );
-                  return;
-                }
-                emit(
-                  actions.map(() => ({ type: "approve" })),
-                  {
-                    mode: "allow_tools",
-                    tools: toolNames,
-                  },
-                );
-              },
-            }}
-          >
-            <button
-              type="button"
-              className={cx(styles.actionButton, styles.secondaryAction)}
+                },
+              }}
             >
-              {t("chat.hitl.allowMenu", "Allow")}
-              <ChevronDown size={14} />
-            </button>
-          </Dropdown>
+              <button
+                type="button"
+                className={cx(styles.actionButton, styles.secondaryAction)}
+              >
+                {t("chat.hitl.allowMenu", "Allow")}
+                <ChevronDown size={14} />
+              </button>
+            </Dropdown>
+          )}
           <button
             type="button"
             className={cx(styles.actionButton, styles.dangerAction)}

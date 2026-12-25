@@ -94,10 +94,18 @@ def rewrite_legacy_windows_fs_path(
     if not text or not is_windows_absolute_path(text):
         return raw
 
+    # Never probe network shares, traverse parents or alias host settings
+    # to a same-named workspace file during legacy suffix recovery.
+    parts_lower = set(text.replace("\\", "/").casefold().split("/"))
+    if text.startswith("\\\\") or ".." in parts_lower or ".octop-auth" in parts_lower:
+        return raw
+
     for base in (root_dir, workspace_dir):
         mapped = _virtual_path_if_under_base(text, base)
-        if mapped is not None:
+        if mapped is not None and ".octop" not in mapped.casefold().split("/"):
             return mapped
+    if ".octop" in parts_lower:
+        return raw
 
     posix = text.replace("\\", "/")
     stripped = posix.split(":", 1)[-1].lstrip("/") if ":" in posix[:3] else posix.lstrip("/")
@@ -110,7 +118,7 @@ def rewrite_legacy_windows_fs_path(
                 candidate = (base.expanduser() / suffix).resolve()
             except OSError:
                 continue
-            if candidate.is_file() or candidate.is_dir():
+            if candidate.is_relative_to(base.expanduser().resolve()) and (candidate.is_file() or candidate.is_dir()):
                 return f"/{suffix}"
     return raw
 
@@ -437,6 +445,14 @@ class FilesystemGuardMiddleware(AgentMiddleware[Any, Any]):
         tool_name, call_id = _tool_call_meta(request)
         raw_args: Any = request.tool_call.get("args") or {}
         params: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+        path = _path_from_tool_args(tool_name, params) if _tool_base_name(tool_name) in _FS_TOOL_OPS else None
+        if path and is_windows_absolute_path(path):
+            return ToolMessage(
+                content="Windows absolute paths are not supported. Use ls on / and a virtual path.",
+                name=tool_name,
+                tool_call_id=call_id,
+                status="error",
+            )
         reason = (
             unbounded_glob_block_reason(tool_name, params, workspace=self._workspace)
             or self._memory_write_block_reason(tool_name, params)

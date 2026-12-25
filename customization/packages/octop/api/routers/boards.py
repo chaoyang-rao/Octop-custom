@@ -1,7 +1,7 @@
 """Read personal dashboard metrics with the signed-in member's MCP grants."""
 
 import asyncio
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,6 +18,7 @@ from octop.infra.connectors.board_code import (
     generate_widget_code,
     widget_model,
 )
+from octop.infra.connectors.board_dispatch import ReportPreview, ReportReceipt, dispatch_for
 from octop.infra.connectors.board_edit import EditProposal, EditRequest, preview_edits
 from octop.infra.connectors.board_insights import BoardAnswer, BoardQuestion, analyze_board
 from octop.infra.connectors.board_metrics import BoardMetrics, BoardSource, read_board_metrics
@@ -267,3 +268,45 @@ async def _code_response(
             else "boards.widgetCodeInvalid"
         )
         raise HTTPException(status_code=422, detail=tr(key, locale)) from None
+
+
+@router.post(
+    "/boards/reports",
+    summary="Freeze a private report for review without sending",
+    response_model=ReportReceipt,
+)
+async def prepare_report(
+    body: ReportPreview,
+    user: User = Depends(require_permission("connector_enabled")),
+    server: Any = Depends(get_server),
+) -> ReportReceipt:
+    return await dispatch_for(server).prepare(user, body)
+
+
+@router.post(
+    "/boards/reports/{ticket}/{decision}",
+    summary="Cancel or deliver the reviewed report to the verified Feishu identity",
+    description="Consumes the one-time ticket. Only a positive Feishu receipt is reported as accepted. Never retries.",
+    response_model=ReportReceipt,
+)
+async def decide_report(
+    ticket: str,
+    decision: Literal["send", "cancel"],
+    user: User = Depends(require_permission("connector_enabled")),
+    server: Any = Depends(get_server),
+) -> ReportReceipt:
+    return await dispatch_for(server).finish(user, ticket, decision == "send")
+
+
+@router.get(
+    "/boards/reports",
+    summary="Inspect personal report receipts without message content",
+    response_model=list[ReportReceipt],
+)
+async def report_history(
+    response: Response,
+    user: User = Depends(require_permission("connector_enabled")),
+    server: Any = Depends(get_server),
+) -> list[ReportReceipt]:
+    response.headers["Cache-Control"] = "no-store"
+    return await asyncio.to_thread(dispatch_for(server).history, user)

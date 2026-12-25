@@ -17,7 +17,22 @@ export const faultCodes = [
 ] as const;
 export type FaultCode = (typeof faultCodes)[number];
 export type FaultStage = "connection" | "response" | "model" | "tool";
+export type FaultDetail =
+  | ""
+  | "tool_schema_not_loaded"
+  | "tool_not_authorized"
+  | "path_not_found"
+  | "windows_absolute_path"
+  | "windows_shell_syntax"
+  | "command_failed"
+  | "invalid_arguments"
+  | "tool_error"
+  | "access_denied"
+  | "tool_timeout";
 export interface ChatFault {
+  tool_name?: string;
+  detail_code?: FaultDetail;
+  outcome?: "unknown" | "recovered" | "partial" | "failed";
   diagnosis_id: string;
   stage: FaultStage;
   code: FaultCode;

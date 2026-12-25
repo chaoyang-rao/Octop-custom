@@ -25,6 +25,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   MessageSquareText,
+  Mic2,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -50,6 +51,8 @@ import { ProfileAvatarPicker } from "../pages/Admin/Users/ProfileAvatar";
 import { AccountAvatar } from "./accountAvatar";
 import AccountSecurityDrawer from "./AccountSecurityDrawer";
 import DesktopCompanionSettings from "./DesktopCompanionSettings";
+import { LocalOptions } from "./VoiceStage/LocalOptions";
+import { supportsQwen } from "./VoiceStage/qwen";
 import FeedbackLauncher from "./feedback/FeedbackLauncher";
 import { useDesktopChromeStyle } from "../hooks/useDesktopChrome";
 import styles from "./AvatarDropdown.module.less";
@@ -106,6 +109,12 @@ export default function AvatarDropdown({
   const [menuOpen, setMenuOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const trialVoice =
+    import.meta.env.VITE_OCTOP_PERSONAL_TRIAL === "1" &&
+    !isMobile &&
+    !!user &&
+    supportsQwen();
+  const [voiceOwner, setVoiceOwner] = useState<number | null>(null);
   const [securityOpen, setSecurityOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [ssoProviders, setSsoProviders] = useState<
@@ -359,6 +368,22 @@ export default function AvatarDropdown({
         <Settings size={16} strokeWidth={1.8} />
         <span>{t("account.settings")}</span>
       </button>
+
+      {trialVoice && user && (
+        <button
+          type="button"
+          className={styles.menuItem}
+          onClick={() => {
+            setMenuOpen(false);
+            onBeforeOpenSettings?.();
+            if (userCan(user, "voice")) navigate("/admin/models?tab=voice");
+            else deferOpen(() => setVoiceOwner(user.id));
+          }}
+        >
+          <Mic2 size={16} strokeWidth={1.8} />
+          <span>{t("account.voiceSettings")}</span>
+        </button>
+      )}
 
       <button type="button" className={styles.menuItem} onClick={openSecurity}>
         <ShieldCheck size={16} strokeWidth={1.8} />
@@ -735,6 +760,17 @@ export default function AvatarDropdown({
       >
         {settingsBody}
       </Drawer>
+
+      {trialVoice && user && voiceOwner === user.id && (
+        <Drawer
+          title={t("account.voiceSettings")}
+          open
+          width={480}
+          onClose={() => setVoiceOwner(null)}
+        >
+          <LocalOptions owner={user.id} />
+        </Drawer>
+      )}
 
       <AccountSecurityDrawer
         open={securityOpen}

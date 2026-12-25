@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -211,3 +212,101 @@ async def test_cross_device_sync_restores_threads_and_checkpoint_messages(tmp_pa
         store.close()
         pool_a.close()
         pool_b.close()
+
+
+@pytest.mark.asyncio
+async def test_large_sync_resumes_at_last_accepted_message(tmp_path, monkeypatch):
+    server, pool = _make_node(tmp_path, "backlog")
+    store = EnterpriseChatSyncStore(tmp_path / "remote.db")
+    try:
+        user = await server.user_manager.create(
+            username="alice", password="pass123456", role="user"
+        )
+        server.services.agent_repo.create(
+            agent_id="a", user_id=user.id, name="Test", config_json="{}"
+        )
+        server.services.thread_repo.insert(
+            thread_id="long",
+            agent_id="a",
+            user_id=user.id,
+            channel_type="dashboard",
+            session_key="dash:long",
+            title="业务分析",
+            last_active=100,
+        )
+        server.services.thread_message_repo.append_legacy_interval(
+            "long",
+            [
+                ThreadMessageInput(
+                    message_id=str(i),
+                    role="tool",
+                    message_json=json.dumps(
+                        {
+                            "type": "tool",
+                            "data": {"content": ('报表"\\' * 2100 if i < 640 else "ok")},
+                        },
+                        ensure_ascii=False,
+                    ),
+                    created_at=i,
+                )
+                for i in range(1, 2003)
+            ],
+        )
+        accepted = []
+        fail = True
+
+        async def remote(method, path, *, token, body=None):
+            nonlocal fail
+            if method == "GET":
+                return {"threads": [], "server_ts": 50}
+            assert (
+                len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode())
+                <= 2_000_000
+            )
+            if accepted and fail:
+                fail = False
+                raise OSError("offline")
+            response = store.push("subject", ChatSyncPushRequest.model_validate(body))
+            accepted.extend(m["seq"] for t in body["threads"] for m in t["messages"])
+            return response.model_dump()
+
+        client = SimpleNamespace(
+            _state=lambda uid: {"subject": "subject", "token": "test"}, _remote=remote
+        )
+        monkeypatch.setattr(
+            "octop.infra.enterprise_resources.chat_sync.client_for", lambda _: client
+        )
+        with pytest.raises(OSError, match="offline"):
+            await EnterpriseChatSyncNode(server).sync_user(user)
+        assert 0 < len(accepted) < 2002
+        await EnterpriseChatSyncNode(server).sync_user(user)
+        assert accepted == list(range(1, 2003))
+        other, other_pool = _make_node(tmp_path, "restored")
+        try:
+            other_user = await other.user_manager.create(
+                username="alice", password="pass123456", role="user"
+            )
+            other.services.agent_repo.create(
+                agent_id="b", user_id=other_user.id, name="Test", config_json="{}"
+            )
+
+            async def pull(method, path, *, token):
+                assert method == "GET"
+                params = parse_qs(urlsplit(path).query)
+                return store.pull(
+                    "subject",
+                    thread_id=params.get("thread_id", [None])[0],
+                    after_seq=int(params.get("after_seq", ["0"])[0]),
+                ).model_dump()
+
+            client._remote = pull
+            await EnterpriseChatSyncNode(other).sync_user(other_user)
+            assert other.services.thread_message_repo.head("long") == 2002
+            assert not store.pull("other", thread_id="long", after_seq=2000).threads
+            client._remote = remote
+        finally:
+            other_pool.close()
+        assert (await EnterpriseChatSyncNode(server).sync_user(user))["pushed"] == 0
+    finally:
+        store.close()
+        pool.close()

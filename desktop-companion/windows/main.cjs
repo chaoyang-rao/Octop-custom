@@ -9,6 +9,7 @@ const {
   shell,
   dialog,
   clipboard,
+  desktopCapturer,
   globalShortcut,
   screen,
   session,
@@ -25,6 +26,8 @@ const { createNativePet, MOTIONS } = require("./native-pet.cjs");
 const { CompanionUpdater, validId: validUpdateId } = require("./updater.cjs");
 const policy = require("./security.cjs");
 const geometry = require("./geometry.cjs");
+const { captureRegion } = require("./capture.cjs");
+const { WakeListener } = require("./wake.cjs");
 
 const home =
   !app.isPackaged && process.env.DORA_TEST_HOME
@@ -56,7 +59,8 @@ let chat,
   progress = "",
   dragging = null,
   savedFrame,
-  speech;
+  speech,
+  wake;
 let pose = { animation: "idle" },
   preferences = {
     edgeHiding: false,
@@ -82,6 +86,7 @@ function send(window, value) {
 function event(value) {
   if (value.type === "authExpired") {
     stopSpeech();
+    stopWake();
     stopPet();
   }
   send(chat, value);
@@ -397,6 +402,7 @@ async function openLogin(relative = "/login") {
 async function logout() {
   client?.logout();
   stopSpeech();
+  stopWake();
   stopPet();
   send(pet, { type: "petReload" });
   if (login && !login.isDestroyed()) login.close();
@@ -461,6 +467,21 @@ function stopSpeech() {
     speech.kill();
     speech = null;
   }
+}
+function wakeListener() {
+  if (!wake)
+    wake = new WakeListener({
+      resources,
+      extra: app.isPackaged
+        ? []
+        : [path.resolve(__dirname, "../build/voice-windows")],
+      emit: event,
+      log,
+    });
+  return wake;
+}
+function stopWake() {
+  wake?.stopAll();
 }
 async function imageBytes(source) {
   if (typeof source !== "string") throw new Error("图片链接无效。");
@@ -551,6 +572,7 @@ async function native(op, args) {
       }
       stopPet();
       stopSpeech();
+      stopWake();
       c.closeAll();
       engine.stop();
       void updater
@@ -650,6 +672,24 @@ async function native(op, args) {
       if (!policy.BOARDS.has(args.board)) throw new Error("会话无效。");
       client?.close(args.board);
       return true;
+    case "captureRegion": {
+      if (!(await ready()).token) throw new Error("请先登录。");
+      const chatVisible = !!(chat && !chat.isDestroyed() && chat.isVisible());
+      return captureRegion({
+        BrowserWindow,
+        desktopCapturer,
+        screen,
+        clipboard,
+        hide: () => {
+          if (chat && !chat.isDestroyed()) chat.hide();
+          if (pet && !pet.isDestroyed()) pet.hide();
+        },
+        restore: () => {
+          if (pet && !pet.isDestroyed()) pet.showInactive();
+          if (chatVisible) showChat();
+        },
+      });
+    }
     case "upload":
       return (await ready()).upload(args);
     case "copy":
@@ -690,6 +730,16 @@ async function native(op, args) {
     case "voicePreference":
       preferences.voice = !!args.enabled;
       savePreferences();
+      return true;
+    case "startWake":
+      if (!(await ready()).token) throw new Error("请先登录。");
+      if (process.platform !== "win32")
+        throw new Error("离线语音监听需要 Windows。");
+      if (!chat?.isVisible()) throw new Error("请在对话窗口开启免提。");
+      await wakeListener().start(args.session, { authenticated: true });
+      return true;
+    case "stopWake":
+      wakeListener().stop(args.session);
       return true;
     case "petState":
       if (
@@ -748,6 +798,7 @@ ipcMain.handle("login-token", async (e, token) => {
   }
   await client.acceptToken(token);
   stopSpeech();
+  stopWake();
   stopPet();
   event({ type: "authChanged" });
   if (current && !current.isDestroyed() && purpose === "/login")
@@ -827,6 +878,7 @@ else {
     engine?.stop();
     client?.closeAll();
     stopSpeech();
+    stopWake();
     stopPet();
     globalShortcut.unregisterAll();
   });
@@ -889,6 +941,11 @@ else {
           chat.hide();
         }
       });
+      chat.on("hide", () => {
+        stopWake();
+        event({type:"wakeStopped"});
+      });
+      chat.webContents.on("render-process-gone", stopWake);
       chat.on("moved", savePreferences);
       chat.on("resized", savePreferences);
       configure(chat, chatFile);

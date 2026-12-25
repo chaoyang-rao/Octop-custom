@@ -3,6 +3,7 @@ import {
   type ChatFault,
   type FaultCode,
   type FaultStage,
+  type FaultDetail,
 } from "../api/modules/feedback";
 import { readStoredUpdateStatus } from "./updateStatusCache";
 import { getAuthToken } from "../api/request";
@@ -102,7 +103,8 @@ async function flush(active: Reporter): Promise<void> {
         window.clearTimeout(timeout);
         active.controller.signal.removeEventListener("abort", abort);
       }
-      discard(active, key);
+      // A terminal update may have replaced the in-flight provisional report.
+      if (active.pending.get(key) === fault) discard(active, key);
     }
   } finally {
     active.sending = false;
@@ -135,8 +137,8 @@ export function startChatFaultReporting(
 }
 
 export function beginChatFaultTracking(messageId: string | null | undefined) {
+  if (!reporter || !messageId) return undefined;
   const active = reporter;
-  if (!active || !messageId) return undefined;
   const started = Date.now();
   const diagnosis = chatDiagnosisId(messageId).catch(() => undefined);
   const version = readStoredUpdateStatus();
@@ -147,23 +149,17 @@ export function beginChatFaultTracking(messageId: string | null | undefined) {
     )
       ? rawVersion.slice(0, 80)
       : "";
-  const seen = new Set<string>();
-  return (stage: FaultStage, code: FaultCode) => {
-    const key = `${stage}:${code}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    const now = Date.now();
+  type Event = Omit<ChatFault, "diagnosis_id">;
+  const faults = new Map<string, Event>();
+  // Retry matching is local to this turn. Never persist arguments or output.
+  const unmatched = new Map<string, Set<string>>();
+  let terminalFailure = false;
+  function queue(key: string, event: Event) {
     void diagnosis.then((id) => {
       if (!id || reporter !== active) return;
-      const fault = {
-        diagnosis_id: id,
-        stage,
-        code,
-        occurred_at: Math.floor(now / 1000),
-        elapsed_ms: Math.max(0, Math.min(86_400_000, now - started)),
-        client_version: clientVersion,
-      };
+      const fault = { ...event, diagnosis_id: id };
       const storageKey = active.key + id + ":" + key;
+      active.pending.delete(storageKey);
       active.pending.set(storageKey, fault);
       try {
         localStorage.setItem(storageKey, JSON.stringify(fault));
@@ -177,7 +173,107 @@ export function beginChatFaultTracking(messageId: string | null | undefined) {
         discard(active, staleKey);
       void flush(active);
     });
-  };
+  }
+
+  function report(
+    stage: FaultStage,
+    code: FaultCode,
+    toolName = "",
+    detail: FaultDetail = "",
+  ) {
+    const key = [stage, code, toolName, detail].join(":");
+    if (stage !== "tool") terminalFailure = true;
+    if (faults.has(key)) return key;
+    const now = Date.now();
+    const event: Event = {
+      stage,
+      code,
+      occurred_at: Math.floor(now / 1000),
+      elapsed_ms: Math.max(0, Math.min(86_400_000, now - started)),
+      client_version: clientVersion,
+      ...(stage === "tool"
+        ? { tool_name: toolName, detail_code: detail }
+        : { outcome: "failed" as const }),
+    };
+    faults.set(key, event);
+    queue(key, event);
+    if (terminalFailure) finish();
+    return key;
+  }
+
+  function toolResult(
+    name: string,
+    args: string,
+    speaker: string,
+    errorCode?: string,
+    output = "",
+  ) {
+    const tool = /^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/.test(name) ? name : "";
+    const identity = JSON.stringify([speaker, name]);
+    const signature = JSON.stringify([speaker, name, args]);
+    if (errorCode) {
+      const detail = toolDetail(errorCode, output);
+      const key = report(
+        "tool",
+        classifyChatFault(errorCode, "tool_failed"),
+        tool,
+        detail,
+      );
+      const pending = unmatched.get(key) ?? new Set<string>();
+      pending.add(detail === "tool_schema_not_loaded" ? identity : signature);
+      unmatched.set(key, pending);
+    } else if (tool) {
+      for (const pending of unmatched.values()) {
+        pending.delete(identity);
+        pending.delete(signature);
+      }
+    }
+  }
+
+  function finish() {
+    for (const [key, event] of faults) {
+      if (event.stage !== "tool") continue;
+      const outcome = terminalFailure
+        ? "failed"
+        : unmatched.get(key)?.size
+        ? "partial"
+        : "recovered";
+      if (event.outcome === outcome) continue;
+      const updated: Event = { ...event, outcome };
+      faults.set(key, updated);
+      queue(key, updated);
+    }
+  }
+  return Object.assign(report, { toolResult, finish });
+}
+
+function toolDetail(code: string, output: string): FaultDetail {
+  switch (code.toLowerCase()) {
+    case "tool_schema_not_loaded":
+    case "tool_not_authorized":
+    case "path_not_found":
+    case "invalid_arguments":
+      return code.toLowerCase() as FaultDetail;
+    case "permission_denied":
+    case "forbidden":
+    case "403":
+      return "access_denied";
+    case "timeout":
+    case "timeout_network":
+    case "tool_timeout":
+      return "tool_timeout";
+  }
+  if (/Windows absolute paths are not supported/i.test(output))
+    return "windows_absolute_path";
+  if (
+    /此时不应有|was unexpected at this time|Windows requires a standalone Python/i.test(
+      output,
+    )
+  )
+    return "windows_shell_syntax";
+  if (/path_not_found|no such file or directory|找不到文件/i.test(output))
+    return "path_not_found";
+  return code === "command_failed" ? "command_failed" : "tool_error";
 }
 
 export function classifyChatFault(

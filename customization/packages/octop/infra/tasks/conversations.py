@@ -28,6 +28,15 @@ async def conversation_statuses(server: Any, user_id: int, thread_ids: list[str]
     )
 
 
+async def delegation_pending(server: Any, user_id: int, thread_id: str) -> bool:
+    service = getattr(getattr(server, "task_manager", None), "_conversations", None)
+    return (
+        await service.pending_delegation(user_id, thread_id)
+        if isinstance(service, TaskConversations)
+        else False
+    )
+
+
 async def cancel_conversation(server: Any, user_id: int, thread_id: str) -> None:
     service = getattr(getattr(server, "task_manager", None), "_conversations", None)
     if isinstance(service, TaskConversations):
@@ -53,7 +62,13 @@ class TaskConversations:
                 _legacy_review_id(scope),
             ],
         )
-        return "ai" in known.values()
+        if "ai" in known.values():
+            return True
+        return await asyncio.to_thread(
+            self.manager._repos.thread_message_repo.has_scope_reply,
+            thread_id,
+            str(scope["scope_id"]),
+        )
 
     def inbox_jobs(self, user_id: int, thread_id: str) -> list[Any]:
         harness = getattr(self.manager._agents, "harness_manager", None)
@@ -152,6 +167,31 @@ class TaskConversations:
                 status["phase"] = "waiting_user"
             status["updated_at"] = int(time.time() * 1000)
         return owned
+
+    async def pending_delegation(self, user_id: int, thread_id: str) -> bool:
+        """True while a direct-chat delegated scope still owes its final reply."""
+        scopes = await asyncio.to_thread(
+            self.manager._repos.task_coordination_repo.conversation_scopes, user_id, [thread_id]
+        )
+        for scope in scopes:
+            if scope.get("origin_thread_id") != thread_id:
+                continue
+            if scope.get("state") in {"stopped", "needs_user", "interrupted"}:
+                continue
+            if scope.get("parent_task_id") and not await self.manager._room_parent_current(scope):
+                continue
+            members = await asyncio.to_thread(
+                self.manager._repos.task_coordination_repo.members, scope["scope_id"]
+            )
+            complete = (
+                scope["state"] == "idle"
+                and scope.get("decision") == "ready"
+                and scope.get("last_signature") == scope_signature(scope, members)
+            )
+            if complete and await self.delivered(scope, thread_id):
+                continue
+            return True
+        return False
 
     async def refresh(self, user_id: int, thread_ids: list[str]) -> None:
         for tid, snapshot in (await self.statuses(user_id, thread_ids)).items():

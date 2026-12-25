@@ -11,6 +11,7 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
     private let updater = ManagedUpdater()
     private lazy var client = BackendClient(origin: URL(string: "http://127.0.0.1:1")!)
     private let speech = SpeechController()
+    private let wake = OfflineWake()
     private var petWindow: PetPanel!
     private var pet: PetView!
     private var chatWindow: NSWindow!
@@ -58,7 +59,7 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
             registerShortcut()
             client.onExpired = { [weak self] origin in Task { @MainActor in
                 guard let self, self.client.origin == origin, self.client.credentials.read(origin: origin) == nil else { return }
-                self.loginRevision += 1; self.currentUser = nil; self.closeSockets(); self.speech.stopRecognition(); self.speech.stopSpeaking(); self.event(["type": "authExpired"])
+                self.loginRevision += 1; self.currentUser = nil; self.wake.stop(); self.closeSockets(); self.speech.stopRecognition(); self.speech.stopSpeaking(); self.event(["type": "authExpired"])
             } }
             speech.onEvent = { [weak self] value in
                     self?.event(value)
@@ -141,7 +142,15 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
         chatView.navigationDelegate = self; chatView.uiDelegate = self
         chatWindow.contentView = chatMaterial(content:chatView)
         let web = resources.appendingPathComponent("web")
-        chatView.loadFileURL(web.appendingPathComponent("index.html"), allowingReadAccessTo: web)
+        let index = web.appendingPathComponent("index.html")
+        if Bundle.main.object(forInfoDictionaryKey: "OctopPersonalTrial") as? Bool == true,
+           let lib = Bundle.main.privateFrameworksURL?.appendingPathComponent("libOctopASR.dylib"),
+           let module = dlopen(lib.path, RTLD_NOW | RTLD_LOCAL),
+           let entry = dlsym(module, "OctopQwenAttach") {
+            typealias Attach = @convention(c) (WKWebView, NSURL) -> Void
+            unsafeBitCast(entry, to: Attach.self)(chatView, index as NSURL)
+        }
+        chatView.loadFileURL(index, allowingReadAccessTo: web)
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
 
@@ -214,8 +223,16 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
     @objc private func toggleEdgeHiding() { pet.edgeHiding.toggle(); defaults.set(pet.edgeHiding, forKey:"petEdgeHiding"); savePosition() }
     @objc private func showHelp() { if let url = Bundle.main.url(forResource:"HELP",withExtension:"html") { NSWorkspace.shared.open(url) } }
     @objc private func openChat() { showChat() }
-    private func toggleChat() { chatWindow.isVisible && chatWindow.isKeyWindow ? chatWindow.orderOut(nil) : showChat() }
-    private func toggleChatFromPet() { chatWindow.isVisible ? chatWindow.orderOut(nil) : showChat() }
+    private func hideChat() {
+        wake.stop()
+        event(["type":"wakeStopped"])
+        chatWindow.orderOut(nil)
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === chatView { wake.stop() }
+    }
+    private func toggleChat() { chatWindow.isVisible && chatWindow.isKeyWindow ? hideChat() : showChat() }
+    private func toggleChatFromPet() { chatWindow.isVisible ? hideChat() : showChat() }
     private func showChat() {
         authWindow?.orderOut(nil); sizingWindow?.orderOut(nil)
         placeChat()
@@ -247,7 +264,7 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
     @objc private func moveLeft() { movePet(right: false) }
     private func movePet(right: Bool) { pet.expandForPlacement(); guard let area = NSScreen.main?.visibleFrame else { return }; petWindow.setFrameOrigin(NSPoint(x: right ? area.maxX - petWindow.frame.width - 28 : area.minX + 28, y: area.minY + 28)); savePosition() }
     @objc private func showSizeControls() {
-        chatWindow.orderOut(nil); authWindow?.orderOut(nil)
+        hideChat(); authWindow?.orderOut(nil)
         if sizingWindow == nil {
             let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 280, height: 128), styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
             panel.title = "宠物大小"; panel.level = .floating; panel.isReleasedWhenClosed = false
@@ -315,6 +332,7 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
         if let url = Bundle.main.url(forResource:"ASSET-NOTICE",withExtension:"txt") { NSWorkspace.shared.open(url) }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if sender === chatWindow { hideChat(); return false }
         sender.orderOut(nil)
         if sender === authWindow || sender === sizingWindow { loginMode = false; showChat() }
         return false
@@ -339,7 +357,7 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
         case .size: showSizeControls()
         }
     }
-    func applicationWillTerminate(_ notification: Notification) { pet?.stop(); closeSockets(); speech.stopRecognition(); speech.stopSpeaking(); engine.stop(); if let hotKey { UnregisterEventHotKey(hotKey) }; if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) } }
+    func applicationWillTerminate(_ notification: Notification) { pet?.stop(); closeSockets(); wake.stop(); speech.stopRecognition(); speech.stopSpeaking(); engine.stop(); if let hotKey { UnregisterEventHotKey(hotKey) }; if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) } }
     private func registerShortcut() {
         var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
@@ -407,7 +425,7 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
                 _ = try? await updateRequest("/api/client-updates/jobs/\(id)/abort-install", method: "POST")
                 throw error
             }
-            pet.stop(); closeSockets(); speech.stopRecognition(); speech.stopSpeaking(); engine.stop()
+            pet.stop(); closeSockets(); wake.stop(); speech.stopRecognition(); speech.stopSpeaking(); engine.stop()
             Task { @MainActor in
                 do {
                     let phase = try await updater.monitor(id: id) { [weak self] phase in self?.event(["type": "updateProgress", "data": phase]) }
@@ -439,7 +457,7 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
             if healthy { user = try? await client.user() }
             guard revision == loginRevision && origin == client.origin else { throw CancellationError() }
             currentUser = user
-            if user == nil { speech.stopRecognition(); speech.stopSpeaking(); closeSockets() }
+            if user == nil { wake.stop(); speech.stopRecognition(); speech.stopSpeaking(); closeSockets() }
             var result: [String: Any] = ["authenticated": user != nil, "origin": client.origin.absoluteString, "storageScope": "companion-local-v1", "standalone": true, "backendRunning": healthy]
             if user != nil {
                 let access = try? await client.json("/api/companion/access")
@@ -454,7 +472,7 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
         case "login": try await ensureEngine(); showFullOctop(path: "/login", login: true); return true
         case "logout":
             loginRevision += 1
-            speech.stopRecognition(); speech.stopSpeaking()
+            wake.stop(); speech.stopRecognition(); speech.stopSpeaking()
             closeSockets(); currentUser = nil; client.credentials.clear(origin: client.origin)
             _ = try? await authView?.evaluateJavaScript("localStorage.removeItem('auth_token');sessionStorage.removeItem('auth_token');")
             authView?.stopLoading(); authView?.configuration.userContentController.removeScriptMessageHandler(forName: "authCallback")
@@ -543,6 +561,16 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
             approvalStreams[command.board]=(streamID,task)
             return true
         case "chatClose": if let board = args["board"] as? String { closeSocket(board) }; return true
+        case "captureRegion":
+            guard currentUser != nil else { throw CompanionError.signedOut }
+            let chatVisible = chatWindow.isVisible
+            return try await RegionCapture.captureInteractive(
+                hide: { [weak self] in self?.hideChat(); self?.petWindow.orderOut(nil) },
+                restore: { [weak self] in
+                    self?.petWindow.orderFrontRegardless()
+                    if chatVisible { self?.showChat() }
+                }
+            )
         case "upload":
             guard let agent = args["agentId"] as? String, let filename = args["filename"] as? String, let mime = args["mimeType"] as? String,
                   let base64 = args["base64"] as? String, base64.count <= 17 * 1024 * 1024, let data = Data(base64Encoded: base64) else { throw CompanionError.invalidPath }
@@ -560,9 +588,21 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
             guard panel.runModal() == .OK, let destination = panel.url else { return false }
             try data.write(to: destination, options: .atomic); return true
         case "copy": NSPasteboard.general.clearContents(); NSPasteboard.general.setString(args["text"] as? String ?? "", forType: .string); return true
-        case "startListening": guard currentUser != nil else { throw CompanionError.signedOut }; try await speech.start(); return true
+        case "startWake":
+            guard chatWindow.isVisible, currentUser != nil, let id = args["session"] as? String else { throw CompanionError.signedOut }
+            speech.stopRecognition()
+            let terms = args["business"] as? Bool == true ? (args["words"] as? String ?? "") : nil
+            try await wake.start(id, words:terms, realtime:args["realtime"] as? Bool == true) { [weak self] event in self?.event(event) }
+            return true
+        case "finishWake":
+            guard currentUser != nil, let id = args["session"] as? String else { throw CompanionError.signedOut }
+            return await wake.finish(id)
+        case "stopWake":
+            if let id = args["session"] as? String { wake.stop(id) }
+            return true
+        case "startListening": guard currentUser != nil else { throw CompanionError.signedOut }; wake.stop(); try await speech.start(); return true
         case "stopListening": speech.finish(); return true
-        case "speak": guard currentUser != nil else { throw CompanionError.signedOut }; speech.speak(args["text"] as? String ?? ""); return true
+        case "speak": guard currentUser != nil else { throw CompanionError.signedOut }; speech.speak(args["text"] as? String ?? "", voice: args["voice"] as? Int ?? 0); return true
         case "stopSpeaking": speech.stopSpeaking(); return true
         case "petState": if let state = args["state"] as? String { pet.setState(speech.isSpeaking ? "speaking" : speech.isListening ? "listening" : state) }; return true
         default: throw CompanionError.unavailable("此操作暂不可用。")
@@ -596,7 +636,7 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
             } catch {
                 if !Task.isCancelled, self?.sockets[board]?.task === socket {
                     self?.sockets.removeValue(forKey: board)
-                    if socket.closeCode.rawValue == 4001 { if let self { self.client.credentials.clear(origin: self.client.origin); self.currentUser = nil; self.event(["type": "authExpired"]) } }
+                    if socket.closeCode.rawValue == 4001 { if let self { self.client.credentials.clear(origin: self.client.origin); self.currentUser = nil; self.wake.stop(); self.event(["type": "authExpired"]) } }
                     else { self?.event(["type": "chatError", "board": board, "contextKey": context, "error": "与专家的连接已断开。已有回答保存在 Octop，重新打开可继续。"] ) }
                 }
             }
@@ -609,7 +649,7 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
     private func showFullOctop(path: String, login: Bool) {
         guard path.hasPrefix("/"), !path.hasPrefix("//"), !path.contains("\\"), let url = URL(string: path, relativeTo: client.origin)?.absoluteURL, EndpointPolicy.sameOrigin(url, client.origin) else { return }
         loginMode = login
-        chatWindow.orderOut(nil); sizingWindow?.orderOut(nil)
+        hideChat(); sizingWindow?.orderOut(nil)
         if authWindow == nil {
             let config = WKWebViewConfiguration()
             config.userContentController.add(self, name: "authCallback")
@@ -642,7 +682,7 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
         do { try client.credentials.save(token, origin: origin) } catch { return }
         currentUser = user
         if loginMode { authWindow?.orderOut(nil); loginMode = false; showChat() }
-        if old != user["id"] as? Int { closeSockets(); speech.stopRecognition(); speech.stopSpeaking(); event(["type": "authChanged"]) }
+        if old != user["id"] as? Int { closeSockets(); wake.stop(); speech.stopRecognition(); speech.stopSpeaking(); event(["type": "authChanged"]) }
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
@@ -685,6 +725,22 @@ struct Main {
         if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--verify-kurocat"), index + 1 < ProcessInfo.processInfo.arguments.count {
             do { try KuroCatVerification.run(output: URL(fileURLWithPath: ProcessInfo.processInfo.arguments[index + 1])); exit(0) }
             catch { fputs("KuroCat verification: \(error.localizedDescription)\n", stderr); exit(1) }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--verify-business-speech") {
+            do {
+                guard let resources=Bundle.main.resourceURL else { throw CompanionError.invalidPath }
+                let decoder=try BusinessDecoder(resources:resources,rate:48000,words:"测试\n质退率\n不准入\n负利润")
+                withExtendedLifetime(decoder){ print("Business recognizer initialized without microphone.") }
+                exit(0)
+            } catch { fputs("Business ASR unavailable.\n",stderr); exit(1) }
+        }
+        if ProcessInfo.processInfo.arguments.contains("--verify-offline-wake") {
+            do {
+                guard let resources = Bundle.main.resourceURL else { throw CompanionError.invalidPath }
+                let decoder = try OfflineRecognizer(resources: resources, rate: 48000)
+                withExtendedLifetime(decoder) { print("Offline Mandarin decoder initialized. Microphone not opened.") }
+                exit(0)
+            } catch { fputs("Offline decoder unavailable.\n", stderr); exit(1) }
         }
         if ProcessInfo.processInfo.arguments.contains("--self-test") {
             do {

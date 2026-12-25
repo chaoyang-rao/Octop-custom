@@ -3,6 +3,7 @@ import { ArrowUp, Link2, Pin } from "lucide-react";
 import { PromptIcon } from "./boardIcons";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import ReportToSelf from "./ReportToSelf";
 import { askBoard } from "../../api/modules/boards";
 import { parseApiError } from "../../utils/apiError";
 import { useServerTimezone } from "../../hooks/useServerTimezone";
@@ -215,6 +216,11 @@ export default function AskData({
               <div className={styles[turn.role]} key={i}>
                 <small>{t(key + turn.role)}</small>
                 <div className={styles.answer}>{turn.text}</div>
+                {turn.role === "assistant" && (
+                  <ReportToSelf
+                    text={[turn.text, ...(turn.warnings ?? [])].join("\n")}
+                  />
+                )}
                 {turn.warnings?.map((warning, j) => (
                   <div className={styles.warning} key={j}>
                     {warning}

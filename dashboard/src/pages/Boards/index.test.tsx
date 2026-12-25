@@ -21,7 +21,11 @@ import type { SourceData, DynamicCard } from "./types";
 import Boards from ".";
 
 vi.mock("../../api/modules/boardMonitors", () => ({
-  boardMonitorsApi: { list: async () => [], plan: vi.fn() },
+  boardMonitorsApi: {
+    list: async () => [],
+    plan: vi.fn(),
+    settings: async () => ({ quietStart: null, quietEnd: null }),
+  },
 }));
 vi.mock("../../api/modules/boards", () => ({
   fetchBoardMetrics: vi.fn(),

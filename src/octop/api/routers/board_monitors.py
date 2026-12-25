@@ -12,7 +12,12 @@ from octop.infra.connectors.board_monitor_chat import (
     MonitorProposal,
     plan_monitor,
 )
-from octop.infra.connectors.board_monitors import BoardMonitors, Inbox, monitors_for
+from octop.infra.connectors.board_monitors import (
+    BoardMonitors,
+    DeliverySettings,
+    Inbox,
+    monitors_for,
+)
 from octop.infra.text_assist import require_host_models
 from octop.infra.users.identity import User
 
@@ -67,6 +72,18 @@ async def monitors(user: Member, service: Service) -> list[BoardMonitor]:
 @router.get("/inbox", summary="Count unread in-app board alerts and return the latest")
 async def inbox(user: Member, service: Service) -> Inbox:
     return await service.inbox(user)
+
+
+@router.get("/settings", summary="Read my quiet-hour delivery settings")
+async def delivery_settings(user: Member, service: Service) -> DeliverySettings:
+    return await service.settings(user)
+
+
+@router.put("/settings", summary="Save my quiet-hour delivery settings")
+async def save_delivery_settings(
+    body: DeliverySettings, user: Member, service: Service
+) -> DeliverySettings:
+    return await service.save_settings(user, body)
 
 
 @router.post(

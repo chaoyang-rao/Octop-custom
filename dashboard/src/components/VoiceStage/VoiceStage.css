@@ -1,0 +1,230 @@
+button.octop-wake,
+.input-tools button.octop-wake {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: auto;
+  padding: 0 10px;
+  height: 30px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--fn-text-brand, var(--blue, #2563eb));
+  font-size: 12px;
+  font-weight: 550;
+  border: 0;
+  border-radius: 15px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  cursor: pointer;
+}
+button.octop-wake:hover {
+  background: color-mix(in srgb, currentColor 15%, transparent);
+}
+button.octop-wake:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+dialog.octop-stage {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  isolation: isolate;
+  color: #f3fbff;
+  background: transparent;
+  border: 0;
+  box-sizing: border-box;
+  -webkit-user-select: none;
+  user-select: none;
+  outline: none;
+}
+dialog.octop-stage::backdrop {
+  background: radial-gradient(
+    ellipse at 50% 42%,
+    rgba(4, 12, 32, 0.87),
+    rgba(1, 6, 18, 0.912) 72%,
+    rgba(1, 5, 14, 0.94)
+  );
+  backdrop-filter: blur(11px) saturate(115%);
+  -webkit-backdrop-filter: blur(11px) saturate(115%);
+}
+.octop-stage .os-field {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 34% 38%, #003d791a, transparent 46%),
+    radial-gradient(ellipse at 72% 50%, #6535a71f, transparent 46%);
+  transition:
+    filter 0.45s,
+    opacity 0.45s;
+  animation: orb-enter 0.58s cubic-bezier(0.18, 0.85, 0.38, 1) both;
+}
+.octop-stage[data-phase="paused"] .os-field,
+.octop-stage[data-phase="failed"] .os-field {
+  filter: grayscale(0.8);
+  opacity: 0.54;
+}
+.octop-stage .os-controls {
+  display: flex;
+  position: absolute;
+  left: 50%;
+  bottom: max(7vh, 26px);
+  transform: translateX(-50%);
+  align-items: center;
+  gap: 15px;
+  padding: 8px 15px;
+  border: 1px solid #bbddff38;
+  border-radius: 64px;
+  background: linear-gradient(115deg, #60c6ff18, #5869a51e 47%, #ad83ec25);
+  box-shadow:
+    inset 0 1px 0 #e6fbff2b,
+    0 10px 24px #00051960,
+    0 0 36px #57bcff12;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+.octop-stage .os-controls button {
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  width: 48px;
+  height: 48px;
+  flex: none;
+  color: inherit;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  transition:
+    background-color 0.18s,
+    transform 0.18s;
+}
+.octop-stage .os-controls button svg {
+  width: 21px;
+  height: 21px;
+  stroke-width: 1.8;
+}
+.octop-stage .os-controls button:hover {
+  transform: translateY(-2px);
+  background-color: #9ddcff28;
+}
+.octop-stage .os-controls button[aria-pressed="false"] {
+  color: #ffd2db;
+  background-color: #ff547922;
+}
+.octop-stage .os-controls .os-end {
+  background: linear-gradient(145deg, #ff7d86, #f03965);
+  border-color: #ffc9cd55;
+  width: 52px;
+  height: 52px;
+  box-shadow: 0 2px 20px #f7497042;
+}
+.octop-stage .os-controls .os-end:hover {
+  filter: brightness(1.12);
+}
+.octop-stage[data-phase="listening"] .os-controls .os-mic {
+  color: #83fff6;
+  box-shadow: inset 0 0 15px #22fff421;
+  background: #0cdde818;
+}
+.octop-stage[data-phase="loading"] .os-mic {
+  animation: orb-wait 0.9s ease-in-out infinite alternate;
+}
+.octop-stage[data-phase="failed"] .os-controls .os-mic {
+  color: #ffc878;
+  border-color: #ffbb6655;
+}
+.octop-stage button:focus-visible,
+button.octop-wake:focus-visible {
+  outline: 2px solid #63dcff;
+  outline-offset: 4px;
+}
+@keyframes orb-enter {
+  from {
+    transform: scale(0.74);
+    opacity: 0.04;
+  }
+  to {
+    transform: scale(1);
+  }
+}
+@keyframes orb-wait {
+  from {
+    opacity: 0.4;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (max-width: 500px), (max-height: 565px) {
+  .octop-stage .os-controls {
+    bottom: 6vh;
+    gap: 12px;
+    padding: 6px 10px;
+  }
+  .octop-stage .os-controls button {
+    width: 43px;
+    height: 43px;
+  }
+  .octop-stage .os-controls .os-end {
+    width: 49px;
+    height: 49px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .octop-stage .os-field,
+  .octop-stage[data-phase="loading"] .os-mic {
+    animation: none;
+  }
+}
+.octop-stage .os-volume {
+  position: absolute;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  opacity: 1;
+  transition:
+    filter 0.45s,
+    opacity 0.45s;
+}
+.octop-stage .os-controls {
+  z-index: 1;
+}
+.octop-stage[data-phase="paused"] .os-volume,
+.octop-stage[data-phase="failed"] .os-volume {
+  filter: grayscale(0.85);
+  opacity: 0.48;
+}
+.octop-stage[data-phase="standby"] .os-volume {
+  opacity: 0.84;
+}
+.octop-stage .os-error {
+  position: absolute;
+  bottom: 24%;
+  left: 10%;
+  width: 80%;
+  text-align: center;
+  font-size: 13px;
+  color: #ffdbbb;
+}
+.octop-stage .os-reconnect {
+  position: absolute;
+  z-index: 1;
+  inset-inline: 0;
+  top: max(6vh, 24px);
+  margin-inline: auto;
+  width: fit-content;
+  padding: 5px 12px;
+  border-radius: 20px;
+  background: #09163194;
+  color: #d4efff;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}

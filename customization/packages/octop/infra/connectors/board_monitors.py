@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from octop.i18n import tr
 from octop.infra.connectors.accounts.actor import authenticated_vault_actor
@@ -34,6 +35,8 @@ _PREFIX = "boards.monitors."
 _PURPOSE = "board_monitors_fernet"
 _T = TypeVar("_T")
 Rows = list[dict[str, object]]
+SUMMARY_WINDOW_SECONDS = 90
+_CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
 class Inbox(BaseModel):
@@ -41,19 +44,68 @@ class Inbox(BaseModel):
     latest: MonitorEvent | None
 
 
+class DeliverySettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    quietStart: str | None = Field(default=None, max_length=5)
+    quietEnd: str | None = Field(default=None, max_length=5)
+
+    @model_validator(mode="after")
+    def check_quiet(self) -> DeliverySettings:
+        start, end = self.quietStart, self.quietEnd
+        if start is None and end is None:
+            return self
+        if not start or not end or not _CLOCK.fullmatch(start) or not _CLOCK.fullmatch(end):
+            raise ValueError("Quiet hours need a start and end time")
+        if start == end:
+            raise ValueError("Quiet hours cannot cover the whole day")
+        return self
+
+
 class _Rule(BaseModel):
     monitor: BoardMonitor
     bindings: list[str]
 
 
+class _Pending(BaseModel):
+    eventId: str
+    monitorId: str
+    kind: Literal["alert", "recovery"]
+    queuedAt: datetime
+    mergeKey: str
+    urgent: bool = False
+    summary: bool = False
+
+
 class _State(BaseModel):
     owner: str
     rules: dict[str, _Rule] = {}
+    pending: list[_Pending] = []
+    quietStart: str | None = None
+    quietEnd: str | None = None
 
     def get(self, mid: str) -> BoardMonitor:
         if mid not in self.rules:
             raise OctopError.localized(ErrorCode.NOT_FOUND)
         return self.rules[mid].monitor
+
+
+def _period_key(monitor: BoardMonitor) -> str:
+    source = monitor.recipe or ",".join(monitor.metrics)
+    filt = f"{monitor.filter.field}={monitor.filter.value}" if monitor.filter else ""
+    return f"{monitor.boardId}\0{source}\0{filt}"
+
+
+def _in_quiet(now: datetime, start: str | None, end: str | None) -> bool:
+    if not start or not end:
+        return False
+    clock = now.strftime("%H:%M")
+    if start < end:
+        return start <= clock < end
+    return clock >= start or clock < end
+
+
+def _event(monitor: BoardMonitor, event_id: str) -> MonitorEvent | None:
+    return next((item for item in monitor.events if item.id == event_id), None)
 
 
 class BoardMonitors:
@@ -103,6 +155,8 @@ class BoardMonitors:
                 m = rule.monitor
                 m.value, m.events, m.status = None, [], "unavailable"
                 m.error = tr("boards.monitor.unavailable", user.locale)
+        for rule in state.rules.values():
+            rule.monitor.events = [e for e in rule.monitor.events if e.delivered]
         return [r.monitor for r in state.rules.values()]
 
     async def list_rules(self, user: User) -> list[BoardMonitor]:
@@ -112,6 +166,22 @@ class BoardMonitors:
             for m in rules:
                 m.events = [e for e in m.events if e.id not in self._sending]
         return rules
+
+    async def settings(self, user: User) -> DeliverySettings:
+        _, state = await asyncio.to_thread(self._load, user.id)
+        return DeliverySettings(quietStart=state.quietStart, quietEnd=state.quietEnd)
+
+    async def save_settings(self, user: User, body: DeliverySettings) -> DeliverySettings:
+        uid = user.id
+        owner = await asyncio.to_thread(self._owner, uid)
+
+        def update(state: _State) -> DeliverySettings:
+            if state.owner != owner:
+                raise OctopError.localized(ErrorCode.ENTERPRISE_ACCESS_DENIED)
+            state.quietStart, state.quietEnd = body.quietStart, body.quietEnd
+            return body
+
+        return await asyncio.to_thread(self._change, uid, update)
 
     async def inbox(self, user: User) -> Inbox:
         events = [
@@ -287,28 +357,232 @@ class BoardMonitors:
                 )
                 return None
             event = m.observe(reading, now, user.locale)
-            return (event, subject) if event else None
+            if event and event.kind == "recovery":
+                held = [
+                    item
+                    for item in state.pending
+                    if item.monitorId == m.id and item.kind == "alert"
+                ]
+                if held:
+                    ids = {item.eventId for item in held}
+                    state.pending = [item for item in state.pending if item.eventId not in ids]
+                    for item in m.events:
+                        if item.id in ids or item.id == event.id:
+                            item.delivered = True
+                            item.read = True
+                    return None
+            if not event:
+                return None
+            hold = m.severity != "urgent" and (
+                _in_quiet(now, state.quietStart, state.quietEnd)
+                or (m.deliveryMode == "summary" and event.kind == "alert")
+            )
+            if hold:
+                state.pending.append(
+                    _Pending(
+                        eventId=event.id,
+                        monitorId=m.id,
+                        kind=event.kind,
+                        queuedAt=now,
+                        mergeKey=_period_key(m),
+                        urgent=m.severity == "urgent",
+                        summary=m.deliveryMode == "summary",
+                    )
+                )
+                return None
+            event.delivered = True
+            return (event, subject)
 
         result = await asyncio.to_thread(self._change, uid, record)
-        if not result:
+        if result:
+            # Commit before delivery so a restart cannot cause the same Feishu push twice.
+            event, subject = result
+            await self._deliver(user, subject, [event], event.message)
+        await self._flush(user)
+
+    async def _deliver(
+        self, user: User, subject: str, events: list[MonitorEvent], message: str
+    ) -> None:
+        uid = user.id
+        ids = [event.id for event in events]
+        monitor_ids = []
+        _, state = await asyncio.to_thread(self._load, uid)
+        for rule in state.rules.values():
+            if any(item.id in ids for item in rule.monitor.events):
+                monitor_ids.append(rule.monitor.id)
+        if not await asyncio.to_thread(self._authorized_sync, uid, monitor_ids):
             return
-        # Commit before delivery so a restart cannot cause the same Feishu push twice.
-        event, subject = result
-        self._sending.add(event.id)
+        self._sending.update(ids)
         try:
-            if await send_private_alert(self.server, uid, subject, event.message):
+            if await send_private_alert(self.server, uid, subject, message):
 
                 def sent(state: _State) -> None:
-                    if snapshot.id in state.rules:
-                        for item in state.get(snapshot.id).events:
-                            if item.id == event.id:
+                    for rule in state.rules.values():
+                        for item in rule.monitor.events:
+                            if item.id in ids:
                                 item.channel = "feishu"
+                                item.delivered = True
 
                 await asyncio.to_thread(self._change, uid, sent)
                 return
         finally:
-            self._sending.discard(event.id)
-        await notify_app(self.server, uid)
+            self._sending.difference_update(ids)
+        if await asyncio.to_thread(self._authorized_sync, uid, monitor_ids):
+            await notify_app(self.server, uid)
+
+    def _authorized_sync(self, uid: int, monitor_ids: list[str]) -> bool:
+        _, state = self._load(uid)
+        if not monitor_ids or state.owner != self._owner(uid):
+            return False
+        active = self.sync.store.runtime_bindings(uid)
+        for mid in monitor_ids:
+            rule = state.rules.get(mid)
+            if not rule or not rule.monitor.enabled or not active.keys() >= set(rule.bindings):
+                return False
+        return True
+
+    def _summary_message(
+        self, items: list[tuple[BoardMonitor, MonitorEvent]], locale: str, now: datetime
+    ) -> str:
+        first = items[0][0]
+        lines = [
+            tr(
+                "boards.monitor.summaryItem",
+                locale,
+                card=monitor.cardTitle,
+                name=monitor.name,
+                value=f"{(event.value if event.value is not None else monitor.value) or 0:,.12g}",
+                unit=event.unit or monitor.unit,
+                threshold=(
+                    f"{event.threshold:,.12g}{event.unit or monitor.unit}"
+                    if event.threshold is not None
+                    else ""
+                ),
+            )
+            for monitor, event in items
+        ]
+        return tr(
+            "boards.monitor.summary",
+            locale,
+            board=first.boardName,
+            items="\n".join(lines),
+            time=now.strftime("%Y-%m-%d %H:%M %Z"),
+        )
+
+    async def _flush(self, user: User) -> None:
+        uid = user.id
+        now = datetime.now(ZoneInfo(self.server.services.config.default_timezone))
+
+        _, preview = await asyncio.to_thread(self._load, uid)
+        if not preview.pending or _in_quiet(now, preview.quietStart, preview.quietEnd):
+            return
+        if not any(
+            not p.summary
+            or p.kind != "alert"
+            or (now - p.queuedAt).total_seconds() >= SUMMARY_WINDOW_SECONDS
+            for p in preview.pending
+        ):
+            return
+        # Re-fetch grants before exposing held events. A failed refresh keeps them pending.
+        try:
+            await self.sync.sync(user)
+        except OctopError:
+            return
+
+        def claim(state: _State) -> tuple[str, list[tuple[list[str], list[str], str]]] | None:
+            if not state.pending:
+                return None
+            quiet = _in_quiet(now, state.quietStart, state.quietEnd)
+            ready: list[_Pending] = []
+            kept: list[_Pending] = []
+            for item in state.pending:
+                rule = state.rules.get(item.monitorId)
+                event = _event(rule.monitor, item.eventId) if rule else None
+                if not rule or not rule.monitor.enabled or not event or event.delivered:
+                    continue
+                if item.kind == "alert" and not rule.monitor.incident:
+                    event.delivered = True
+                    event.read = True
+                    continue
+                wait = (
+                    item.summary
+                    and item.kind == "alert"
+                    and not item.urgent
+                    and (now - item.queuedAt).total_seconds() < SUMMARY_WINDOW_SECONDS
+                )
+                if item.urgent or (not quiet and not wait):
+                    ready.append(item)
+                else:
+                    kept.append(item)
+            state.pending = kept
+            if not ready:
+                return None
+            subject = str(self.sync.store.state(uid)["subject"])
+            batches: list[tuple[list[str], list[str], str]] = []
+            grouped: dict[str, list[_Pending]] = {}
+            singles: list[_Pending] = []
+            for item in ready:
+                if item.summary and item.kind == "alert" and not item.urgent:
+                    grouped.setdefault(item.mergeKey, []).append(item)
+                else:
+                    singles.append(item)
+            for item in singles:
+                rule = state.rules[item.monitorId]
+                event = _event(rule.monitor, item.eventId)
+                if not event:
+                    continue
+                if not self.sync.store.runtime_bindings(uid).keys() >= set(rule.bindings):
+                    event.delivered = True
+                    event.read = True
+                    continue
+                event.delivered = True
+                batches.append(([event.id], [item.monitorId], event.message))
+            for group in grouped.values():
+                pairs: list[tuple[BoardMonitor, MonitorEvent]] = []
+                ids: list[str] = []
+                mids: list[str] = []
+                allowed = True
+                for item in group:
+                    rule = state.rules[item.monitorId]
+                    event = _event(rule.monitor, item.eventId)
+                    if not event:
+                        continue
+                    if not self.sync.store.runtime_bindings(uid).keys() >= set(rule.bindings):
+                        allowed = False
+                    event.delivered = True
+                    pairs.append((rule.monitor, event))
+                    ids.append(event.id)
+                    mids.append(item.monitorId)
+                if not pairs:
+                    continue
+                if not allowed:
+                    for _, event in pairs:
+                        event.read = True
+                    continue
+                message = (
+                    pairs[0][1].message
+                    if len(pairs) == 1
+                    else self._summary_message(pairs, user.locale, now)
+                )
+                batches.append((ids, mids, message))
+            return subject, batches
+
+        claimed = await asyncio.to_thread(self._change, uid, claim)
+        if not claimed:
+            return
+        subject, batches = claimed
+        for ids, mids, message in batches:
+            if not await asyncio.to_thread(self._authorized_sync, uid, mids):
+                continue
+            _, state = await asyncio.to_thread(self._load, uid)
+            events = [
+                event
+                for rule in state.rules.values()
+                for event in rule.monitor.events
+                if event.id in ids
+            ]
+            if len(events) == len(ids):
+                await self._deliver(user, subject, events, message)
 
     async def _due(self, uid: int) -> None:
         try:
@@ -321,10 +595,12 @@ class BoardMonitors:
                     not m.checkedAt or (now - m.checkedAt).total_seconds() >= 60 * m.intervalMinutes
                 ):
                     groups.setdefault((m.recipe or "", *rule.bindings), []).append(m)
-            if groups:
-                user = await asyncio.to_thread(self.server.user_manager.get_by_id, uid)
-                if user:
+            user = await asyncio.to_thread(self.server.user_manager.get_by_id, uid)
+            if user:
+                await self._flush(user)
+                if groups:
                     await asyncio.gather(*(self._check_group(user, g) for g in groups.values()))
+                    await self._flush(user)
         except Exception as exc:
             logger.warning("Board monitor cycle skipped (%s)", type(exc).__name__)
 

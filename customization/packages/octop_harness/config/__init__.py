@@ -813,6 +813,8 @@ class HarnessAgentConfig:
     # MemoryService without an LLM; capture + raw FTS recall still work,
     # extraction degrades to ``failure_reason``.
     memory_aux_model_enabled: bool = True
+    # Optional host telemetry. Do not serialize the callback with model configuration.
+    on_aux_usage: Callable[[str, dict[str, Any]], None] | None = field(default=None, repr=False, compare=False)
     # Optional extract override. ``None`` → follow the live chat model, then
     # ``default_model``. Both fields are the same override (legacy light/heavy
     # names); the first non-empty value wins. Octop writes one ``aux_model``

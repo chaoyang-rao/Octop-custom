@@ -61,6 +61,13 @@ async def pull_chat_sync(
     response: Response,
     since: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=200),
+    thread_id: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=128,
+        description="Continue a long thread from more_messages.",
+    ),
+    after_seq: int = Query(default=0, ge=0, description="Last received sequence in that thread."),
     user: User = Depends(current_user),
     authorization: str | None = Header(default=None),
     server: Any = Depends(get_server),
@@ -75,6 +82,8 @@ async def pull_chat_sync(
         str(profile["subject"]),
         since=since,
         limit=limit,
+        thread_id=thread_id,
+        after_seq=after_seq,
     )
 
 

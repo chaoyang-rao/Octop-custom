@@ -14,6 +14,8 @@ vi.mock("../../api/modules/boardMonitors", () => ({
     toggle: vi.fn(),
     remove: vi.fn(),
     read: vi.fn(),
+    settings: vi.fn(),
+    saveSettings: vi.fn(),
   },
 }));
 vi.mock("../../hooks/useServerTimezone", () => ({
@@ -114,6 +116,14 @@ beforeEach(() => {
     .mockImplementation((element) => computed(element));
   vi.mocked(api.preview).mockResolvedValue({ value: 0, error: "" });
   vi.mocked(api.save).mockResolvedValue(monitor);
+  vi.mocked(api.settings).mockResolvedValue({
+    quietStart: null,
+    quietEnd: null,
+  });
+  vi.mocked(api.saveSettings).mockResolvedValue({
+    quietStart: null,
+    quietEnd: null,
+  });
   return () => void styles.mockRestore();
 });
 afterEach(() => vi.clearAllMocks());

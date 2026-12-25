@@ -46,12 +46,15 @@ from octop.infra.knowledge.gate import (
     set_feature_enabled,
 )
 from octop.infra.knowledge.jobs import enqueue_index_document, reindex_all_documents
+from octop.infra.knowledge.model_options import remote_models
 from octop.infra.knowledge.ocr import (
     ensure_ocr_deps_async,
     get_ocr_capability,
     set_ocr_settings,
     validate_ocr_settings,
 )
+from octop.infra.knowledge.rerank import get_rerank_capability, set_rerank_settings
+from octop.infra.knowledge.retrieve import search_knowledge
 from octop.infra.knowledge.service import (
     MAX_BASES_PER_OWNER,
     MAX_DOCS_PER_KB,
@@ -668,6 +671,135 @@ async def default_open_bases(
             if base.default_open and int(base.owner_user_id) == int(user.id)
         ]
     }
+
+
+class HitRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=1000)
+    k: int = Field(default=8, ge=1, le=20)
+
+
+class SearchHit(BaseModel):
+    document_id: str
+    filename: str
+    ordinal: int
+    passage: str
+    matched: str
+    vector_rank: int | None
+    keyword_rank: int | None
+    score: float
+    reranked: bool
+
+
+class RerankConfig(BaseModel):
+    enabled: bool
+    provider_id: str = ""
+    model: str = ""
+
+
+class RerankOptions(RerankConfig):
+    usable: bool
+    options: list[dict[str, str]]
+
+
+@router.get(
+    "/rerank-settings", summary="List available rerank models", response_model=RerankOptions
+)
+async def rerank_options(
+    server: OctopServer = Depends(get_server),
+    _admin: User = Depends(require_permission("knowledge_settings")),
+) -> RerankOptions:
+    services = server.services
+    assert services is not None
+
+    def load() -> RerankOptions:
+        options = [
+            {"provider_id": str(provider.id), "provider": provider.name, "model": row["id"]}
+            for provider in services.provider_repo.list_all()
+            for row in remote_models(provider, "rerank")
+        ]
+        return RerankOptions(
+            **get_rerank_capability(services.settings_repo.get, services.provider_repo),
+            options=options,
+        )
+
+    return await asyncio.to_thread(load)
+
+
+@router.put(
+    "/rerank-settings",
+    summary="Configure optional knowledge reranking",
+    response_model=RerankConfig,
+)
+async def configure_rerank(
+    body: RerankConfig,
+    request: Request,
+    server: OctopServer = Depends(get_server),
+    _admin: User = Depends(require_permission("knowledge_settings")),
+) -> RerankConfig:
+    assert server.services is not None
+    try:
+        await asyncio.to_thread(
+            set_rerank_settings,
+            server.services.settings_repo.set,
+            enabled=body.enabled,
+            provider_id=body.provider_id,
+            model=body.model,
+            provider_repo=server.services.provider_repo,
+        )
+    except ValueError as exc:
+        raise _map_knowledge_error(
+            exc, locale=resolve_request_locale(request), server=server
+        ) from exc
+    return body
+
+
+@router.post(
+    "/{kb_id}/hit-test",
+    summary="Test a query against a readable knowledge base",
+    response_model=list[SearchHit],
+)
+async def hit_test(
+    kb_id: str,
+    body: HitRequest,
+    request: Request,
+    server: OctopServer = Depends(get_server),
+    user: User = Depends(current_user),
+) -> list[SearchHit]:
+    try:
+        base = await asyncio.to_thread(
+            _knowledge_service(server).get_readable_base,
+            kb_id,
+            actor_user_id=user.id,
+            is_admin=_is_admin(user),
+        )
+        matches = await asyncio.to_thread(
+            search_knowledge,
+            server.services,
+            user_id=user.id,
+            is_admin=_is_admin(user),
+            query=body.query,
+            knowledge_base_ids=[kb_id],
+            k=body.k,
+            visible_bases=[base],
+        )
+        return [
+            SearchHit(
+                document_id=m.document.id,
+                filename=m.document.filename,
+                ordinal=m.hit.ordinal + 1,
+                passage=m.hit.text,
+                matched=m.hit.matched_text or m.hit.text,
+                vector_rank=m.vector,
+                keyword_rank=m.keyword,
+                score=m.score,
+                reranked=m.reranked,
+            )
+            for m in matches
+        ]
+    except Exception as exc:
+        raise _map_knowledge_error(
+            exc, locale=resolve_request_locale(request), server=server
+        ) from exc
 
 
 @router.get("/{kb_id}", summary="Get a visible knowledge base")

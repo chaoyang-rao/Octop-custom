@@ -20,6 +20,7 @@ import { TodoProgressPanel } from "../../../components/TodoProgressPanel";
 import {
   collectWriteTodosFromMessages,
   isWriteTodosToolName,
+  showTodoProgress,
 } from "../../../utils/parseWriteTodos";
 import MessageBubble from "./MessageBubble";
 import { ToolMediaStrip } from "./ToolMediaStrip";
@@ -248,8 +249,12 @@ export default function AssistantTurnView({
   const turnFileCount = useMemo(() => {
     const fromPaths = collectChatFilePaths(messages, agentId).length;
     if (fromPaths > 0) return fromPaths;
-    return (fullSplit.tools ?? []).filter((msg) =>
-      isWriteToolName(msg.toolData?.name),
+    return (fullSplit.tools ?? []).filter(
+      (msg) =>
+        msg.status !== "error" &&
+        !msg.errorInfo &&
+        !msg.toolData?.errorCode &&
+        isWriteToolName(msg.toolData?.name),
     ).length;
   }, [messages, agentId, fullSplit.tools]);
   const hasToolMedia =
@@ -288,14 +293,16 @@ export default function AssistantTurnView({
     turnHasProcessSummary(trailingSplit, { deferLoneDecision });
   const anyProcessShown = firstProcessSegmentIdx >= 0 || showTrailingProcess;
 
-  const todoPanel =
-    todoItems.length > 0 ? (
-      <TodoProgressPanel
-        items={todoItems}
-        isStreaming={todoStreaming}
-        followingProcessSummary={anyProcessShown}
-      />
-    ) : null;
+  const todoPanel = showTodoProgress(
+    todoItems,
+    turnStreaming || hasPendingHitl || !!fullSplit.errorMessages?.length,
+  ) ? (
+    <TodoProgressPanel
+      items={todoItems}
+      isStreaming={todoStreaming}
+      followingProcessSummary={anyProcessShown}
+    />
+  ) : null;
   const todoAtTop = todoPanel && !anyProcessShown ? todoPanel : null;
 
   const isWrapupTurn = messages.some((item) => item.teamWrapup);

@@ -1,5 +1,6 @@
 import type {
   BoardMonitor,
+  DeliverySettings,
   MonitorInput,
   MonitorEvent,
   MonitorChatInput,
@@ -22,6 +23,10 @@ export const boardMonitorsApi = {
     request<{ count: number; latest: MonitorEvent | null }>(base + "/inbox", {
       cache: "no-store",
     }),
+  settings: () =>
+    request<DeliverySettings>(base + "/settings", { cache: "no-store" }),
+  saveSettings: (body: DeliverySettings) =>
+    send<DeliverySettings>(base + "/settings", body, "PUT"),
   list: () => request<BoardMonitor[]>(base, { cache: "no-store" }),
   plan: (body: MonitorChatInput, signal: AbortSignal) =>
     request<MonitorProposal>(base + "/plan", {

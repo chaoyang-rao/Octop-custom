@@ -15,6 +15,46 @@ import {
 
 const thread = "versioned-history-test";
 
+it("restores the host's HTML attachment on the group conclusion", () => {
+  const url =
+    "/api/agents/primary/workspace/download?path=generated%2Foverview.html";
+  const messages = convertHistoryMessages(
+    [
+      {
+        id: "task-summary:scope:review",
+        role: "assistant",
+        agent_id: "primary",
+        team_wrapup: true,
+        content: [
+          { type: "text", text: "Production summary" },
+          {
+            type: "file",
+            workspace_path: "generated/overview.html",
+            media_type: "text/html",
+            filename: "overview.html",
+            url,
+          },
+        ],
+      },
+    ],
+    "team",
+  );
+  expect(visibleConversationMessages(messages, "team", true)).toMatchObject([
+    {
+      speakerAgentId: "primary",
+      teamWrapup: true,
+      content: "Production summary",
+      attachments: [
+        {
+          url,
+          filename: "overview.html",
+          workspacePath: "generated/overview.html",
+        },
+      ],
+    },
+  ]);
+});
+
 it("recognizes old private task receipts after the history DTO omits internal metadata", () => {
   const messages = convertHistoryMessages(
     [
@@ -580,5 +620,66 @@ describe("cache ordering and stale history responses", () => {
     });
     expect(result.current.historyRefreshing).toBe(false);
     expect(result.current.messages).toHaveLength(25);
+  });
+});
+
+describe("pending HITL on older pages", () => {
+  it("does not inject the thread's pending card into an older page", async () => {
+    chatStore.setHistoryPage(
+      thread,
+      [
+        {
+          id: "live-ask",
+          role: "assistant",
+          content: "",
+          status: "done",
+          timestamp: 2,
+          hitlData: {
+            action_requests: [
+              { name: "ask_user_question", args: { questions: [] } },
+            ],
+            status: "pending",
+            pending_id: "p1",
+          },
+        },
+      ],
+      { hasMore: true, nextOffset: 25, nextCursor: "boundary" },
+    );
+    vi.spyOn(octopThreadsApi, "history").mockResolvedValue({
+      thread_id: thread,
+      messages: [
+        { id: "older", role: "user", content: "older question" },
+        {
+          id: "orphan-ask",
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "tooluse_orphan",
+              name: "ask_user_question",
+              input: { questions: [{ question: "old question" }] },
+            },
+          ],
+        },
+      ],
+      has_more: false,
+      hitl_pending: {
+        pending_id: "p1",
+        action_requests: [
+          { name: "ask_user_question", args: { questions: [] } },
+        ],
+      },
+    });
+    const { result } = renderHook(() => useChat(thread, "agent"));
+    await act(async () => {
+      await result.current.loadMoreHistory();
+    });
+    const messages = chatStore.getSnapshot(thread).messages;
+    const owners = messages
+      .filter((m) => m.hitlData?.pending_id === "p1")
+      .map((m) => m.id);
+    expect(owners).toEqual(["live-ask"]);
+    expect(messages.at(-1)?.id).toBe("live-ask");
+    expect(messages.some((m) => m.content === "older question")).toBe(true);
   });
 });

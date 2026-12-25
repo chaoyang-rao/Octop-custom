@@ -350,7 +350,10 @@ export function CustomMcpTab({ focusServerName }: CustomMcpTabProps) {
       } else {
         const map = cardsToServers([card]);
         const server = map[card.name.trim()];
-        result = await connectorsApi.testCustomMcp({ server });
+        result = await connectorsApi.testCustomMcp({
+          name: card.name.trim(),
+          server,
+        });
       }
       applyProbeResult(card, result, { fromSave });
     } catch (e) {

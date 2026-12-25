@@ -1,3 +1,4 @@
+import UsageAnalysis from "./UsageAnalysis";
 /**
  * Token Usage — account-level analytics.
  *
@@ -1106,6 +1107,12 @@ export default function TokenUsagePage() {
               className={styles.toolbarFilterSelect}
               style={{ width: isMobile ? undefined : 200 }}
               options={agentOptions}
+            />
+            <UsageAnalysis
+              key={JSON.stringify([windowKey, adminUserFilter, agentFilter])}
+              range={windowKey}
+              uid={adminUserFilter}
+              agent={agentFilter}
             />
             <Button
               icon={<Download size={14} />}

@@ -32,7 +32,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
@@ -106,6 +106,7 @@ class HarnessAgentLLMClient:
         thinking: ThinkingMode = "auto",
         max_retries: int = 2,
         retry_backoff_s: float = 1.0,
+        on_aux_usage: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         configured = _first_ref(aux_model, light_model, heavy_model)
         if configured is None and default_model is None:
@@ -123,6 +124,7 @@ class HarnessAgentLLMClient:
         self._max_retries = max_retries
         self._retry_backoff_s = retry_backoff_s
         self._factory = factory
+        self._on_aux_usage = on_aux_usage
         self._aux_model = configured
         self._default_model = default_model
         self._light_timeout_s = light_timeout_s if light_timeout_s is not None else self.DEFAULT_LIGHT_TIMEOUT_S
@@ -251,6 +253,15 @@ class HarnessAgentLLMClient:
             )
             try:
                 response = bound_model.invoke(messages, config={"callbacks": []})
+                if self._on_aux_usage is not None:
+                    try:
+                        usage = getattr(response, "usage_metadata", None)
+                        if not usage:
+                            usage = (getattr(response, "response_metadata", None) or {}).get("token_usage")
+                        if isinstance(usage, dict) and usage:
+                            self._on_aux_usage(ref, dict(usage))
+                    except Exception:
+                        logger.warning("Memory usage callback failed")
                 return stringify_content(response.content)
             except Exception as exc:
                 if temperature is not None and _is_temperature_rejection(exc):

@@ -22,7 +22,7 @@ final class EngineRuntime {
 
     static var home: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("OctopCompanion", isDirectory: true)
+            .appendingPathComponent(Bundle.main.object(forInfoDictionaryKey: "OctopPersonalTrial") as? Bool == true ? "OctopCompanionTrial1225" : "OctopCompanion", isDirectory: true)
     }
     func start() async throws -> URL {
         if let origin, process?.isRunning == true { return origin }

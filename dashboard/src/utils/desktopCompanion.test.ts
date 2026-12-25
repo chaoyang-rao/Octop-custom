@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { companionLaunchURL, isCompanionSupported } from "./desktopCompanion";
 
 describe("desktop companion launch boundary", () => {
@@ -33,4 +33,18 @@ describe("desktop companion launch boundary", () => {
       expect(isCompanionSupported(ua)).toBe(false);
     }
   });
+});
+
+it("selects only the trial scheme in a private build", () => {
+  vi.stubEnv("VITE_OCTOP_PERSONAL_TRIAL", "1");
+  try {
+    expect(companionLaunchURL("?action=open&token=private")).toBe(
+      "octop-companion-trial1225://open",
+    );
+    expect(companionLaunchURL("?action=size")).toBe(
+      "octop-companion-trial1225://size",
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

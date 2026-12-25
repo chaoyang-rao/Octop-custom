@@ -90,6 +90,7 @@ class EnterpriseMcpSync:
             entries.append(
                 {
                     **entry.model_dump(mode="json"),
+                    "url": self.store.connection_url(entry, state.get("via_domain", False)),
                     "enabled": enabled,
                     "server_name": name,
                     "fingerprint": entry_fingerprint(entry),
@@ -126,9 +127,11 @@ class EnterpriseMcpSync:
         client = client_for(self.server)
         if client is None:
             raise OctopError.localized(ErrorCode.ENTERPRISE_NOT_CONFIGURED, user.locale)
-        subject, raw = await client.fetch_mcp_catalog(user)
+        subject, raw, via_domain = await client.fetch_mcp_catalog(user)
         snapshot = validate_snapshot(raw)
-        await asyncio.to_thread(self.store.receive, user.id, subject, snapshot)
+        await asyncio.to_thread(
+            self.store.receive, user.id, subject, snapshot, via_domain=via_domain
+        )
 
     async def sync(self, user: User) -> dict[str, Any]:
         async with self._lock(user.id):
@@ -142,15 +145,21 @@ class EnterpriseMcpSync:
         return await asyncio.to_thread(self.status, user)
 
     async def _gateway_credentials(
-        self, user: User, entry: CatalogEntry, mode: AuthMode, account_id: str = ""
+        self,
+        user: User,
+        entry: CatalogEntry,
+        mode: AuthMode,
+        via_domain: bool,
+        account_id: str = "",
     ) -> dict[str, str]:
         client = client_for(self.server)
         if client is None:
             raise OctopError.localized(ErrorCode.ENTERPRISE_NOT_CONFIGURED)
         state = await asyncio.to_thread(client._state, user.id)
-        result = await client._remote(
+        _, result = await client._remote_with_origin(
             "POST",
             "/api/enterprise/mcp/grants/" + entry.entry_id,
+            use_backup=via_domain,
             token=state["token"],
             body={
                 "auth_mode": mode,
@@ -169,6 +178,7 @@ class EnterpriseMcpSync:
 
     async def _ensure_gateway_authorizations(self, user: User) -> None:
         state = await asyncio.to_thread(self.store.state, user.id)
+        via_domain = state.get("via_domain", False)
         for entry in self.store._entries(state, "desired").values():
             reference = state["desired_auth"].get(entry.entry_id, {})
             if (
@@ -186,12 +196,12 @@ class EnterpriseMcpSync:
                 continue
             try:
                 credentials = await self._gateway_credentials(
-                    user, entry, reference.get("auth_mode", "none")
+                    user, entry, reference.get("auth_mode", "none"), via_domain
                 )
                 result = await probe_custom_mcp_server(
                     {
                         "transport": "streamable_http",
-                        "url": entry.url,
+                        "url": self.store.connection_url(entry, via_domain),
                         "headers": self.store.headers(entry, credentials),
                     }
                 )
@@ -366,7 +376,9 @@ class EnterpriseMcpSync:
         account_id: str = "",
         expires_at: str | None = None,
     ) -> dict[str, Any]:
-        subject = self.store.state(user.id)["subject"]
+        state = await asyncio.to_thread(self.store.state, user.id)
+        subject = state["subject"]
+        via_domain = state.get("via_domain", False)
         entry = await asyncio.to_thread(self.store.desired_entry, user.id, entry_id)
         if entry_fingerprint(entry) != expected_fingerprint:
             raise OctopError.localized(ErrorCode.ENTERPRISE_MCP_CATALOG_CONFLICT, user.locale)
@@ -383,7 +395,7 @@ class EnterpriseMcpSync:
         credentials = {key: incoming.get(key, "") for key in fields}
         if gateway:
             credentials = (
-                await self._gateway_credentials(user, entry, mode, account_id)
+                await self._gateway_credentials(user, entry, mode, via_domain, account_id)
                 if mode == "none" or use_company_identity
                 else {**credentials, "auth_mode": mode}
             )
@@ -392,7 +404,11 @@ class EnterpriseMcpSync:
         headers = self.store.headers(entry, credentials)
         # Probe protocol initialization/tool listing, never a business tool call.
         result = await probe_custom_mcp_server(
-            {"transport": "streamable_http", "url": entry.url, "headers": headers}
+            {
+                "transport": "streamable_http",
+                "url": self.store.connection_url(entry, via_domain),
+                "headers": headers,
+            }
         )
         if result.get("ok") is not True:
             code = (

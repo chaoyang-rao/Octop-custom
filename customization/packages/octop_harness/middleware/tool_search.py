@@ -115,6 +115,10 @@ def _is_self_deferred(tool: BaseTool) -> bool:
     return extras.get("defer_loading") is True
 
 
+def _preloaded(tool: Any) -> bool:
+    return isinstance(tool, BaseTool) and (tool.metadata or {}).get("harness_preload_schema") is True
+
+
 def _make_eager(tool: Any) -> Any:
     """Return a tool copy without a provider-specific defer marker."""
     if not isinstance(tool, BaseTool) or not _is_self_deferred(tool):
@@ -256,10 +260,10 @@ class ToolSearchMiddleware(AgentMiddleware[ClientToolSearchState, Any]):
                 should_defer = True
             if self._defer_mcp_tools and tool.name in self._mcp_tool_names:
                 should_defer = True
-            if should_defer:
+            if should_defer and not _preloaded(tool):
                 selected[tool.name] = tool
             else:
-                eager.append(tool)
+                eager.append(_make_eager(tool))
 
         self._remember_catalog(self._request_thread_key(), selected)
         loaded = _loaded_names(request.state)
@@ -285,6 +289,11 @@ class ToolSearchMiddleware(AgentMiddleware[ClientToolSearchState, Any]):
         if self._defer_mcp_tools:
             selected |= self._mcp_tool_names & visible_names
 
+        preloaded = {tool.name for tool in tools if isinstance(tool, BaseTool) and _preloaded(tool)}
+        if preloaded:
+            selected -= preloaded
+            tools = [_make_eager(tool) if _preloaded(tool) else tool for tool in tools]
+            request = request.override(tools=tools)
         has_deferred = bool(selected) or any(isinstance(tool, BaseTool) and _is_self_deferred(tool) for tool in tools)
         if not has_deferred:
             return request, None
@@ -388,7 +397,7 @@ class ToolSearchMiddleware(AgentMiddleware[ClientToolSearchState, Any]):
 
     def _unloaded_error(self, request: ToolCallRequest) -> ToolMessage | Command[Any] | None:
         name = str(request.tool_call.get("name", ""))
-        if name == _TOOL_SEARCH_NAME:
+        if name == _TOOL_SEARCH_NAME or _preloaded(request.tool):
             return None
         catalog = self._catalog(_thread_key(request.runtime.config))
         deferred = name in self._deferred_tools or name in catalog

@@ -107,7 +107,7 @@ export default function ChatFaultAdmin({
           />
         </div>
         <Table<ChatFaultRecord>
-          rowKey="id"
+          rowKey={(row) => [row.id, row.tool_name, row.detail_code].join(":")}
           size="small"
           loading={loading}
           dataSource={items}
@@ -142,6 +142,35 @@ export default function ChatFaultAdmin({
               title: t("feedback.faultCode"),
               dataIndex: "code",
               render: (reason: string) => t(`feedback.faultCodes.${reason}`),
+            },
+            {
+              title: t("feedback.faultOutcome"),
+              render: (_, row) =>
+                t(`feedback.faultOutcomes.${row.outcome || "unknown"}`),
+            },
+            {
+              title: t("feedback.faultTool"),
+              render: (_, row) =>
+                row.tool_name ? (
+                  <Typography.Text copyable>{row.tool_name}</Typography.Text>
+                ) : (
+                  "—"
+                ),
+            },
+            {
+              title: t("feedback.faultSummary"),
+              render: (_, row) =>
+                row.detail_code ? (
+                  <>
+                    {t(`feedback.faultDetails.${row.detail_code}`)}
+                    <br />
+                    <Typography.Text type="secondary">
+                      {row.detail_code}
+                    </Typography.Text>
+                  </>
+                ) : (
+                  row.code
+                ),
             },
             {
               title: t("feedback.elapsed"),

@@ -56,6 +56,11 @@ _SYNC_READ_PATHS = {
 _GATEWAY_FAILURES = {502, 503, 504, 520, 521, 522, 523, 524, 525, 526}
 
 
+def mcp_transport_origin(authority: str, via_domain: bool) -> str:
+    """Only the built-in company gateway has a second trusted HTTPS origin."""
+    return _COMPANY_LOGIN if via_domain and authority == _COMPANY_AUTHORITY else authority
+
+
 def local_machine_id(services: Any) -> str:
     """Stable per-installation machine identifier for device diagnostics (never blocks login)."""
     settings = getattr(services, "settings_repo", None)
@@ -331,6 +336,9 @@ class EnterpriseClient:
         route = path.partition("?")[0]
         if path in _LOGIN_PATHS and self.login_url == _COMPANY_LOGIN:
             origins = (_COMPANY_AUTHORITY,) if use_backup else (_COMPANY_LOGIN, _COMPANY_AUTHORITY)
+        elif method == "POST" and route.startswith(CENTER_PATH + "/mcp/grants/"):
+            # Issue once on the catalog's working connection. A grant is not an idempotent read.
+            origins = (mcp_transport_origin(self.authority, use_backup),)
         elif self.authority == _COMPANY_AUTHORITY and (
             (
                 method == "GET"
@@ -710,14 +718,16 @@ class EnterpriseClient:
             method, BOARD_TEMPLATES_PATH + "/" + operation, token=state["token"], body=body
         )
 
-    async def fetch_mcp_catalog(self, user: User) -> tuple[str, dict[str, Any]]:
+    async def fetch_mcp_catalog(self, user: User) -> tuple[str, dict[str, Any], bool]:
         """Use the company credential only for its dedicated read-only directory."""
         current = await self.authorize(user, force=True)
         if not user_has_permission(current, "connector_enabled"):
             raise enterprise_error(ErrorCode.ENTERPRISE_ACCESS_DENIED)
         state = await asyncio.to_thread(self._state, user.id)
-        snapshot = await self._remote("GET", CENTER_PATH + "/mcp/catalog", token=state["token"])
-        return str(state["subject"]), snapshot
+        origin, snapshot = await self._remote_with_origin(
+            "GET", CENTER_PATH + "/mcp/catalog", token=state["token"]
+        )
+        return str(state["subject"]), snapshot, origin != self.authority
 
     async def submit_meeting_record(self, user: User, body: dict[str, Any]) -> dict[str, Any]:
         """Send captured meeting data using this member's revocable identity grant."""

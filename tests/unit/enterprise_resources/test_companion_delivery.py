@@ -240,3 +240,42 @@ def test_windows_install_preserves_data_and_rejects_alias_paths(tmp_path):
         bundle.writestr("Dora/file", b"two")
     with pytest.raises(OctopError):
         companion_windows.validate_archive(archive)
+
+
+async def test_trial_launcher_only_opens_matching_local_companion(signed, monkeypatch, tmp_path):
+    node = signed.company.nodes[0]
+    target = tmp_path.resolve() / "哆啦 个人体验版.app"
+    monkeypatch.setenv("OCTOP_PERSONAL_TRIAL_PET", str(target))
+    monkeypatch.setattr(launcher_module.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        launcher_module, "companion_access", AsyncMock(return_value={"allowed": True})
+    )
+    commands = []
+    monkeypatch.setattr(
+        launcher_module.subprocess, "run", lambda command, **kwargs: commands.append(command)
+    )
+    launcher = CompanionLauncher(node.server)
+    with pytest.raises(OctopError):
+        await launcher.launch(node.user)
+    assert not commands
+    (target / "Contents").mkdir(parents=True)
+    info = target / "Contents/Info.plist"
+    info.write_bytes(
+        plistlib.dumps({"CFBundleIdentifier": BUNDLE_ID, "CFBundleShortVersionString": "0.10.22"})
+    )
+    with pytest.raises(OctopError):
+        await launcher.launch(node.user)
+    assert not commands
+    info.write_bytes(
+        plistlib.dumps(
+            {
+                "CFBundleIdentifier": "com.chaoyangrao.octop.companion.trial1225",
+                "OctopPersonalTrial": True,
+                "CFBundleShortVersionString": "0.10.29",
+            }
+        )
+    )
+    result = await launcher.launch(node.user, "open")
+    assert result["opened"] and not result["update_pending"]
+    assert commands[0][0] == "/usr/bin/codesign"
+    assert commands[1] == ["/usr/bin/open", "-a", str(target), "octop-companion-trial1225://open"]

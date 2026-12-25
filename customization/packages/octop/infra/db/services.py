@@ -12,6 +12,7 @@ from octop.infra.crypto.sealed_repos import (
     SealedVoiceProviderRepo,
 )
 from octop.infra.db.pool import DatabasePool
+from octop.infra.db.repos.activity import ActivityRepo
 from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.audit import AuditRepo
 from octop.infra.db.repos.auth_challenges import AuthChallengeRepo
@@ -74,6 +75,7 @@ class RepoBundle:
     secret_repo: SecretRepo
     audit_repo: AuditRepo
     usage_repo: UsageRepo
+    activity_repo: ActivityRepo
     company_model_usage_repo: CompanyModelUsageRepo
     feedback_repo: FeedbackRepo
     chat_fault_repo: ChatFaultRepo
@@ -121,6 +123,7 @@ class RepoBundle:
             secret_repo=secret_repo,
             audit_repo=AuditRepo(db),
             usage_repo=CompanyAwareUsageRepo(db),
+            activity_repo=ActivityRepo(db),
             company_model_usage_repo=CompanyModelUsageRepo(db),
             feedback_repo=FeedbackRepo(db),
             chat_fault_repo=ChatFaultRepo(db),

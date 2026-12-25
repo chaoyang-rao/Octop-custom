@@ -113,6 +113,8 @@ export function initialMonitor(
     intervalMinutes: board.refreshMinutes || 15,
     enabled: true,
     notifyRecovery: true,
+    deliveryMode: "immediate",
+    severity: "normal",
   };
 }
 
@@ -138,6 +140,8 @@ export function editMonitor(monitor: BoardMonitor): MonitorInput {
     intervalMinutes,
     enabled,
     notifyRecovery,
+    deliveryMode,
+    severity,
   } = monitor;
   return {
     boardId,
@@ -160,6 +164,8 @@ export function editMonitor(monitor: BoardMonitor): MonitorInput {
     intervalMinutes,
     enabled,
     notifyRecovery,
+    deliveryMode: deliveryMode ?? "immediate",
+    severity: severity ?? "normal",
   };
 }
 

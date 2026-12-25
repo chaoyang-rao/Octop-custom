@@ -304,6 +304,42 @@ async def test_needs_user_blocks_auto_loop_and_resume_input_is_consumed_once(env
     assert scope["resume_seq"] == scope["handled_resume_seq"] == 1
 
 
+async def test_followup_returned_during_review_still_triggers_automatic_wrapup(env):
+    new_scope(env)
+    add_member(env)
+    complete_member(env)
+
+    async def delegate_and_receive(scope):
+        child = await env.manager.enqueue(
+            env.uid,
+            TaskCreate(
+                agent_id="next",
+                title="Clarify the counting period",
+                prompt="Confirm whether both totals cover the same dates",
+                origin_thread_id=env.origin,
+            ),
+            coordination={"scope_id": scope["scope_id"]},
+        )
+        await env.manager.decide_coordination(
+            env.uid, scope["scope_id"], decision="continue", summary="", question=""
+        )
+        complete_member(env, child.task_id)
+
+    env.invoke.actions = [delegate_and_receive, "ready"]
+    await schedule(env)
+    assert env.repos.task_coordination_repo.get("scope")["state"] == "pending"
+    await schedule(env)
+    await schedule(env)
+
+    scope = env.repos.task_coordination_repo.get("scope")
+    assert scope["state"] == "idle"
+    assert scope["summary"] == "reviewed evidence"
+    assert scope["question"] == ""
+    assert env.invoke.model_calls == 2
+    assert "Clarify the counting period" in env.invoke.calls[-1]["prompt"]
+    env.gateway.notify_dashboard_push.assert_not_awaited()
+
+
 async def test_review_budget_stops_before_a_ninth_model_turn(env):
     new_scope(env)
     add_member(env)

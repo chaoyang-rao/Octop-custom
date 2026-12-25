@@ -228,6 +228,8 @@ def _memory_aux_model_settings(
 def memory_extract_supported_options() -> list[str]:
     """Call options supported by the installed harness, for the settings UI."""
     fields = {
+        "memory_capture_enabled": "memory_capture_enabled",
+        "memory_recall_inject_enabled": "memory_recall_inject_enabled",
         "extract_max_tokens": "memory_extract_max_tokens",
         "extract_light_timeout_s": "memory_aux_light_timeout_s",
         "extract_heavy_timeout_s": "memory_aux_heavy_timeout_s",
@@ -256,8 +258,9 @@ def _memory_extract_settings(
     if not isinstance(mem, dict):
         return {}
     out: dict[str, Any] = _memory_aux_model_settings(mem, supported_fields, is_ref_usable)
-    if "memory_enabled" in supported_fields and isinstance(mem.get("memory_enabled"), bool):
-        out["memory_enabled"] = mem["memory_enabled"]
+    for key in ("memory_enabled", "memory_capture_enabled", "memory_recall_inject_enabled"):
+        if key in supported_fields and isinstance(mem.get(key), bool):
+            out[key] = mem[key]
     if "memory_extract_on_session_end" in supported_fields and isinstance(
         mem.get("extract_on_session_end"), bool
     ):
@@ -4845,6 +4848,9 @@ class AgentManager:
             *(() if harness_handles_mcp_tool_errors() else (McpOutputSchemaMiddleware(),)),
             WorkspaceImageMaterializeMiddleware(workspace=ws),
             ThreadArtifactsMiddleware(
+                workspace=ws,
+                versions=self._repos.activity_repo,
+                owner_id=row.user_id,
                 thread_repo=self._repos.thread_repo,
                 workspace_dir=harness_workspace,
                 agent_id=row.agent_id,
@@ -5016,6 +5022,21 @@ class AgentManager:
         )
 
         harness_fields: dict[str, Any] = {}
+        if "on_aux_usage" in _HARNESS_AGENT_CONFIG_FIELDS and row.user_id:
+
+            def record_memory(model: str, counts: dict[str, Any]) -> None:
+                from octop.infra.gateway.process.usage_record import record_turn_usage
+
+                record_turn_usage(
+                    self._repos.usage_repo,
+                    agent_id=row.agent_id,
+                    user_id=int(row.user_id or 0),
+                    thread_id="",
+                    usage={**counts, "model": model},
+                    source="memory_extract",
+                )
+
+            harness_fields["on_aux_usage"] = record_memory
         if "defer_mcp_tools" in _HARNESS_AGENT_CONFIG_FIELDS:
             harness_fields["defer_mcp_tools"] = True
         if "progressive_catalog_enabled" in _HARNESS_AGENT_CONFIG_FIELDS:
@@ -5099,6 +5120,7 @@ class AgentManager:
 
                 retry_middleware: Any = SafeModelFailoverMiddleware(
                     health=self._model_health,
+                    note_retry=self._repos.activity_repo.retry,
                     allow_model=lambda uid, ref: self.model_ref_allowed_for_user(
                         uid or row.user_id or 0, ref
                     ),
@@ -5159,6 +5181,7 @@ class AgentManager:
             stream_host=getattr(room, "stream_host_followup_to_room", None),
             take_prompt=getattr(room, "take_peer_prompt", None)
             or getattr(proc, "take_team_peer_prompt", None),
+            prepare_member=getattr(room, "_prepare_member_request", None),
         )
 
     def _connector_write_interrupts(self, user_id: int | None) -> dict[str, Any]:

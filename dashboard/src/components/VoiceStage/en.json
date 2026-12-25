@@ -1,0 +1,31 @@
+{
+  "entry": "Voice chat",
+  "standby": "Listening locally. Speak to continue.",
+  "title": "Voice chat",
+  "mute": "Mute microphone",
+  "resume": "Resume microphone",
+  "stop": "End voice chat",
+  "micError": "Check microphone access and the offline voice model.",
+  "cloudError": "Reconnect to Qwen or switch to local voice.",
+  "budget": "Monthly estimate reached CNY 30 or is unavailable. Switch to local voice.",
+  "retry": "Retry",
+  "soundOff": "Mute replies",
+  "soundOn": "Read replies aloud",
+  "reconnecting": "Reconnecting",
+  "speakerRejected": "Ignored voice from another speaker",
+  "connectionErrors": {
+    "network": "Check your network and try again.",
+    "timeout": "Qwen timed out. Please try again.",
+    "auth": "Check the API key and Beijing workspace in Voice settings.",
+    "quota": "Check your Alibaba Cloud quota or switch to local voice.",
+    "rate_limit": "Too many requests. Please try again later.",
+    "service": "Qwen is unavailable. Please try again later.",
+    "protocol": "This Qwen session failed. Please reconnect.",
+    "closed": "The Qwen session ended. Please reconnect.",
+    "keychain": "Allow Keychain access to the Qwen credentials and try again.",
+    "missing": "Connect Alibaba Cloud in Voice settings.",
+    "overflow": "Audio could not keep up. Check the network and retry.",
+    "no_audio": "Qwen did not return audio. Please try again.",
+    "playback": "Check your audio output device and try again."
+  }
+}

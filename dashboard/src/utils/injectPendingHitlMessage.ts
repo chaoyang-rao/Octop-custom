@@ -38,13 +38,14 @@ export function injectPendingHitlMessage(
   ) {
     return messages;
   }
-  const reconstructedIdx = messages.findIndex(
-    (m) => m.hitlData?.status === "pending" && !m.hitlData.pending_id,
-  );
-  if (reconstructedIdx >= 0) {
-    const current = messages[reconstructedIdx];
+  // The pending pause is always the newest ask. An older orphan (an ask whose
+  // answer never reached history) must not take its pending id.
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const current = messages[i];
+    if (current.hitlData?.status !== "pending" || current.hitlData.pending_id)
+      continue;
     const next = [...messages];
-    next[reconstructedIdx] = {
+    next[i] = {
       ...current,
       id: injectedId || current.id,
       hitlData: {

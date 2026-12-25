@@ -373,6 +373,7 @@ Bundled experts live in `src/octop/infra/agents/experts/library/`
 | `DELETE` | `/agents/{aid}/workspace/file` | owner | delete a content file |
 | `POST`   | `/agents/{aid}/workspace/rename` | owner | rename / move |
 | `POST`   | `/agents/{aid}/workspace/upload` | owner | multipart upload → backend (not `max_upload_mb`) |
+| `POST`   | `/agents/{aid}/workspace/archive` | owner | Import a ZIP in merge or replace mode. Up to 200 MiB uploaded, 10,000 entries and 500 MiB expanded. Validation runs before clearing the local workspace. |
 | `GET`    | `/agents/{aid}/workspace/download` | owner | download a file |
 | `GET`    | `/agents/{aid}/workspace/mention-index` | owner | bounded `@` file names via the workspace backend (`truncated` when capped; short cache) |
 | `GET`    | `/agents/{aid}/workspace/glob` | owner | glob backend paths |
@@ -394,6 +395,7 @@ Bundled experts live in `src/octop/infra/agents/experts/library/`
 | `GET`    | `/agents/{aid}/heartbeat-config` | owner | read heartbeat YAML |
 | `PUT`    | `/agents/{aid}/heartbeat-config` | owner | write heartbeat YAML |
 | `GET`    | `/agents/{aid}/memory/daily` | owner | list daily memory files |
+| `GET`/`PUT` | `/agents/{aid}/memory/extract-config` | owner/admin | Read or update memory settings. Omitted fields retain their stored values. |
 | `GET`/`PUT` | `/agents/{aid}/memory/strong` | owner | read/edit user-maintained MEMORY.md, including for stopped agents; new sessions snapshot full content once, existing sessions keep their snapshot |
 | `GET`/`PUT` | `/agents/{aid}/memory/user` | owner | read/edit user-maintained USER.md with the same session snapshot policy; distinct from the derived profile |
 | `GET` | `/agents/{aid}/memory/manual-review` | owner | read persisted reconciliation status against current documents; no model call or memory mutation |
@@ -401,6 +403,13 @@ Bundled experts live in `src/octop/infra/agents/experts/library/`
 | `GET`    | `/agents/{aid}/memory/daily/{filename}` | owner | read one daily memory |
 | `DELETE` | `/agents/{aid}/memory/daily/{filename}` | owner | delete one daily memory |
 | `GET`/`POST` | `/memory/...` | user | memory API (dashboard memory tab) |
+
+The extraction-config API accepts independent `memory_capture_enabled` and
+`memory_recall_inject_enabled` booleans. Both default to `true`. Set the first to
+`false` to stop automatic conversation-event capture, or the second to `false` to
+stop automatically injecting recalled memory into model context. These switches
+do not disable explicit memory tools. Check `supported_call_options` before using
+them with an older harness. The server forwards only supported options.
 
 ### Manual document reconciliation
 
@@ -529,9 +538,10 @@ for non-`/` paths.
 | `POST`   | `/connectors/auth/{kind}/exchange-code` | user | exchange auth code |
 | `POST`   | `/connectors/oauth/start` | user | start OAuth (catalog or custom MCP via `target`) |
 | `POST`   | `/connectors/oauth/{kind}/start` | user | legacy catalog OAuth start |
-| `PUT`    | `/connectors/custom-mcp` | user | save custom MCP server map |
+| `GET`    | `/connectors/custom-mcp` | user | Read custom servers. The API masks nonempty header and environment values. |
+| `PUT`    | `/connectors/custom-mcp` | user | Replace the server map. Echo masked values to retain credentials for the same server name, field and destination. Changing the URL, transport, command or arguments requires fresh credentials. |
 | `PATCH`  | `/connectors/custom-mcp/servers/{name}` | user | patch `enabled` / `default_open` on one server |
-| `POST`   | `/connectors/custom-mcp/test` | user | probe a custom MCP server (inline spec or saved name) |
+| `POST`   | `/connectors/custom-mcp/test` | user | Probe by saved name or inline spec. For an inline spec with masked values, include its saved name. |
 | `GET`    | `/connectors/oauth/callback` | public | OAuth redirect target |
 | `GET`    | `/connectors/oauth/pending/{state_id}` | user | poll the OAuth result |
 
@@ -650,10 +660,28 @@ endpoint (public, mounted directly in `api/app.py`).
 | `GET` | `/plugins/{id}/ui/{path}` | user | serve prebuilt plugin UI assets (`ui/dist/…`) |
 | `DELETE` | `/plugins/{id}` | admin (`plugins`) | uninstall plugin |
 
+## Conversation recovery, file versions and retrieval
+
+All paths below use the `/api` prefix. Activity belongs to the signed-in thread owner. Agent and project access are checked again before recovery. The caller must send the current run ID and revision. An approval, an active turn, an older revision or a completed job prevents recovery. Recovery uses saved evidence for a model-only analysis. It does not submit tools, approve actions or reissue a write.
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| GET | `/activity/pending` | user | List up to 50 conversations with unfinished results |
+| GET | `/agents/{aid}/threads/{tid}/activity` | thread owner | Latest outcome, retry timing, member status and available actions |
+| POST | `/agents/{aid}/threads/{tid}/recover` | owner | Use `continue`, `member` with a job ID, or `summary` |
+| GET | `/agents/{aid}/threads/{tid}/versions` | thread owner | Captured document changes, newest first |
+| GET | `/agents/{aid}/threads/{tid}/versions/{version}` | owner | Download the bytes before a change |
+| POST | `/agents/{aid}/threads/{tid}/versions/{version}/restore` | owner | Refuse restoration if the current file does not match the recorded state |
+| POST | `/knowledge-bases/{id}/hit-test` | reader | Search readable, ready documents with query and optional `k` (1–20). Return keyword and vector ranks, final score, child text and parent context |
+| GET/PUT | `/knowledge-bases/rerank-settings` | knowledge_settings | View supported rerankers or enable a specific provider and model. Only an explicitly enabled remote reranker receives the candidates for rescoring. Existing embedding and OCR provider settings still apply. |
+
+Workspace history supports managed file tools and a bounded scan for common document types around shell calls. It excludes system files, symlinks and external paths. A version stores at most 16 MiB per document. The rolling budget is 128 MiB and 200 records per expert and user. Scans consider at most 1,500 directory entries and 60 files with a 32 MiB before-image budget per tool. A newly created file has no older copy. An external write must be reconciled manually.
+
 ## Usage & admin
 
 | Method | Path | Auth | Notes |
 |--------|------|------|-------|
+| `GET`    | `/usage/analysis` | user | Local model usage by expert, conversation, task and source. Up to 100 signals for investigation. Only admins can query another user via `as_user`. |
 | `GET`    | `/usage/summary` | user | token usage summary for the current user |
 | `GET`    | `/admin/usage` | admin | global token usage summary |
 | `GET`    | `/admin/overview` | admin | `{user_count, agent_count, ...}` |

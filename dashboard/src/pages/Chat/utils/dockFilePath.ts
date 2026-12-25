@@ -40,7 +40,9 @@ export function canonicalizeDockFilePath(
   const normalized = normalizeDockFilePath(raw);
   if (!normalized) return "";
   // Windows drive paths → posix-ish for marker matching.
-  let posix = normalized.replace(/\\/g, "/");
+  let posix = normalized.replace(/\\/g, "/").replace(/(^|\/)(?:\.\/)+/g, "$1");
+  // Keep UNC roots intact while collapsing duplicate interior separators.
+  posix = posix.replace(/([^/])\/{2,}/g, "$1/");
   if (/^[A-Za-z]:[^/]/.test(posix)) {
     posix = `${posix.slice(0, 2)}/${posix.slice(2)}`;
   }

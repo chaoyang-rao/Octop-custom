@@ -10,7 +10,8 @@ import { getMediaKind } from "../../Agent/Workspace/utils/mediaKind";
 import { isWriteToolName } from "../constants";
 import {
   canonicalizeDockFilePath,
-  dedupeDockFilePaths,
+  dedupeDockFileRefs,
+  type DockFileRef,
   normalizeDockFilePath,
 } from "../utils/dockFilePath";
 import type { ChatMessage } from "./useChat";
@@ -214,14 +215,17 @@ export function collectInlineOutputRefs(
 }
 
 function addPath(
-  paths: string[],
+  paths: DockFileRef[],
   path: string | null,
   agentId?: string | null,
 ) {
   const key = path ? canonicalizeDockFilePath(path, agentId) : "";
   if (!key || !isDockListablePath(key)) return;
   // Keep the original (richer) path for folder display; dedupe collapses later.
-  paths.push(normalizeDockFilePath(path!) || key);
+  paths.push({
+    path: normalizeDockFilePath(path!) || key,
+    agentId: agentId ?? undefined,
+  });
 }
 
 /**
@@ -251,10 +255,11 @@ export function collectChatFilePaths(
   messages: ChatMessage[],
   agentId?: string | null,
 ): string[] {
-  const paths: string[] = [];
+  const paths: DockFileRef[] = [];
   for (const m of messages) {
     const ownerId = m.speakerAgentId?.trim() || agentId;
-    addPath(paths, extractWriteToolPath(m), ownerId);
+    if (m.status !== "error" && !m.errorInfo && !m.toolData?.errorCode)
+      addPath(paths, extractWriteToolPath(m), ownerId);
     for (const path of m.editedFiles ?? []) {
       addPath(paths, path, ownerId);
     }
@@ -280,5 +285,5 @@ export function collectChatFilePaths(
       addPath(paths, workspacePathFromAccessUrl(video.url) ?? null, ownerId);
     }
   }
-  return dedupeDockFilePaths(paths, agentId);
+  return dedupeDockFileRefs(paths, agentId).map((file) => file.path);
 }

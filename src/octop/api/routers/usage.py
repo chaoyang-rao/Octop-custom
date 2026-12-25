@@ -16,17 +16,20 @@ Query params:
 
 from __future__ import annotations
 
+import asyncio
 import re
 from io import BytesIO
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
 from octop.api.common.content_disposition import content_disposition
 from octop.api.common.usage_xlsx import build_usage_xlsx
 from octop.api.deps import current_user, get_server
 from octop.i18n import tr
+from octop.infra.db.repos.usage import resolve_usage_window
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.utils.locale import normalize_locale, resolve_request_locale
 
@@ -311,3 +314,56 @@ async def admin_export(
         agent_id=agent_id,
         window=window,
     )
+
+
+class CostLine(BaseModel):
+    agent_id: str
+    expert: str | None
+    thread_id: str
+    title: str | None
+    task_id: str
+    model: str
+    source: str
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    model_calls: int
+    total_tokens: int
+
+
+class UsageSignal(BaseModel):
+    run_id: str
+    agent_id: str
+    thread_id: str
+    outcome: str
+    started_at: int
+    tokens: int
+    input_tokens: int
+    retry_count: int
+    duplicate_calls: int
+    failed_calls: int
+
+
+class UsageAnalysis(BaseModel):
+    usage: list[CostLine]
+    signals: list[UsageSignal]
+
+
+@router.get(
+    "/usage/analysis",
+    summary="Group local usage by expert, conversation, task and model",
+    response_model=UsageAnalysis,
+)
+async def usage_analysis(
+    window: str = "last_30d",
+    as_user: int | None = None,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> UsageAnalysis:
+    uid = _resolve_user_scope(user=user, as_user=as_user, server=server)
+    try:
+        start, end = resolve_usage_window(window, timezone=_server_timezone(server))
+    except ValueError as exc:
+        raise OctopError.localized(ErrorCode.SLASH_BAD_ARGS) from exc
+    result = await asyncio.to_thread(server.services.repos.activity_repo.analysis, uid, start, end)
+    return UsageAnalysis(**result)

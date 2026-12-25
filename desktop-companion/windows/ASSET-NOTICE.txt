@@ -7,3 +7,8 @@ Octop owns the independent assistant, account, chat, window and packaging code
 under its repository license. No internal Doraemon images or member data are
 included. KuroCat's standalone updater, registry profile and online workshop
 are not connected; motion settings remain within Dora's own profile.
+
+Optional offline wake listening uses the Vosk API 0.3.44 (Apache License 2.0)
+and a separately supplied Chinese model. Those files are copied from
+desktop-companion/build/voice-windows when present and are not downloaded by
+this package.

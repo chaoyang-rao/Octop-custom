@@ -14,7 +14,8 @@ final class SpeechController: NSObject, AVSpeechSynthesizerDelegate {
     private var requested = false
     private var recognitionId = UUID()
     private var spoken: AVSpeechUtterance?
-    var isSpeaking: Bool { spoken != nil }
+    private var reader: Process?
+    var isSpeaking: Bool { reader != nil || spoken != nil }
     var isListening: Bool { recording }
 
     override init() { super.init(); synthesizer.delegate = self }
@@ -84,16 +85,54 @@ final class SpeechController: NSObject, AVSpeechSynthesizerDelegate {
         finish(notify: notify)
         task?.cancel(); task = nil; request = nil
     }
-    func speak(_ text: String) {
+    func speak(_ text: String, voice: Int = 0) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         stopRecognition(); stopSpeaking()
+        let plain = String(text.prefix(8000))
+        let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/OctopReader")
+        if plain.range(of: "[一-龥]", options: .regularExpression) != nil,
+           FileManager.default.isExecutableFile(atPath: executable.path) {
+            let child = Process()
+            let input = Pipe()
+            child.executableURL = executable
+            if (45...52).contains(voice) { child.arguments = ["--voice",String(voice)] }
+            child.standardInput = input
+            child.standardOutput = FileHandle.nullDevice
+            child.standardError = FileHandle.nullDevice
+            child.terminationHandler = { [weak self] task in
+                Task { @MainActor in
+                    guard let self, self.reader === task else { return }
+                    self.reader = nil
+                    if task.terminationStatus == 2 {
+                        self.systemSpeech(plain)
+                    } else {
+                        self.onEvent?(["type":"speech","data":"stopped"])
+                    }
+                }
+            }
+            do {
+                try child.run()
+                reader = child
+                onEvent?(["type":"speech","data":"started"])
+                DispatchQueue.global(qos:.userInitiated).async {
+                    try? input.fileHandleForWriting.write(contentsOf: Data(plain.utf8))
+                    try? input.fileHandleForWriting.close()
+                }
+                return
+            } catch { /* Fall through to the installed system voice. */ }
+        }
+        systemSpeech(plain)
+    }
+    private func systemSpeech(_ text: String) {
         let utterance = AVSpeechUtterance(string: String(text.prefix(8000)))
         utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.92
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.97
         spoken = utterance
         synthesizer.speak(utterance)
     }
     func stopSpeaking() {
+        if let reader, reader.isRunning { reader.terminate() }
+        reader = nil
         spoken = nil
         synthesizer.stopSpeaking(at: .immediate)
         onEvent?(["type": "speech", "data": "stopped"])

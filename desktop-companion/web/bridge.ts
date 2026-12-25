@@ -62,7 +62,7 @@ export function native<T = unknown>(
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error("连接超时，请重试或查看桌宠运行日志。"));
-    }, 90_000);
+    }, op === "captureRegion" ? 300_000 : 90_000);
     pending.set(id, { resolve: (value) => resolve(value as T), reject, timer });
     channel.postMessage({ id, op, args });
   });

@@ -8,6 +8,7 @@ import {
 import { beforeEach, expect, it, vi } from "vitest";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import FeedbackAdmin from "./FeedbackAdmin";
+import ChatFaultAdmin from "./ChatFaultAdmin";
 import { feedbackApi, type FeedbackRecord } from "../../api/modules/feedback";
 
 vi.mock("react-i18next", () => ({
@@ -17,7 +18,13 @@ vi.mock("../../hooks/useServerTimezone", () => ({
   useServerTimezone: () => "Asia/Shanghai",
 }));
 vi.mock("../../api/modules/feedback", () => ({
-  feedbackApi: { options: vi.fn(), list: vi.fn(), update: vi.fn() },
+  faultCodes: ["tool_failed"],
+  feedbackApi: {
+    chatFaults: vi.fn(),
+    options: vi.fn(),
+    list: vi.fn(),
+    update: vi.fn(),
+  },
 }));
 const record: FeedbackRecord = {
   feedback_id: "fb_01TEST",
@@ -132,4 +139,47 @@ it("opens the matching fault view and dismisses the feedback drawer", async () =
       screen.queryByRole("link", { name: diagnosisId }),
     ).not.toBeInTheDocument(),
   );
+});
+
+it("shows safe diagnostic summaries and leaves historical outcomes unknown", async () => {
+  const fault = {
+    id: 1,
+    user_id: 2,
+    author_name: "Alice",
+    diagnosis_id: "D-" + "a".repeat(32),
+    stage: "tool" as const,
+    code: "tool_failed" as const,
+    elapsed_ms: 7601,
+    occurred_at: 1798092397,
+    client_platform: "windows" as const,
+    client_version: "121801",
+  };
+  vi.mocked(feedbackApi.chatFaults).mockResolvedValue({
+    items: [
+      fault,
+      {
+        ...fault,
+        id: 2,
+        tool_name: "get_repair_scope_config",
+        detail_code: "tool_schema_not_loaded",
+        outcome: "recovered",
+      },
+    ],
+    total: 2,
+  });
+  render(
+    <MemoryRouter>
+      <ChatFaultAdmin />
+    </MemoryRouter>,
+  );
+  expect(
+    await screen.findByText("get_repair_scope_config"),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText("feedback.faultOutcomes.recovered"),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText("feedback.faultOutcomes.unknown"),
+  ).toBeInTheDocument();
+  expect(screen.getByText("tool_schema_not_loaded")).toBeInTheDocument();
 });

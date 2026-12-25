@@ -1,0 +1,22 @@
+.octop-brand-voice {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  -webkit-app-region: no-drag;
+}
+.octop-brand-voice button.octop-wake {
+  height: 30px;
+  width: 30px;
+  gap: 0;
+  padding: 0;
+  border-radius: 9px;
+  font-size: 0;
+}
+.octop-brand-voice button.octop-wake svg {
+  width: 18px;
+  height: 18px;
+}
+.octop-brand-voice button.octop-wake:focus-visible {
+  outline: 2px solid var(--fn-color-brand, #2563eb);
+  outline-offset: 2px;
+}

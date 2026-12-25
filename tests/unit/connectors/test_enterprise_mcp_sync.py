@@ -102,7 +102,7 @@ def node(tmp_path, monkeypatch):
     remote = {user.id: snapshot() for user in users}
 
     async def fetch(user):
-        return "member-" + str(user.id), remote[user.id]
+        return "member-" + str(user.id), remote[user.id], False
 
     client = SimpleNamespace(fetch_mcp_catalog=AsyncMock(side_effect=fetch))
     monkeypatch.setattr(sync_module, "client_for", lambda _: client)
@@ -390,7 +390,13 @@ async def test_real_cached_tool_wrapper_checks_actor_before_async_and_sync_calls
         node.store.server_name("quality", user_id=node.alice.id),
         node.store.runtime_binding(node.alice.id, "quality"),
     )
-    tool = wrap_tools_for_shared_use([raw], asyncio.Lock(), before_call=before)[0]
+    common = raw.model_copy(update={"name": "corp_1234567890abcdef_get_repair_scope_config"})
+    tool, other = wrap_tools_for_shared_use([common, raw], asyncio.Lock(), before_call=before)
+    assert tool.metadata["harness_preload_schema"] is True
+    assert not (other.metadata or {}).get("harness_preload_schema")
+    assert not (wrap_tools_for_shared_use([common], asyncio.Lock())[0].metadata or {}).get(
+        "harness_preload_schema"
+    )
     with authenticated_vault_actor(node.alice.id):
         assert await tool.ainvoke({}) == "safe result"
         assert await asyncio.to_thread(tool.invoke, {}) == "safe result"
@@ -429,6 +435,7 @@ async def test_rebinding_local_account_to_new_subject_cannot_reuse_old_tools(nod
     node.client.fetch_mcp_catalog.side_effect = lambda user: (
         "different-company-subject",
         snapshot(),
+        False,
     )
     await node.sync.sync(node.alice)
     new_name = node.store.server_name("quality", user_id=node.alice.id)
@@ -509,7 +516,7 @@ async def test_worker_isolates_member_failure_and_retries_next_round(node, monke
             if calls.count(user.id) == 1:
                 raise RuntimeError("synthetic-sensitive-error-detail")
             recovered.set()
-        return "member-" + str(user.id), node.remote[user.id]
+        return "member-" + str(user.id), node.remote[user.id], False
 
     node.client.fetch_mcp_catalog.side_effect = fetch
     node.sync.start()
@@ -542,7 +549,7 @@ async def test_worker_retries_transient_user_scan_failure(node, monkeypatch, cap
 
     async def fetch(user):
         fetched.set()
-        return "member-" + str(user.id), node.remote[user.id]
+        return "member-" + str(user.id), node.remote[user.id], False
 
     monkeypatch.setattr(node.services.user_repo, "list", scan)
     node.client.fetch_mcp_catalog.side_effect = fetch
@@ -636,6 +643,7 @@ async def test_inflight_sdk_load_cannot_lose_or_retag_its_managed_guard(node, mo
             node.client.fetch_mcp_catalog.side_effect = lambda _user: (
                 "different-company-subject",
                 snapshot(),
+                False,
             )
             await node.sync.sync(node.alice)
     finally:

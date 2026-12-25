@@ -42,6 +42,8 @@ logger = logging.getLogger(__name__)
 
 CHAT_SYNC_PUSH_PATH = CENTER_PATH + "/chat-sync/push"
 CHAT_SYNC_PULL_PATH = CENTER_PATH + "/chat-sync/pull"
+_MAX_PUSH_BYTES = 2_000_000
+_MAX_MESSAGES = 2000
 _MAX_MESSAGE_JSON_BYTES = 64 * 1024
 _MAX_TEXT_CHARS = 24_000
 _SYNC_INTERVAL_SECONDS = 45.0
@@ -94,7 +96,7 @@ class SyncedThread(StrictModel):
     created_at: int = Field(ge=0)
     last_active: int = Field(ge=0)
     updated_at: int = Field(ge=0)
-    messages: list[SyncedMessage] = Field(default_factory=list, max_length=2000)
+    messages: list[SyncedMessage] = Field(default_factory=list, max_length=_MAX_MESSAGES)
 
 
 class ChatSyncPushRequest(StrictModel):
@@ -108,6 +110,7 @@ class ChatSyncPushResponse(BaseModel):
 
 
 class ChatSyncPullResponse(BaseModel):
+    more_messages: dict[str, int] = Field(default_factory=dict)
     threads: list[SyncedThread]
     server_ts: int
 
@@ -290,25 +293,38 @@ class EnterpriseChatSyncStore:
             server_ts=now,
         )
 
-    def pull(self, subject: str, *, since: int = 0, limit: int = 100) -> ChatSyncPullResponse:
+    def pull(
+        self,
+        subject: str,
+        *,
+        since: int = 0,
+        limit: int = 100,
+        thread_id: str | None = None,
+        after_seq: int = 0,
+    ) -> ChatSyncPullResponse:
         now = int(time.time())
         capped = max(1, min(limit, 200))
+        more: dict[str, int] = {}
         with self.db.connect() as conn:
             rows = conn.execute(
                 "SELECT thread_id, agent_id, title, pinned, archived, "
                 "created_at, last_active, updated_at "
                 "FROM synced_threads WHERE subject = ? AND updated_at > ? "
-                "ORDER BY last_active DESC LIMIT ?",
-                (subject, since, capped),
+                + ("AND thread_id=? " if thread_id else "")
+                + "ORDER BY last_active DESC LIMIT ?",
+                (subject, since, thread_id, capped) if thread_id else (subject, since, capped),
             ).fetchall()
             threads: list[SyncedThread] = []
             for row in rows:
                 msg_rows = conn.execute(
                     "SELECT seq, message_id, role, message_json, created_at "
                     "FROM synced_messages WHERE subject = ? AND thread_id = ? "
-                    "ORDER BY seq ASC LIMIT 2000",
-                    (subject, row["thread_id"]),
+                    "AND seq > ? ORDER BY seq ASC LIMIT ?",
+                    (subject, row["thread_id"], after_seq if thread_id else 0, _MAX_MESSAGES + 1),
                 ).fetchall()
+                if len(msg_rows) > _MAX_MESSAGES:
+                    msg_rows = msg_rows[:_MAX_MESSAGES]
+                    more[str(row["thread_id"])] = int(msg_rows[-1]["seq"])
                 threads.append(
                     SyncedThread(
                         thread_id=str(row["thread_id"]),
@@ -331,7 +347,7 @@ class EnterpriseChatSyncStore:
                         ],
                     )
                 )
-        return ChatSyncPullResponse(threads=threads, server_ts=now)
+        return ChatSyncPullResponse(threads=threads, server_ts=now, more_messages=more)
 
 
 def chat_sync_store_for(server: Any) -> EnterpriseChatSyncStore:
@@ -504,12 +520,14 @@ class EnterpriseChatSyncNode:
 
     def _collect_local_changes(
         self, user_id: int, pushed_seq: dict[str, int]
-    ) -> tuple[list[SyncedThread], dict[str, int]]:
+    ) -> list[ChatSyncPushRequest]:
         services = self.server.services
         archive = getattr(getattr(self.server, "app_runtime", None), "history_archive", None)
         pairs = services.thread_repo.list_for_user(user_id)
-        batch: list[SyncedThread] = []
-        next_pushed = dict(pushed_seq)
+        batches: list[ChatSyncPushRequest] = []
+        batch = ChatSyncPushRequest()
+        empty_size = len(batch.model_dump_json().encode())
+        size = empty_size
         for _agent_id, thread_id in pairs:
             row = services.thread_repo.get(thread_id)
             if row is None or row.user_id != user_id:
@@ -563,43 +581,52 @@ class EnterpriseChatSyncNode:
             if not raw_messages:
                 continue
             prev_seq = int(pushed_seq.get(thread_id, 0))
-            delta: list[SyncedMessage] = []
-            max_seq = prev_seq
+            template = SyncedThread(
+                thread_id=row.thread_id,
+                agent_id=row.agent_id,
+                title=row.title[:200] if row.title else None,
+                pinned=row.pinned,
+                archived=row.archived,
+                created_at=max(0, int(row.created_at)),
+                last_active=max(0, int(row.last_active)),
+                updated_at=max(0, int(row.last_active)),
+            )
+            header_size = len(template.model_dump_json().encode())
+            part: SyncedThread | None = None
             for seq, msg_id, role, raw_json, created_at in raw_messages:
                 if seq <= prev_seq:
                     continue
                 sanitized = sanitize_message_wire(raw_json)
                 if sanitized is None:
                     continue
-                delta.append(
-                    SyncedMessage(
-                        seq=seq,
-                        message_id=msg_id,
-                        role=role[:32],
-                        message_json=sanitized,
-                        created_at=max(0, int(created_at)),
-                    )
+                message = SyncedMessage(
+                    seq=seq,
+                    message_id=msg_id,
+                    role=role[:32],
+                    message_json=sanitized,
+                    created_at=max(0, int(created_at)),
                 )
-                max_seq = max(max_seq, seq)
-            if not delta:
-                continue
-            batch.append(
-                SyncedThread(
-                    thread_id=row.thread_id,
-                    agent_id=row.agent_id,
-                    title=row.title[:200] if row.title else None,
-                    pinned=row.pinned,
-                    archived=row.archived,
-                    created_at=max(0, int(row.created_at)),
-                    last_active=max(0, int(row.last_active)),
-                    updated_at=max(0, int(row.last_active)),
-                    messages=delta[:2000],
-                )
-            )
-            next_pushed[thread_id] = max_seq
-            if len(batch) >= 50:
-                break
-        return batch, next_pushed
+                # httpx encodes compact UTF-8 JSON. Include envelope, escapes and commas.
+                message_size = len(message.model_dump_json().encode())
+                overhead = 1 if part else header_size + int(bool(batch.threads))
+                if (
+                    size + overhead + message_size > _MAX_PUSH_BYTES
+                    or (part is not None and len(part.messages) >= _MAX_MESSAGES)
+                    or (part is None and len(batch.threads) >= 50)
+                ):
+                    batches.append(batch)
+                    batch = ChatSyncPushRequest()
+                    size = empty_size
+                    part = None
+                if part is None:
+                    part = template.model_copy(update={"messages": []})
+                    size += header_size + int(bool(batch.threads))
+                    batch.threads.append(part)
+                size += message_size + int(bool(part.messages))
+                part.messages.append(message)
+        if batch.threads:
+            batches.append(batch)
+        return batches
 
     async def sync_user(self, user: User) -> dict[str, int]:
         client = client_for(self.server)
@@ -621,32 +648,57 @@ class EnterpriseChatSyncNode:
                 token=token,
             )
             pulled = ChatSyncPullResponse.model_validate(pull_raw)
-            pulled_count = await asyncio.to_thread(self._apply_pulled_threads, user.id, pulled)
-            cursor["last_pull_ts"] = max(last_pull, pulled.server_ts)
             pushed_seq = dict(cursor.get("pushed_seq") or {})
-            for remote in pulled.threads:
-                if remote.messages:
-                    pushed_seq[remote.thread_id] = max(
-                        int(pushed_seq.get(remote.thread_id, 0)),
-                        max(m.seq for m in remote.messages),
+
+            async def apply_page(page: ChatSyncPullResponse) -> int:
+                applied = await asyncio.to_thread(self._apply_pulled_threads, user.id, page)
+                for remote in page.threads:
+                    if remote.messages:
+                        pushed_seq[remote.thread_id] = max(
+                            int(pushed_seq.get(remote.thread_id, 0)),
+                            max(m.seq for m in remote.messages),
+                        )
+                return applied
+
+            pulled_count = await apply_page(pulled)
+            for thread_id, after in pulled.more_messages.items():
+                while after:
+                    query = urlencode({"thread_id": thread_id, "after_seq": after, "limit": 1})
+                    page = ChatSyncPullResponse.model_validate(
+                        await client._remote("GET", f"{CHAT_SYNC_PULL_PATH}?{query}", token=token)
                     )
+                    following = page.more_messages.get(thread_id, 0)
+                    if (following and following <= after) or any(
+                        t.thread_id != thread_id for t in page.threads
+                    ):
+                        raise ValueError("Invalid chat sync continuation")
+                    await apply_page(page)
+                    after = following
+            cursor["last_pull_ts"] = max(last_pull, pulled.server_ts)
             cursor["pushed_seq"] = pushed_seq
 
             # 2. Push local message deltas to enterprise center.
-            to_push, next_pushed = await asyncio.to_thread(
-                self._collect_local_changes, user.id, pushed_seq
-            )
-            if to_push:
+            batches = await asyncio.to_thread(self._collect_local_changes, user.id, pushed_seq)
+            for batch in batches:
                 push_resp = await client._remote(
                     "POST",
                     CHAT_SYNC_PUSH_PATH,
                     token=token,
-                    body=ChatSyncPushRequest(threads=to_push).model_dump(mode="json"),
+                    body=batch.model_dump(mode="json"),
                 )
                 validated = ChatSyncPushResponse.model_validate(push_resp)
-                pushed_count = validated.accepted_threads
-                cursor["pushed_seq"] = next_pushed
-            await asyncio.to_thread(self._save_cursor, user.id, cursor)
+                if validated.accepted_threads != len(
+                    batch.threads
+                ) or validated.accepted_messages != sum(
+                    len(thread.messages) for thread in batch.threads
+                ):
+                    raise ValueError("Incomplete chat sync acknowledgement")
+                for thread in batch.threads:
+                    pushed_seq[thread.thread_id] = thread.messages[-1].seq
+                pushed_count += validated.accepted_threads
+                await asyncio.to_thread(self._save_cursor, user.id, cursor)
+            if not batches:
+                await asyncio.to_thread(self._save_cursor, user.id, cursor)
             return {"pulled": pulled_count, "pushed": pushed_count}
 
     async def sync_user_best_effort(self, user: User) -> None:

@@ -1,3 +1,5 @@
+import { ChatWake } from "../../../components/VoiceStage/ChatWake";
+import { useChatSidebarOpen } from "../hooks/useChatSidebarState";
 import { ExpertPortrait } from "../../../components/expertPortrait";
 import {
   memo,
@@ -545,6 +547,7 @@ export default function SessionList({
   const navigate = useNavigate();
   const liveWorkingIds = useSessionWorkIds();
   const desktop = Boolean(useDesktopChromeStyle());
+  const [railOpen] = useChatSidebarOpen();
   const { isDark } = useTheme();
   const [searchOpen, setSearchOpen] = useState(false);
   const searchInputId = useId();
@@ -773,6 +776,11 @@ export default function SessionList({
             src={isDark ? "/logo_mark_white.png" : "/logo_mark_dark.png"}
             alt="Octop"
           />
+          {import.meta.env.VITE_OCTOP_PERSONAL_TRIAL === "1" && railOpen && (
+            <div className={styles.sessionVoice}>
+              <ChatWake />
+            </div>
+          )}
           {agents.length > 0 && (
             <button
               ref={searchButtonRef}

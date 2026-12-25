@@ -982,6 +982,7 @@ async def test_ws_channel_preempts_at_tool_boundary_when_steer_pending() -> None
         frames.append(frame)
 
     steer = SteerCoordinator()
+    requests: list[InboundMessage] = []
 
     class _FakeProcessor:
         def __init__(self) -> None:
@@ -994,6 +995,7 @@ async def test_ws_channel_preempts_at_tool_boundary_when_steer_pending() -> None
             self._cancelled = True
 
         async def iter_turn_chunks(self, msg: InboundMessage) -> AsyncIterator[dict[str, Any]]:
+            requests.append(msg)
             self.turn_texts.append(msg.text)
             if len(self.turn_texts) == 1:
                 yield {"type": "token", "content": "working"}
@@ -1021,13 +1023,18 @@ async def test_ws_channel_preempts_at_tool_boundary_when_steer_pending() -> None
     processor = _FakeProcessor()
     channel = WebSocketChannel(processor, hub=hub, steer=steer)  # type: ignore[arg-type]
     hub.register("conn-1", capture)
-    await channel.handle_inbound(_steer_inbound("run tests"))
+    original = _steer_inbound("run tests")
+    original.metadata["client_message_id"] = "question"
+    await channel.handle_inbound(original)
 
     assert processor.cancel_calls == [("agent-1", "thread-1")]
     assert processor.turn_texts == ["run tests", "wait, use plan B"]
     assert not any(f.get("type") == "token" and f.get("content") == "next" for f in frames)
     types = [f["type"] for f in frames]
-    assert "steer.drained" in types
+    drained = next(frame for frame in frames if frame["type"] == "steer.drained")
+    assert requests[0].metadata["client_message_id"] == "question"
+    assert requests[1].metadata["client_message_id"] == drained["message_id"] != "question"
+    assert requests[1].metadata["octop_steer_continuation"] is True
     assert "turn.resumed" in types
     assert {"type": "token", "content": "steered answer", "thread_id": "thread-1"} in frames
     assert types[-1] == "turn.ended"

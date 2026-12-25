@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from octop.i18n import tr
 from octop.infra.connectors.board_plan import BoardPlanner
 from octop.infra.connectors.board_projection import _PRIVATE, _PRIVATE_VALUE, Cell
+from octop.infra.connectors.board_proof import GUIDE, resolve_board_proof
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.utils.llm_text import strip_thinking
 
@@ -260,11 +261,15 @@ async def analyze_board(body: BoardQuestion, planner: BoardPlanner, models: Any)
         return BoardAnswer(answer=tr("boards.narrowEvidence", locale), warnings=notices)
     try:
         async with asyncio.timeout(75):
-            reply = await models.get(None).ainvoke_text(message, system=_GUIDE, timeout_s=75)
+            reply = await models.get(None).ainvoke_text(
+                message, system=_GUIDE + GUIDE, timeout_s=75
+            )
         answer = strip_thinking(reply or "").strip()
         if not answer:
             raise ValueError("Empty model reply")
     except Exception as exc:
         logger.warning("Board analysis failed (%s)", type(exc).__name__)
         raise OctopError.localized(ErrorCode.ENTERPRISE_UNAVAILABLE, locale) from None
+    answer, proof = await asyncio.to_thread(resolve_board_proof, answer, context, locale)
+    notices.extend(proof)
     return BoardAnswer(answer=answer, warnings=list(dict.fromkeys(notices)))
