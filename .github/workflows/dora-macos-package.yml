@@ -105,10 +105,30 @@ jobs:
             desktop-companion/tests/chat-transport.swift \
             -o desktop-companion/build/chat-transport-check
           desktop-companion/build/chat-transport-check
+      - name: Cache macOS voice and reader models
+        continue-on-error: true
+        uses: actions/cache@v5
+        with:
+          path: |
+            .cache/voice-reader
+            desktop-companion/build/voice-downloads
+          key: octop-voice-macos-v1
+      - name: Prepare offline Vosk wake and Apple Silicon native voice stack
+        run: |
+          uv run --no-project python desktop-companion/scripts/prepare_voice.py macos
+          rm -rf desktop-companion/build/reader-bundle
+          uv run --no-project python desktop/voice/build_reader.py --cache .cache/voice-reader --output desktop-companion/build/reader-bundle
       - name: Prepare locked independent engine archives
         run: uv run --no-project python desktop-companion/scripts/prepare_engine.py
       - name: Build and verify universal Mac installer
-        run: uv run --no-project python desktop-companion/scripts/build_macos.py --skip-web --output-dir "${{ runner.temp }}/dora-macos"
+        run: uv run --no-project python desktop-companion/scripts/build_macos.py --skip-web --reader-dir desktop-companion/build/reader-bundle --output-dir "${{ runner.temp }}/dora-macos"
+      - name: Verify bundled native voice stack in Dora.app
+        run: |
+          app="${{ runner.temp }}/dora-macos/哆啦.app/Contents"
+          test -x "$app/Helpers/OctopReader"
+          test -f "$app/Frameworks/libOctopASR.dylib"
+          test -f "$app/Resources/SpeakerID/speaker.onnx"
+          test -f "$app/Resources/voice/libvosk.dyld"
       - name: Write installer checksums
         env:
           INSTALLER_DIR: ${{ runner.temp }}/dora-macos

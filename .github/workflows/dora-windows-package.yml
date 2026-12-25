@@ -62,9 +62,11 @@ jobs:
         run: |
           & desktop-companion/windows/node_modules/.bin/electron.cmd desktop-companion/windows/tests/native.cjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Prepare independent engine from frozen public inputs
+      - name: Prepare independent engine and offline Windows voice assets
         run: |
           uv run python desktop-companion/scripts/prepare_engine.py --platform windows-amd64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uv run python desktop-companion/scripts/prepare_voice.py windows
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build Windows speech bridge and installer
         run: |
