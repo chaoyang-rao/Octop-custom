@@ -42,6 +42,10 @@ from octop.infra.gateway.ws import (
     WebSocketChannel,
     WebSocketHub,
 )
+from octop.infra.utils.feishu_colleague import (
+    FEISHU_COLLEAGUE_DEFAULT_GROUP_CONTEXT,
+    feishu_group_colleague_enabled,
+)
 from octop.infra.utils.locale import DEFAULT_LOCALE, Locale
 
 if TYPE_CHECKING:
@@ -892,6 +896,15 @@ class Gateway:
         if not self._channel_manager or not self._processor:
             return
         config = self._config_from_row(row)
+        if (
+            row.kind == "feishu"
+            and feishu_group_colleague_enabled(row)
+            and "group_context" not in config
+        ):
+            config = {
+                **config,
+                "group_context": dict(FEISHU_COLLEAGUE_DEFAULT_GROUP_CONTEXT),
+            }
         from octop.infra.agents.teams.service import is_team_agent  # noqa: PLC0415
 
         team_host = False

@@ -22,6 +22,7 @@ from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.mobile_access.service import MobileAccessService, service_for, validate_server_url
 from octop.infra.users.identity import Role, User
 from octop.infra.users.permissions import PERMISSIONS, user_has_permission
+from octop.infra.utils.feishu_colleague import feishu_group_colleague_enabled
 
 if TYPE_CHECKING:
     from octop_gateway.models import InboundMessage
@@ -269,24 +270,85 @@ class EnterpriseCenter:
         session = await asyncio.to_thread(self.devices.authenticate, token)
         await self.devices.revoke(user_id=session.user_id, device_id=session.device_id)
 
-    def verify_feishu_sender(self, token: str, union_id: str, tenant_key: str) -> dict[str, Any]:
-        """Compare a live device owner's verified SSO identity with Feishu ingress."""
+    def _verify_tenant_feishu_member(self, union_id: str, tenant_key: str) -> Any | None:
+        if not union_id or not tenant_key:
+            return None
+        expected_tenant = self.server.services.settings_repo.get("enterprise.tenant_key")
+        provider = self.server.services.sso_repo.get_by_kind("feishu")
+        if (
+            not expected_tenant
+            or provider is None
+            or not provider.enabled
+            or not provider.client_id.strip()
+            or not provider.client_secret_enc
+            or not secrets.compare_digest(str(expected_tenant).encode(), tenant_key.encode())
+        ):
+            return None
+        sender = self.server.services.user_repo.get_by_sso(provider.id, union_id)
+        if sender is None or sender.disabled:
+            return None
+        try:
+            verified = json.loads(
+                self.server.services.settings_repo.get(f"enterprise.feishu.{sender.id}") or "null"
+            )
+        except (ValueError, TypeError):
+            return None
+        if not isinstance(verified, dict):
+            return None
+        if not (
+            secrets.compare_digest(
+                str(verified.get("client_id") or "").encode(), provider.client_id.encode()
+            )
+            and secrets.compare_digest(
+                str(verified.get("subject") or "").encode(), union_id.encode()
+            )
+            and secrets.compare_digest(
+                str(verified.get("tenant_key") or "").encode(), str(expected_tenant).encode()
+            )
+        ):
+            return None
+        return sender
+
+    def verify_feishu_sender(
+        self,
+        token: str,
+        union_id: str,
+        tenant_key: str,
+        *,
+        allow_tenant_member: bool = False,
+    ) -> dict[str, Any]:
+        """Compare a live device owner's (or same-tenant employee's) verified Feishu identity."""
         profile = self.profile(token)
         session = self.devices.authenticate(token)
         identity = json.loads(
             self.server.services.settings_repo.get(f"enterprise.feishu.{session.user_id}") or "null"
         )
+        is_owner = bool(
+            identity
+            and union_id
+            and tenant_key
+            and secrets.compare_digest(str(identity["subject"]).encode(), union_id.encode())
+            and secrets.compare_digest(str(identity["tenant_key"]).encode(), tenant_key.encode())
+        )
+        if not allow_tenant_member:
+            return {"verified": is_owner, "subject": profile["subject"]}
+        if is_owner:
+            owner_name = str(profile.get("display_name") or "").strip()
+            return {
+                "verified": True,
+                "subject": profile["subject"],
+                "is_owner": True,
+                **({"sender_name": owner_name} if owner_name else {}),
+            }
+        sender = self._verify_tenant_feishu_member(union_id, tenant_key)
+        if sender is None:
+            return {"verified": False, "subject": profile["subject"]}
+        sender_name = str(sender.display_name or sender.username or "").strip()
         return {
-            "verified": bool(
-                identity
-                and union_id
-                and tenant_key
-                and secrets.compare_digest(str(identity["subject"]).encode(), union_id.encode())
-                and secrets.compare_digest(
-                    str(identity["tenant_key"]).encode(), tenant_key.encode()
-                )
-            ),
+            "verified": True,
             "subject": profile["subject"],
+            "is_owner": False,
+            **({"sender_name": sender_name} if sender_name else {}),
         }
 
 
@@ -637,14 +699,26 @@ class EnterpriseClient:
         ):
             raise enterprise_error(ErrorCode.ENTERPRISE_FEISHU_SENDER_UNVERIFIED)
         state = await asyncio.to_thread(self._state, owner_id)
+        colleague_group = metadata.get("chat_type") == "group" and feishu_group_colleague_enabled(
+            channel
+        )
+        body: dict[str, Any] = {"union_id": union_id, "tenant_key": tenant_key}
+        if colleague_group:
+            body["allow_tenant_member"] = True
         proof = await self._remote(
             "POST",
             FEISHU_SENDER_PATH,
             token=state["token"],
-            body={"union_id": union_id, "tenant_key": tenant_key},
+            body=body,
         )
         if proof.get("verified") is not True or proof.get("subject") != state["subject"]:
             raise enterprise_error(ErrorCode.ENTERPRISE_FEISHU_SENDER_MISMATCH)
+        if colleague_group and not metadata.get("sender_name"):
+            resolved_name = proof.get("sender_name")
+            if isinstance(resolved_name, str) and resolved_name.strip():
+                if msg.metadata is None:
+                    msg.metadata = {}
+                msg.metadata["sender_name"] = resolved_name.strip()
         # Older centers only support sender verification. Keep the verified identity
         # (never a chat or thread handle) for revalidation when a personal alert fires.
         if metadata.get("chat_type") == "p2p":

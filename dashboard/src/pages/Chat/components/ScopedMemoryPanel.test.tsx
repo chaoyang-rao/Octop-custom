@@ -128,4 +128,34 @@ describe("ScopedMemoryPanel", () => {
     expect(screen.getByRole("button", { name: "common.save" })).toBeDisabled();
     expect(api.save).not.toHaveBeenCalled();
   });
+
+  it("supports group and team scopes for Feishu AI colleague threads", async () => {
+    api.list.mockResolvedValue({
+      ...result("Shared group decision"),
+      scope: "group",
+      scope_token: "group-scope-token",
+      default_scope: "group",
+      available_scopes: ["session", "group", "team"],
+      project_name: null,
+    });
+    render(wrap("expert-a", "feishu-group-thread"));
+    expect(
+      await screen.findByText("Shared group decision"),
+    ).toBeInTheDocument();
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "scopedMemory.content" }),
+      { target: { value: "Weekly sync is on Monday" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    await waitFor(() =>
+      expect(api.save).toHaveBeenCalledWith(
+        "expert-a",
+        "feishu-group-thread",
+        "group",
+        "Weekly sync is on Monday",
+        "group-scope-token",
+        undefined,
+      ),
+    );
+  });
 });

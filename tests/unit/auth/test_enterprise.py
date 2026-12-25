@@ -291,7 +291,10 @@ def connect_transport(monkeypatch, center):
                 result = await center.begin(body["name"], "office")
             elif request.url.path == enterprise.FEISHU_SENDER_PATH:
                 result = center.verify_feishu_sender(
-                    request.headers["Authorization"][7:], body["union_id"], body["tenant_key"]
+                    request.headers["Authorization"][7:],
+                    body["union_id"],
+                    body["tenant_key"],
+                    allow_tenant_member=bool(body.get("allow_tenant_member")),
                 )
             elif request.url.path.endswith("/session/revoke"):
                 await center.revoke(request.headers["Authorization"][7:])
@@ -1091,3 +1094,165 @@ async def test_no_sync_fallback_for_other_authorities_or_inference_posts(servers
         with pytest.raises(OctopError):
             await client._remote(method, enterprise.CENTER_PATH + path)
     assert send.await_count == 2
+
+
+async def test_feishu_group_colleague_mode_admits_same_tenant_employees_only(servers, monkeypatch):
+    from octop_gateway.models import InboundMessage
+
+    from octop.api.app import build_app
+
+    center_server = servers("center", OctopConfig(enterprise_center_enabled=True))
+    owner = await employee(center_server, subject="on_owner", name="Owner")
+    colleague = await employee(center_server, subject="on_colleague", name="Alice")
+    disabled_colleague = await employee(center_server, subject="on_disabled", name="Bob")
+    center_server.services.user_repo.set_disabled(disabled_colleague.id, True)
+    center = EnterpriseCenter(center_server)
+    _, grant = await approved(center, owner)
+    owner_subject = center.require_employee(owner)
+
+    # HTTP route preserves exact legacy payload by default and admits verified tenant colleagues only when requested.
+    app = build_app(center_server)
+    headers = {"Authorization": "Bearer " + grant["access_token"]}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://company.example"
+    ) as http_client:
+        strict = await http_client.post(
+            enterprise.FEISHU_SENDER_PATH,
+            json={"union_id": "on_colleague", "tenant_key": "company-tenant"},
+            headers=headers,
+        )
+        assert strict.status_code == 200
+        assert strict.json() == {"verified": False, "subject": owner_subject}
+
+        colleague_res = await http_client.post(
+            enterprise.FEISHU_SENDER_PATH,
+            json={
+                "union_id": "on_colleague",
+                "tenant_key": "company-tenant",
+                "allow_tenant_member": True,
+            },
+            headers=headers,
+        )
+        assert colleague_res.status_code == 200
+        assert colleague_res.json() == {
+            "verified": True,
+            "subject": owner_subject,
+            "is_owner": False,
+            "sender_name": colleague.display_name,
+        }
+
+        owner_res = await http_client.post(
+            enterprise.FEISHU_SENDER_PATH,
+            json={
+                "union_id": "on_owner",
+                "tenant_key": "company-tenant",
+                "allow_tenant_member": True,
+            },
+            headers=headers,
+        )
+        assert owner_res.status_code == 200
+        assert owner_res.json() == {
+            "verified": True,
+            "subject": owner_subject,
+            "is_owner": True,
+            "sender_name": owner.display_name,
+        }
+
+        for bad_uid, bad_tenant in [
+            ("on_disabled", "company-tenant"),
+            ("on_stranger", "company-tenant"),
+            ("on_colleague", "other-tenant"),
+        ]:
+            denied = await http_client.post(
+                enterprise.FEISHU_SENDER_PATH,
+                json={
+                    "union_id": bad_uid,
+                    "tenant_key": bad_tenant,
+                    "allow_tenant_member": True,
+                },
+                headers=headers,
+            )
+            assert denied.status_code == 200
+            assert denied.json() == {"verified": False, "subject": owner_subject}
+
+    # Client admission: only enabled group_colleague_mode in group chats admits colleagues;
+    # DM remains owner-only, owner actor is returned so configured MCP/Feishu connectors work,
+    # sender_name is populated, and personal board recipient is never overwritten.
+    connect_transport(monkeypatch, center)
+    node = servers("node", OctopConfig(enterprise_authority_url="https://company.example"))
+    local_owner = await employee(node, subject="on_local")
+    client = EnterpriseClient(node)
+    client._store_state(
+        local_owner.id,
+        {
+            "authority": client.authority,
+            "token": grant["access_token"],
+            "subject": owner_subject,
+        },
+    )
+    channel = SimpleNamespace(
+        enabled=True,
+        kind="feishu",
+        user_id=local_owner.id,
+        agent_id="expert",
+        config_json=json.dumps({"app_id": "cli_x", "group_colleague_mode": False}),
+    )
+    monkeypatch.setattr(node.services.repos.channel_repo, "get", Mock(return_value=channel))
+
+    group_msg = InboundMessage(
+        channel_id="feishu-group",
+        channel_type="feishu",
+        tenant_id="expert",
+        content=[],
+        metadata={
+            "chat_type": "group",
+            "chat_id": "oc_group_1",
+            "sender_union_id": "on_colleague",
+            "sender_tenant_key": "company-tenant",
+        },
+    )
+    with pytest.raises(OctopError) as off_err:
+        await client.authorize_feishu_sender(group_msg, local_owner.id)
+    assert off_err.value.code == ErrorCode.ENTERPRISE_FEISHU_SENDER_MISMATCH
+
+    channel.config_json = json.dumps({"app_id": "cli_x", "group_colleague_mode": True})
+    actor_id = await client.authorize_feishu_sender(group_msg, local_owner.id)
+    assert actor_id == local_owner.id
+    assert group_msg.metadata["sender_name"] == "Alice"
+    assert node.services.secret_repo.get(f"enterprise.board_sender.{local_owner.id}") is None
+
+    dm_msg = InboundMessage(
+        channel_id="feishu-group",
+        channel_type="feishu",
+        tenant_id="expert",
+        content=[],
+        metadata={
+            "chat_type": "p2p",
+            "sender_union_id": "on_colleague",
+            "sender_tenant_key": "company-tenant",
+        },
+    )
+    with pytest.raises(OctopError) as dm_err:
+        await client.authorize_feishu_sender(dm_msg, local_owner.id)
+    assert dm_err.value.code == ErrorCode.ENTERPRISE_FEISHU_SENDER_MISMATCH
+
+    for bad_uid, bad_tenant in [
+        ("on_disabled", "company-tenant"),
+        ("on_stranger", "company-tenant"),
+        ("on_colleague", "other-tenant"),
+    ]:
+        bad_msg = InboundMessage(
+            channel_id="feishu-group",
+            channel_type="feishu",
+            tenant_id="expert",
+            content=[],
+            metadata={
+                "chat_type": "group",
+                "chat_id": "oc_group_1",
+                "sender_union_id": bad_uid,
+                "sender_tenant_key": bad_tenant,
+            },
+        )
+        with pytest.raises(OctopError) as err:
+            await client.authorize_feishu_sender(bad_msg, local_owner.id)
+        assert err.value.code == ErrorCode.ENTERPRISE_FEISHU_SENDER_MISMATCH

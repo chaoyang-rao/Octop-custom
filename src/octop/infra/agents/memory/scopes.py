@@ -11,6 +11,7 @@ from typing import Any
 
 from octop.infra.agents.teams.primary import current_primary_room, request_user_id
 from octop.infra.users.groups import expert_visible_to
+from octop.infra.utils.feishu_colleague import feishu_group_colleague_enabled
 from octop.infra.utils.paths import PathLayout
 
 
@@ -19,6 +20,41 @@ class MemoryScopePolicy:
         self._repos = repos
         self._teams = teams
         self._config = config
+
+    def _build_specs(self, identities: dict[str, str]) -> dict[str, dict[str, Any]]:
+        specs: dict[str, dict[str, Any]] = {}
+        for name, identity in identities.items():
+            token = hashlib.sha256(identity.encode()).hexdigest()[:32]
+            namespace = f"scope_{name}_{token}"
+            if self._config.database.is_postgresql:
+                backend = {"type": "postgres", "dsn": self._config.database.postgresql_conninfo()}
+            else:
+                backend = {
+                    "type": "sqlite",
+                    "db_path": str(
+                        PathLayout.from_env().root / "shared-memory" / f"{namespace}.sqlite"
+                    ),
+                }
+            specs[name] = {"namespace": namespace, "backend": backend}
+        return specs
+
+    def _resolve_colleague_group(self, thread: Any) -> tuple[str, str] | None:
+        session_repo = getattr(self._repos, "session_repo", None)
+        channel_repo = getattr(self._repos, "channel_repo", None)
+        session_key = str(getattr(thread, "session_key", None) or "").strip()
+        if session_repo is None or channel_repo is None or not session_key:
+            return None
+        session = session_repo.get(session_key)
+        if session is None or session.channel_chat_type != "group" or not session.channel_id:
+            return None
+        channel = channel_repo.get(session.channel_id)
+        if not feishu_group_colleague_enabled(channel, require_enabled=False):
+            return None
+        meta = session.channel_metadata if isinstance(session.channel_metadata, dict) else {}
+        chat_id = str(meta.get("chat_id") or session.channel_subject_id or "").strip()
+        if not chat_id:
+            return None
+        return (str(session.channel_type or "feishu"), chat_id)
 
     def resolve(self, actor_id: str, cfg: dict[str, Any]) -> dict[str, Any]:
         """Fail closed; neither model arguments nor project cwd grant access."""
@@ -56,6 +92,36 @@ class MemoryScopePolicy:
             ):
                 raise PermissionError("memory room unavailable")
 
+        colleague_group = self._resolve_colleague_group(thread)
+        if colleague_group is not None:
+            channel_type, chat_id = colleague_group
+            colleague_id = thread.agent_id
+            specs = self._build_specs(
+                {
+                    "session": f"group_session:{thread.thread_id}",
+                    "group": f"group:{channel_type}:{chat_id}:agent:{colleague_id}",
+                    "team": f"team:agent:{colleague_id}",
+                }
+            )
+            return {
+                "scopes": specs,
+                "default_scope": "group",
+                # Group colleague turns recall per-group and cross-group team memory only,
+                # never the channel owner's private user or legacy memories.
+                "recall_scopes": ["session", "group", "team"],
+                "scope_id": specs["group"]["namespace"],
+                "legacy_readable": False,
+                "source": {
+                    "user_id": uid,
+                    "agent_id": actor_id,
+                    "thread_id": thread.thread_id,
+                    "room_agent_id": thread.agent_id,
+                    "project_path": None,
+                    "project_name": None,
+                    "group_chat_id": chat_id,
+                },
+            }
+
         # project_path was canonicalized on binding. Do not substitute a task
         # worktree (execution cwd) or resolve it again after a folder is removed.
         project = str(thread.project_path or "")
@@ -66,20 +132,7 @@ class MemoryScopePolicy:
         }
         if project:
             identities["project"] = f"user:{uid}:project:{project}"
-        specs = {}
-        for name, identity in identities.items():
-            token = hashlib.sha256(identity.encode()).hexdigest()[:32]
-            namespace = f"scope_{name}_{token}"
-            if self._config.database.is_postgresql:
-                backend = {"type": "postgres", "dsn": self._config.database.postgresql_conninfo()}
-            else:
-                backend = {
-                    "type": "sqlite",
-                    "db_path": str(
-                        PathLayout.from_env().root / "shared-memory" / f"{namespace}.sqlite"
-                    ),
-                }
-            specs[name] = {"namespace": namespace, "backend": backend}
+        specs = self._build_specs(identities)
         active = "project" if project else "expert"
         legacy_readable = actor.user_id == uid and not actor.is_shared
         recall_scopes = ["session", "user", active]

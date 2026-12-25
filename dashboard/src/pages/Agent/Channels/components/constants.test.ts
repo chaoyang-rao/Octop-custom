@@ -14,6 +14,16 @@ import {
 } from "./constants";
 
 describe("Discord configuration", () => {
+  it("exposes Feishu group AI colleague mode switch", () => {
+    expect(
+      CHANNEL_FIELDS.feishu?.find((f) => f.name === "group_colleague_mode"),
+    ).toMatchObject({
+      type: "switch",
+      label: "channels.feishuGroupColleagueMode",
+      helpKey: "channels.feishuGroupColleagueModeHelp",
+    });
+  });
+
   it("exposes Discord in more channels and keeps configured bots visible", () => {
     expect(CHANNEL_KEYS).toContain("discord");
     expect(partitionChannelKeys(["discord"], new Set()).more).toEqual([

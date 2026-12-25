@@ -188,6 +188,7 @@ export default function ChannelsPanel({ agentId }: ChannelsPanelProps) {
         enabled: true,
         ...DEFAULT_CHANNEL_DISPLAY_CONFIG,
         ...(kind === "discord" ? { allow_all_channels: true } : {}),
+        ...(kind === "feishu" ? { group_colleague_mode: false } : {}),
         ...(kind === "qq"
           ? { group_context: { ...DEFAULT_QQ_GROUP_CONTEXT_CONFIG } }
           : {}),
@@ -265,6 +266,9 @@ export default function ChannelsPanel({ agentId }: ChannelsPanelProps) {
           ...formCfg,
           ...(row.kind === "discord"
             ? { allow_all_channels: cfg.allow_all_channels !== false }
+            : {}),
+          ...(row.kind === "feishu"
+            ? { group_colleague_mode: cfg.group_colleague_mode === true }
             : {}),
           __raw_config: JSON.stringify(cfg, null, 2),
         };

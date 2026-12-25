@@ -192,6 +192,10 @@ def _group_turn_text(
     """Render short-lived group context without creating durable fake turns."""
     context = msg.group_context
     if context is None:
+        if (msg.metadata or {}).get("chat_type") == "group":
+            sender_name = " ".join(str((msg.metadata or {}).get("sender_name") or "").split())
+            if sender_name:
+                return f"[{sender_name}] {current_text}"
         return current_text
 
     language = normalize_locale(str(locale))

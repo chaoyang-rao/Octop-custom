@@ -32,6 +32,7 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: false
+      - run: npm ci --prefix dashboard
       - run: npm ci --prefix desktop-companion
       - run: npm test --prefix desktop-companion
       - name: Verify frozen program inputs

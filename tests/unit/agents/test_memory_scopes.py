@@ -345,3 +345,172 @@ def test_task_project_inheritance_preserves_user_choice_and_account_boundary(sys
     repo.set_project.reset_mock()
     inherit_task_project(repo, source_id="foreign", target_id="b1", user_id=1, agent_id="b")
     repo.set_project.assert_not_called()
+
+
+def test_feishu_group_colleague_uses_group_and_team_scopes_without_owner_private_memory(system):
+    import json
+
+    from fastapi import FastAPI
+    from fastapi.responses import JSONResponse
+    from fastapi.testclient import TestClient
+
+    from octop.api.deps import current_user, get_server
+    from octop.api.routers.memory_scopes import router
+    from octop.infra.errors import OctopError
+
+    s = system
+    channels = {
+        "ch-feishu": NS(
+            channel_id="ch-feishu",
+            kind="feishu",
+            enabled=1,
+            config_json=json.dumps({"app_id": "cli_x", "group_colleague_mode": True}),
+        ),
+        "ch-personal": NS(
+            channel_id="ch-personal",
+            kind="feishu",
+            enabled=1,
+            config_json=json.dumps({"app_id": "cli_y", "group_colleague_mode": False}),
+        ),
+    }
+    sessions = {
+        "a:feishu:oc_group_1:group": NS(
+            session_key="a:feishu:oc_group_1:group",
+            channel_type="feishu",
+            channel_id="ch-feishu",
+            channel_chat_type="group",
+            channel_subject_id="oc_group_1",
+            channel_metadata={"chat_id": "oc_group_1", "chat_type": "group"},
+        ),
+        "a:feishu:omt_topic_1:group": NS(
+            session_key="a:feishu:omt_topic_1:group",
+            channel_type="feishu",
+            channel_id="ch-feishu",
+            channel_chat_type="group",
+            channel_subject_id="omt_topic_1",
+            channel_metadata={"chat_id": "oc_group_1", "chat_type": "group"},
+        ),
+        "a:feishu:oc_group_2:group": NS(
+            session_key="a:feishu:oc_group_2:group",
+            channel_type="feishu",
+            channel_id="ch-feishu",
+            channel_chat_type="group",
+            channel_subject_id="oc_group_2",
+            channel_metadata={"chat_id": "oc_group_2", "chat_type": "group"},
+        ),
+        "team:feishu:oc_group_team:group": NS(
+            session_key="team:feishu:oc_group_team:group",
+            channel_type="feishu",
+            channel_id="ch-feishu",
+            channel_chat_type="group",
+            channel_subject_id="oc_group_team",
+            channel_metadata={"chat_id": "oc_group_team", "chat_type": "group"},
+        ),
+        "a:feishu:oc_personal:group": NS(
+            session_key="a:feishu:oc_personal:group",
+            channel_type="feishu",
+            channel_id="ch-personal",
+            channel_chat_type="group",
+            channel_subject_id="oc_personal",
+            channel_metadata={"chat_id": "oc_personal", "chat_type": "group"},
+        ),
+    }
+    s.policy._repos.session_repo = NS(get=sessions.get)
+    s.policy._repos.channel_repo = NS(get=channels.get)
+
+    for tid, agent_id, skey in (
+        ("g1", "a", "a:feishu:oc_group_1:group"),
+        ("g1_topic", "a", "a:feishu:omt_topic_1:group"),
+        ("g2", "a", "a:feishu:oc_group_2:group"),
+        ("g_team", "team", "team:feishu:oc_group_team:group"),
+        ("g_personal", "a", "a:feishu:oc_personal:group"),
+    ):
+        s.threads[tid] = NS(
+            thread_id=tid,
+            agent_id=agent_id,
+            user_id=1,
+            session_key=skey,
+            project_path=None,
+            project_name=None,
+            title=tid,
+        )
+
+    # Seed owner's private user and legacy memories.
+    s.a._root.save("Owner legacy private secret cobalt")
+    owner_private = s.bind(s.a, "a3", "Remember owner personal secret obsidian")
+    owner_private.save(
+        "owner personal secret obsidian",
+        scope="user",
+        evidence="owner personal secret obsidian",
+    )
+
+    g1_ctx = s.policy.resolve("a", {"thread_id": "g1", "user": "1"})
+    assert g1_ctx["default_scope"] == "group"
+    assert g1_ctx["recall_scopes"] == ["session", "group", "team"]
+    assert g1_ctx["legacy_readable"] is False
+    assert "user" not in g1_ctx["scopes"]
+    assert g1_ctx["source"]["group_chat_id"] == "oc_group_1"
+
+    # Personal non-colleague Feishu group keeps original personal expert/user scopes.
+    personal_ctx = s.policy.resolve("a", {"thread_id": "g_personal", "user": "1"})
+    assert personal_ctx["default_scope"] == "expert"
+    assert "user" in personal_ctx["scopes"]
+
+    # Group 1 default write stays isolated from Group 2, shared with Group 1 topic thread,
+    # and never recalls owner's private user or legacy memories.
+    g1_view = s.bind(s.a, "g1", "Group one sprint goal is emerald; team rule is release on Friday")
+    g1_view.save("sprint goal is emerald", evidence="sprint goal is emerald")
+    g1_view.save(
+        "team rule is release on Friday",
+        scope="team",
+        evidence="team rule is release on Friday",
+    )
+
+    g1_topic_view = s.bind(s.a, "g1_topic")
+    g2_view = s.bind(s.a, "g2")
+    assert g1_topic_view.scope_id == g1_view.scope_id
+    assert g2_view.scope_id != g1_view.scope_id
+    assert "emerald" in str(g1_topic_view.search("emerald"))
+    assert "emerald" not in str(g2_view.search("emerald"))
+    assert "release on Friday" in str(g2_view.search("Friday"))
+    assert "release on Friday" in g2_view.recall("Friday").rendered
+    assert "obsidian" not in str(g1_view.search("obsidian"))
+    assert "obsidian" not in g1_view.recall("obsidian").rendered
+    assert "cobalt" not in g1_view.recall("cobalt").rendered
+    with pytest.raises(PermissionError):
+        g1_view.owner.open("legacy", g1_view.context)
+
+    # Team host and its members share the same group and team namespaces in a group room.
+    team_member_a = s.policy.resolve("a", {"thread_id": "g_team", "user": "1"})
+    team_member_b = s.policy.resolve("b", {"thread_id": "g_team", "user": "1"})
+    assert team_member_a["scopes"]["group"] == team_member_b["scopes"]["group"]
+    assert team_member_a["scopes"]["team"] == team_member_b["scopes"]["team"]
+
+    # Disabling the channel later still keeps the group thread on group/team scopes in Dashboard.
+    channels["ch-feishu"].enabled = 0
+    disabled_ctx = s.policy.resolve("a", {"thread_id": "g1", "user": "1"})
+    assert disabled_ctx["default_scope"] == "group"
+    assert "user" not in disabled_ctx["scopes"]
+
+    # HTTP API accepts group and team scopes cleanly.
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    user = NS(id=1, is_admin=True)
+    app.dependency_overrides[current_user] = lambda: user
+    app.dependency_overrides[get_server] = lambda: NS(
+        app_runtime=NS(agent_registry=NS(scoped_memory_operation=s.dashboard.execute))
+    )
+
+    @app.exception_handler(OctopError)
+    async def handle(_, error):
+        return JSONResponse(error.to_envelope(), status_code=error.status)
+
+    with TestClient(app) as client:
+        group_res = client.get("/api/agents/a/threads/g1/memory", params={"scope": "group"})
+        assert group_res.status_code == 200
+        assert group_res.json()["scope"] == "group"
+        assert set(group_res.json()["available_scopes"]) == {"session", "group", "team"}
+        team_res = client.get("/api/agents/a/threads/g1/memory", params={"scope": "team"})
+        assert team_res.status_code == 200
+        assert team_res.json()["scope"] == "team"
+        assert team_res.json()["total"] == 1
