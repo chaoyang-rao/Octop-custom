@@ -393,6 +393,7 @@ async function throwIfUnauthorized(
 export async function request<T = unknown>(
   path: string,
   options: RequestInit = {},
+  onResponseStatus?: (status: number) => void,
 ): Promise<T> {
   assertNotSetupLocked(path);
 
@@ -404,6 +405,7 @@ export async function request<T = unknown>(
     ...options,
     headers,
   });
+  onResponseStatus?.(response.status);
 
   if (await check503ForSetupRequired(path, response)) {
     throw new SetupRequiredError();

@@ -127,6 +127,33 @@ class ThreadMessageRepo:
             ).fetchall()
         return {str(row["message_id"]): str(row["role"]) for row in rows}
 
+    def has_scope_reply(self, thread_id: str, scope_id: str) -> bool:
+        """True when a non-empty AI reply for this coordination scope is persisted."""
+        if not thread_id or not scope_id:
+            return False
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT message_json FROM thread_messages WHERE thread_id=? AND role='ai' "
+                "AND message_json LIKE ? ORDER BY seq DESC LIMIT 50",
+                (thread_id, f"%{scope_id}%"),
+            ).fetchall()
+        for row in rows:
+            try:
+                data = json.loads(str(row["message_json"]))
+            except (TypeError, ValueError):
+                continue
+            payload = data.get("data", data) if isinstance(data, dict) else None
+            if not isinstance(payload, dict):
+                continue
+            extra = payload.get("additional_kwargs")
+            if (
+                isinstance(extra, dict)
+                and extra.get("octop_task_scope_id") == scope_id
+                and str(payload.get("content") or "").strip()
+            ):
+                return True
+        return False
+
     def range_rows(self, thread_id: str, start: int, end: int) -> list[ThreadMessageRow]:
         """Read an immutable legacy interval without triggering projection backfill."""
         with self._db.connect() as conn:

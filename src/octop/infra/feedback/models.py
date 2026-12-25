@@ -100,7 +100,27 @@ class FeedbackRecord(BaseModel):
     updated_at: int
 
 
+# Never accept exception text, tool arguments or file paths. The dashboard
+# renders localized summaries from a closed set of diagnostic identifiers.
+FaultDetail = Literal[
+    "",
+    "tool_schema_not_loaded",
+    "tool_not_authorized",
+    "path_not_found",
+    "windows_absolute_path",
+    "windows_shell_syntax",
+    "command_failed",
+    "invalid_arguments",
+    "tool_error",
+    "access_denied",
+    "tool_timeout",
+]
+
+
 class ChatFault(StrictModel):
+    tool_name: str = Field(default="", max_length=128, pattern=r"^(?:[A-Za-z_][A-Za-z0-9_.-]*)?$")
+    detail_code: FaultDetail = ""
+    outcome: Literal["unknown", "recovered", "partial", "failed"] = "unknown"
     diagnosis_id: DiagnosisId
     stage: FaultStage
     code: FaultCode

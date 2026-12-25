@@ -70,7 +70,10 @@ enum CompanionLaunchAction: String {
     case open, size
 
     init?(url: URL) {
-        guard url.scheme?.lowercased() == "octop-companion", url.user == nil,
+        let trial = Bundle.main.object(forInfoDictionaryKey: "OctopPersonalTrial") as? Bool == true
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "octop-companion" || (trial && scheme == "octop-companion-trial1225"),
+              url.user == nil,
               url.password == nil, url.port == nil, url.query == nil,
               url.fragment == nil, url.path.isEmpty || url.path == "/",
               let host = url.host, let action = Self(rawValue: host) else { return nil }

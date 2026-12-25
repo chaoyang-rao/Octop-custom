@@ -1,3 +1,4 @@
+import PendingConversations from "./PendingConversations";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
@@ -539,6 +540,7 @@ export default function TaskQueue() {
           >
             {t("taskQueue.create")}
           </Button>
+          <PendingConversations />
           <Button onClick={() => editWorkflow()} disabled={!owned.length}>
             {t("taskQueue.createWorkflow")}
           </Button>

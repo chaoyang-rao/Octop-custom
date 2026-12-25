@@ -1,5 +1,8 @@
 import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { playDesktopSpeech, stopDesktopSpeech } from "../utils/desktopSpeech";
+import { useCurrentUser } from "./useCurrentUser";
+import { preferences } from "../components/VoiceStage/preferences";
 import { voiceApi } from "../api/modules/voice";
 import { cachedActiveVoice, fetchActiveVoice } from "./useVoiceConfig";
 import {
@@ -15,6 +18,7 @@ import { WavStreamPlayer } from "../utils/wavStreamPlayer";
 import { message as antMessage } from "@/utils/antdMessage";
 
 export function useVoiceOutput() {
+  const owner = useCurrentUser()?.id;
   const { t } = useTranslation();
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -29,6 +33,7 @@ export function useVoiceOutput() {
 
   const abortPlayback = useCallback(() => {
     playGenerationRef.current += 1;
+    stopDesktopSpeech();
     stopBrowserSpeech();
     streamPlayerRef.current?.stop();
     streamPlayerRef.current = null;
@@ -202,14 +207,27 @@ export function useVoiceOutput() {
       }
 
       if (tts === "browser") {
-        speakWithBrowser(plain, gen);
+        const fallback = () => {
+          if (playGenerationRef.current === gen) speakWithBrowser(plain, gen);
+        };
+        if (
+          !playDesktopSpeech(
+            plain,
+            () => {
+              if (playGenerationRef.current === gen) finishSpeaking();
+            },
+            fallback,
+            preferences(owner).voice,
+          )
+        )
+          fallback();
         return;
       }
 
       stopBrowserSpeech();
       void speakWithServer(plain, gen);
     },
-    [speakWithBrowser, speakWithServer],
+    [speakWithBrowser, speakWithServer, finishSpeaking, owner],
   );
 
   const speak = useCallback(

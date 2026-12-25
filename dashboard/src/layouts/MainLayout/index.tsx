@@ -1,6 +1,17 @@
 import { Layout } from "antd";
-import { lazy, Suspense, useEffect, useState, useCallback } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useState,
+  useCallback,
+  useRef,
+} from "react";
 import { Routes, Route, useLocation } from "react-router-dom";
+import {
+  VoiceComposerContext,
+  type VoiceComposer,
+} from "../../components/VoiceStage/voiceComposer";
 import Sidebar from "../Sidebar";
 import Header from "../Header";
 import RailEdgeControl from "../../components/RailEdgeControl";
@@ -10,6 +21,7 @@ import { BackupOperationProvider } from "../../context/BackupOperationContext";
 import EnterpriseResourceNotice from "../../pages/EnterpriseResources/Notice";
 import ClientUpdateNotice from "../../pages/EnterpriseResources/ClientUpdateNotice";
 import BoardNotice from "../../components/BoardNotice";
+import MeetingTodoReminders from "../../components/MeetingTodoReminders";
 import PwaUpdatePrompt from "../../components/PwaUpdatePrompt";
 import { PwaAutoPrompt } from "../../components/PwaInstallPrompt";
 import {
@@ -59,6 +71,15 @@ function ChatWithKey() {
 }
 
 export default function MainLayout() {
+  const composer = useRef<VoiceComposer | null>(null);
+  return (
+    <VoiceComposerContext.Provider value={composer}>
+      <WorkspaceLayout />
+    </VoiceComposerContext.Provider>
+  );
+}
+
+function WorkspaceLayout() {
   const location = useLocation();
   const currentPath = location.pathname;
   const selectedKey = resolveSelectedKey(currentPath);
@@ -323,6 +344,7 @@ export default function MainLayout() {
                 <EnterpriseResourceNotice />
                 <ClientUpdateNotice />
                 <BoardNotice />
+                <MeetingTodoReminders />
                 {expertNotifications}
                 <PwaAutoPrompt />
 

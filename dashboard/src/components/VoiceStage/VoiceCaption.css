@@ -1,0 +1,72 @@
+.octop-stage .os-caption {
+  position: absolute;
+  /* Match the controls' bottom inset and leave room for their full height. */
+  bottom: calc(max(7vh, 26px) + 70px + clamp(16px, 3vh, 40px));
+  inset-inline: 0;
+  margin-inline: auto;
+  width: min(33em, 88vw);
+  max-height: 3em;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+  pointer-events: none;
+  color: #f4f8ff;
+  font:
+    500 clamp(16px, 2.4vh, 22px) / 1.5 -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.025em;
+  text-align: center;
+  text-shadow:
+    0 1px 3px #010618,
+    0 0 8px #02081c,
+    0 0 18px #03132d;
+}
+
+.octop-stage .os-caption > span {
+  /* Bottom-align the unabridged text so rewraps always expose the latest lines. */
+  flex: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-break: strict;
+}
+
+.octop-stage .os-caption[data-speaker="user"] {
+  color: #a4fff6;
+}
+
+@media (max-width: 500px), (max-height: 565px) {
+  .octop-stage .os-caption {
+    bottom: calc(6vh + 63px + clamp(12px, 2.5vh, 18px));
+    font-size: clamp(15px, 2.5vh, 17px);
+  }
+}
+
+@media (min-height: 900px), (max-width: 500px) and (min-height: 620px) {
+  .octop-stage .os-caption {
+    max-height: 4.5em;
+  }
+}
+
+@media (max-height: 340px) {
+  .octop-stage .os-caption {
+    max-height: 1.5em;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .octop-stage .os-caption {
+    animation: os-caption-in 180ms ease-out;
+    transition: color 180ms ease-out;
+  }
+}
+
+@keyframes os-caption-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}

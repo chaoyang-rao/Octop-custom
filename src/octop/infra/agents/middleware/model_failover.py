@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import math
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal, cast
 
@@ -64,6 +66,7 @@ class SafeModelFailoverMiddleware(AgentMiddleware[Any, Any]):
         self,
         *,
         health: ModelHealthRegistry,
+        note_retry: Callable[[str, int], None] | None = None,
         candidates: Callable[[str, bool], Sequence[AutoRouteCandidate]],
         model_for_ref: Callable[[str], Any],
         max_retries: int,
@@ -74,6 +77,7 @@ class SafeModelFailoverMiddleware(AgentMiddleware[Any, Any]):
     ) -> None:
         super().__init__()
         self._health = health
+        self._note_retry = note_retry
         self._candidates = candidates
         self._model_for_ref = model_for_ref
         self._on_failure = on_failure
@@ -190,6 +194,53 @@ class SafeModelFailoverMiddleware(AgentMiddleware[Any, Any]):
             last_error or RuntimeError("no healthy AUTO model is available")
         )
 
+    async def _retry_model(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+        cfg: dict[str, Any],
+    ) -> ModelResponse[Any]:
+        # Re-enter only the model handler. Graph, approval and tool execution are outside this loop.
+        from langchain.agents.middleware._retry import calculate_delay, should_retry_exception
+
+        retry = self._retry
+        for attempt in range(retry.max_retries + 1):
+            try:
+                return await handler(request)
+            except GraphBubbleUp:
+                raise
+            except Exception as exc:
+                if attempt >= retry.max_retries or not should_retry_exception(exc, retry.retry_on):
+                    raise
+                delay = calculate_delay(
+                    attempt,
+                    backoff_factor=retry.backoff_factor,
+                    initial_delay=retry.initial_delay,
+                    max_delay=retry.max_delay,
+                    jitter=retry.jitter,
+                )
+                code = getattr(exc, "status_code", None)
+                if code in (400, 401, 403, 404, 422):
+                    raise
+                if code == 429 or classify_model_failure(exc).kind == "rate_limit":
+                    headers = getattr(getattr(exc, "response", None), "headers", {}) or {}
+                    try:
+                        requested = float(headers.get("retry-after", 0))
+                    except (TypeError, ValueError):
+                        requested = 0.0
+                    if requested > retry.max_delay:
+                        raise
+                    delay = max(delay, requested)
+                run = cfg.get("octop_run_id")
+                if self._note_retry and run:
+                    try:
+                        await asyncio.to_thread(self._note_retry, str(run), math.ceil(delay))
+                    except Exception:
+                        logger.warning("Could not record retry timing")
+                if delay > 0:
+                    await asyncio.sleep(delay)
+        raise RuntimeError("invalid retry count")
+
     async def awrap_model_call(
         self,
         request: ModelRequest[Any],
@@ -215,7 +266,7 @@ class SafeModelFailoverMiddleware(AgentMiddleware[Any, Any]):
             if automatic and ref and ref != current_ref:
                 _configurable(request)["model"] = ref
             try:
-                response = await self._retry.awrap_model_call(routed, handler)
+                response = await self._retry_model(routed, handler, configurable)
             except GraphBubbleUp:
                 raise
             except Exception as exc:
@@ -234,7 +285,7 @@ class SafeModelFailoverMiddleware(AgentMiddleware[Any, Any]):
             self._health.record_success(ref)
             if automatic and ref:
                 configurable["model"] = ref
-            return cast(ModelResponse[Any], response)
+            return response
 
         return self._failure_response(
             last_error or RuntimeError("no healthy AUTO model is available")

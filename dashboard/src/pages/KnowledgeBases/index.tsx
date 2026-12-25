@@ -1,3 +1,4 @@
+import HitTest from "./HitTest";
 import {
   createRef,
   useCallback,
@@ -107,6 +108,7 @@ import { useListPanelCollapsed } from "../../hooks/useListPanelCollapsed";
 import { useServerTimezone } from "../../hooks/useServerTimezone";
 import PageShell from "../../layouts/PageShell";
 import MeetingRemoteLibrary from "./MeetingRemoteLibrary";
+import MeetingTodos from "./MeetingTodos";
 import MeetingVaultAccess from "./MeetingVaultAccess";
 import { apiErrorMessage, isNotFoundApiError } from "../../utils/apiError";
 import { saveBlobAsFile } from "../../utils/saveBlobAsFile";
@@ -2114,6 +2116,7 @@ export default function KnowledgeBasesPage() {
       actions={
         <Space wrap>
           <MeetingRemoteLibrary />
+          <MeetingTodos />
           <MeetingVaultAccess />
           {canConfigureKb ? (
             <Button icon={<Settings size={15} />} onClick={openSettings}>
@@ -2518,6 +2521,13 @@ export default function KnowledgeBasesPage() {
                       </nav>
                     </div>
                     <div className={skillStyles.gridToolbarRight}>
+                      {selected && (
+                        <HitTest
+                          key={selected.id}
+                          id={selected.id}
+                          configure={canConfigureKb}
+                        />
+                      )}
                       <Segmented
                         size="small"
                         value={viewMode}

@@ -296,6 +296,7 @@ func (a *App) showDashboard(base string) {
 	if a.window == nil {
 		return
 	}
+	attachLocalSpeech(a.window, base)
 	if currentClientBuild().Protocol == 1 && strings.Contains(currentClientBuild().Version, ".post") {
 		a.window.SetURL(desktopBootstrapURL(base, currentClientBuild().Version))
 	} else {
@@ -437,6 +438,9 @@ func main() {
 	appendWailsEventListener(app, &clientUpdateListener{api: api})
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
 		applyAppIcon(app)
+		if runtime.GOOS == "darwin" {
+			go api.boot()
+		}
 	})
 
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
@@ -530,7 +534,10 @@ func main() {
 	}
 
 	api.scheduleDragOverlay()
-	go api.boot()
+	// The macOS speech handler needs a live WebKit window before attaching.
+	if runtime.GOOS != "darwin" {
+		go api.boot()
+	}
 
 	if err := app.Run(); err != nil {
 		log.Fatal(err)

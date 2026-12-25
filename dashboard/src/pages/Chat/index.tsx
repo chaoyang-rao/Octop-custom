@@ -1,3 +1,4 @@
+import TurnActivity from "./components/TurnActivity";
 import {
   useState,
   useCallback,
@@ -599,6 +600,7 @@ function ChatPageInner() {
     selectedModel,
     setSelectedModel,
     selectedConnectors,
+    connectorsReady,
     selectedKnowledgeBaseIds,
     chatConnectors,
     chatKnowledgeBases,
@@ -767,6 +769,7 @@ function ChatPageInner() {
     selectedModel,
     quoteDraft,
     selectedConnectors,
+    connectorsReady,
     selectedKnowledgeBaseIds,
     reasoningMode,
     reasoningEffort,
@@ -1664,6 +1667,18 @@ function ChatPageInner() {
                 }
               />
             )}
+            {activeThreadId &&
+              resolvedAgentId &&
+              !activeThreadId.startsWith("__") &&
+              !activeAgent?.bridge && (
+                <TurnActivity
+                  key={resolvedAgentId + "/" + activeThreadId}
+                  agent={resolvedAgentId}
+                  thread={activeThreadId}
+                  streaming={isStreaming || liveSpeakers.length > 0}
+                  refresh={refreshHistory}
+                />
+              )}
             <div ref={chatContentRef} className={styles.chatContent}>
               {!agentChatReady || noAgents ? (
                 <AgentNotReadyScreen
@@ -2024,6 +2039,26 @@ function ChatPageInner() {
             <ChatInput
               ref={chatInputRef}
               onSend={wrappedHandleSend}
+              wakeContext={
+                import.meta.env.VITE_OCTOP_PERSONAL_TRIAL === "1" &&
+                user &&
+                resolvedAgentId &&
+                !isMobile
+                  ? {
+                      owner: user.id,
+                      expert: activeAgent?.name ?? "",
+                      busy:
+                        isStreaming ||
+                        membersStillTalking ||
+                        !!collaboration?.active,
+                      paused:
+                        hasPendingHitlPause ||
+                        !!pendingAsk ||
+                        !!quoteDraft ||
+                        !!boardEdit,
+                    }
+                  : undefined
+              }
               onEditBoard={
                 boardScope
                   ? (prompt) => {

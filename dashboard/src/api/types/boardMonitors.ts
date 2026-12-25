@@ -32,6 +32,8 @@ export type MonitorInput = {
   intervalMinutes: number;
   enabled: boolean;
   notifyRecovery: boolean;
+  deliveryMode?: "immediate" | "summary";
+  severity?: "normal" | "urgent";
 };
 export type MonitorEvent = {
   id: string;
@@ -40,6 +42,15 @@ export type MonitorEvent = {
   channel: "feishu" | "app";
   at: string;
   read: boolean;
+  value?: number | null;
+  threshold?: number | null;
+  comparison?: "gt" | "gte" | "lt" | "lte" | null;
+  unit?: string;
+  delivered?: boolean;
+};
+export type DeliverySettings = {
+  quietStart: string | null;
+  quietEnd: string | null;
 };
 export type BoardMonitor = MonitorInput & {
   id: string;

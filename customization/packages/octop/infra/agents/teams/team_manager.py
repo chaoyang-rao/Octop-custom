@@ -157,6 +157,7 @@ class TeamManager:
         thread_registry: ThreadRegistry,
         user_repo: UserRepo,
         thread_message_repo: Any | None = None,
+        usage_repo: Any | None = None,
         gateway: Any | None = None,
         hitl_coordinator: Any | None = None,
     ) -> None:
@@ -170,6 +171,7 @@ class TeamManager:
         self._peer_prompts: dict[tuple[str, str], tuple[str, str]] = {}
         self._peer_calls: dict[tuple[str, str, str | None], PeerCall] = {}
         self._reports = TeamReports()
+        self._usage_repo = usage_repo
         self._live_host_replies: set[str] = set()
         # Room text a member has already pushed and not yet persisted.
         # A refresh mid-answer has no history row; the new subscriber gets this.
@@ -193,6 +195,19 @@ class TeamManager:
         await self._clear_live_member(room_thread_id, speaker_id)
 
     # -- ask_agent session (member page) -------------------------------------
+
+    @staticmethod
+    def _saved_peer_source_key(call: PeerCall, source: Any) -> str | None:
+        """Recover only the original caller's own thread, never its latest binding."""
+        uid = _octop_user_id(call.user_id)
+        if (
+            uid is None
+            or source is None
+            or source.agent_id != call.from_agent_id
+            or source.user_id != uid
+        ):
+            return None
+        return str(source.session_key or "").strip() or None
 
     async def prepare_peer_session(self, call: PeerCall) -> PeerSession | None:
         """Open the member thread and stash the host's rewritten assignment."""
@@ -281,18 +296,19 @@ class TeamManager:
                 )
         # Expert-to-expert sync ask_agent also uses peer:{room} so it does not
         # reuse the callee's 1:1 DM. Existing DM peer history will not follow.
-        if call.source_session_key:
+        source_key = (call.source_session_key or "").strip() or self._saved_peer_source_key(
+            call, source
+        )
+        if source_key:
             if call.source_thread_id:
                 session_key = self._thread_registry.peer_room_session_key(
-                    call.source_session_key,
+                    source_key,
                     call.to_agent_id,
                     room_thread_id=source_id or call.source_thread_id,
                     group=group,
                 )
             else:
-                session_key = self._thread_registry.peer_session_key(
-                    call.source_session_key, call.to_agent_id
-                )
+                session_key = self._thread_registry.peer_session_key(source_key, call.to_agent_id)
         self._track_job(call, begin=True)
         if thread_id and session_key and uid is not None:
             previous_thread = await asyncio.to_thread(self._thread_registry.get_thread, thread_id)
@@ -334,6 +350,8 @@ class TeamManager:
             job = inbox.get(call.job_id) if inbox is not None else None
             if job is not None:
                 job.metadata["octop_peer_thread_id"] = thread_id
+                if isinstance(getattr(job, "metadata", None), dict):
+                    await self._save_report(job, None, "pending")
         extra = await self._peer_runtime_defaults(call, thread_id, extra)
         if extra is not None and line.startswith("scope:"):
             extra["tool_concurrency_group"] = line
@@ -344,6 +362,27 @@ class TeamManager:
             message=question or dispatch_message,
         )
 
+    async def _save_report(self, msg: Any, result: str | None, state: str) -> None:
+        ledger = getattr(getattr(self._agent_manager, "_repos", None), "activity_repo", None)
+        run = (getattr(msg, "metadata", None) or {}).get(ROUND_KEY)
+        if not ledger or not run or not str(msg.user_id).isdigit():
+            return
+        try:
+            await asyncio.to_thread(
+                ledger.report,
+                run,
+                int(msg.user_id),
+                msg.source_thread_id,
+                msg.id,
+                msg.target_agent_id,
+                msg.message or "",
+                result or "",
+                state,
+                str(msg.metadata.get("octop_peer_thread_id") or ""),
+            )
+        except Exception:
+            logger.warning("Unable to retain team handoff")
+
     async def _peer_runtime_defaults(
         self, call: PeerCall, thread_id: str | None, extra: dict[str, Any] | None
     ) -> dict[str, Any] | None:
@@ -352,25 +391,7 @@ class TeamManager:
         if uid is None:
             return extra
         cfg = dict(extra or {})
-        names = await asyncio.to_thread(self._agent_manager.default_mcp_servers, call.to_agent_id)
-        if names:
-            try:
-                names = await asyncio.to_thread(
-                    self._agent_manager.validate_mcp_servers, uid, names
-                )
-                failed = await self._agent_manager.prepare_chat_mcp(
-                    call.to_agent_id, names, connector_user_id=uid
-                )
-            except (OctopError, PermissionError, ValueError):
-                cfg["mcp_servers"] = []
-                cfg["octop_peer_connector_error"] = {"code": "denied"}
-            else:
-                cfg["mcp_servers"] = list(names)
-                if failed:
-                    cfg["octop_peer_connector_error"] = {
-                        "code": "load",
-                        "servers": ", ".join(failed),
-                    }
+        await self._prepare_member_mcp(call.to_agent_id, uid, cfg)
         try:
             overrides = await asyncio.to_thread(
                 self._agent_manager.reasoning_for_invocation,
@@ -384,6 +405,47 @@ class TeamManager:
             if overrides:
                 cfg["octop_reasoning_overrides"] = overrides
         return cfg or None
+
+    async def _prepare_member_mcp(self, agent_id: str, uid: int, cfg: dict[str, Any]) -> None:
+        cfg.pop("mcp_use_default", None)
+        names = await asyncio.to_thread(self._agent_manager.default_mcp_servers, agent_id)
+        if names:
+            try:
+                names = await asyncio.to_thread(
+                    self._agent_manager.validate_mcp_servers, uid, names
+                )
+                failed = await self._agent_manager.prepare_chat_mcp(
+                    agent_id, names, connector_user_id=uid
+                )
+            except (OctopError, PermissionError, ValueError):
+                cfg["mcp_servers"] = []
+                cfg["octop_peer_connector_error"] = {"code": "denied"}
+            else:
+                cfg["mcp_servers"] = list(names)
+                if failed:
+                    cfg["octop_peer_connector_error"] = {
+                        "code": "load",
+                        "servers": ", ".join(failed),
+                    }
+            cfg["octop_peer_resources"] = True
+
+    async def _prepare_member_request(self, agent_id: str, request: Any) -> None:
+        """Cover direct sync calls and reuse the already prepared PeerSession."""
+        payload = _chat_request_payload(request, agent_id)
+        cfg = dict(payload.get("configurable") or {})
+        uid = _octop_user_id(payload.get("user") or "")
+        if uid is None:
+            return
+        if not cfg.get("octop_peer_resources") or "mcp_servers" not in cfg:
+            cfg["mcp_servers"] = []
+            await self._prepare_member_mcp(agent_id, uid, cfg)
+            cfg["octop_peer_resources"] = True
+        if isinstance(request, dict):
+            request.update(configurable=cfg, mcp_servers=cfg["mcp_servers"], mcp_use_default=False)
+        else:
+            request.configurable = cfg
+            request.mcp_servers = cfg["mcp_servers"]
+            request.mcp_use_default = False
 
     async def record_peer_turn(
         self,
@@ -403,6 +465,28 @@ class TeamManager:
                 return
             messages = result.get("messages")
             msg_list = messages if isinstance(messages, list) else []
+            if (
+                self._usage_repo is not None
+                and not call.job_id
+                and not result.get("team_live_streamed")
+            ):
+                from octop.infra.gateway.process.usage_record import (
+                    record_turn_usage,
+                    turn_usage_from_messages,
+                )
+
+                uid = _octop_user_id(call.user_id)
+                usage = turn_usage_from_messages(msg_list)
+                if uid and usage:
+                    await asyncio.to_thread(
+                        record_turn_usage,
+                        self._usage_repo,
+                        agent_id=call.to_agent_id,
+                        user_id=uid,
+                        thread_id=call.source_thread_id or thread_id,
+                        usage=usage,
+                        source="team",
+                    )
             edited = _edited_files_from_messages(msg_list)
             visible = _peer_turn_messages(msg_list)
             visible = [msg for msg in visible if _message_role(msg) not in {"human", "user"}]
@@ -419,8 +503,8 @@ class TeamManager:
                 ]
             if not visible:
                 return
-            self._ensure_projection(thread_id)
             try:
+                self._ensure_projection(thread_id)
                 self._thread_message_repo.append_if_ready(
                     thread_id,
                     message_inputs(
@@ -434,6 +518,13 @@ class TeamManager:
                     thread_id,
                     exc_info=True,
                 )
+                if not call.source_thread_id:
+                    return
+                source = await asyncio.to_thread(
+                    self._thread_registry.get_thread, call.source_thread_id
+                )
+                if not self._saved_peer_source_key(call, source):
+                    return
             await self.fan_in_peer_turn(
                 call,
                 messages if isinstance(messages, list) else [],
@@ -611,6 +702,9 @@ class TeamManager:
         """
         payload = _chat_request_payload(request, speaker_id)
         member_tid = str(payload.get("thread_id") or "").strip()
+        from octop.infra.gateway.process.usage_record import UsageTracker, record_turn_usage
+
+        tracker = UsageTracker()
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
         relayed_visible = False
@@ -708,6 +802,7 @@ class TeamManager:
                 async for chunk in agen:
                     if not isinstance(chunk, dict):
                         continue
+                    tracker.observe(chunk)
                     kind = str(chunk.get("type") or "")
                     if kind == "tool_call_chunk":
                         saw_tool_call = True
@@ -795,6 +890,17 @@ class TeamManager:
                 )
             finally:
                 await self._clear_live_member(room_thread_id, speaker_id)
+                uid = request_user_id(payload)
+                if self._usage_repo is not None and tracker.usage and uid:
+                    await asyncio.to_thread(
+                        record_turn_usage,
+                        self._usage_repo,
+                        agent_id=speaker_id,
+                        user_id=uid,
+                        thread_id=room_thread_id or member_tid,
+                        usage=tracker.usage,
+                        source="team_summary" if extra_stamp else "team",
+                    )
         stream_text = "".join(text_parts).strip()
         return {
             "messages": await self._peer_result_messages(
@@ -1032,6 +1138,7 @@ class TeamManager:
             stream_peer=self.stream_peer_to_room,
             stream_host=self.stream_host_followup_to_room,
             take_prompt=self.take_peer_prompt,
+            prepare_member=self._prepare_member_request,
         )
 
     # -- jobs / runtime -------------------------------------------------------
@@ -1131,8 +1238,8 @@ class TeamManager:
         text = (prompt or "").strip()
         if not thread_id or not text or self._thread_message_repo is None:
             return
-        self._ensure_projection(thread_id)
         try:
+            self._ensure_projection(thread_id)
             self._thread_message_repo.append_if_ready(
                 thread_id,
                 message_inputs(
@@ -2376,6 +2483,23 @@ def _patch_inbox_wrapup(
         if callable(is_team) and not is_team(host_id):
             return await _fallback(msg, result_text, error_text)
         reports.collect(msg, result_text, error_text)
+        ledger = None
+        run = (getattr(msg, "metadata", None) or {}).get(ROUND_KEY)
+        if isinstance(room_processor, TeamManager) and run:
+            await room_processor._save_report(
+                msg, result_text, "failed" if error_text or not result_text else "done"
+            )
+            ledger = getattr(
+                getattr(room_processor._agent_manager, "_repos", None), "activity_repo", None
+            )
+
+        async def phase(value: str) -> None:
+            if ledger:
+                try:
+                    await asyncio.to_thread(ledger.phase, run, value)
+                except Exception:
+                    logger.warning("Unable to retain team phase")
+
         if pending_members(inbox, msg):
             msg.metadata[DEFERRED_KEY] = True
             return ""
@@ -2386,7 +2510,9 @@ def _patch_inbox_wrapup(
         if compose is None:
             return await _fallback(msg, result_text, error_text)
         prompt = compose(msg, result_text=result_text, error_text=error_text)
+        session_key = msg.metadata.get("session_key")
         req = build_one_shot_request(
+            session_key=session_key.strip() if isinstance(session_key, str) else None,
             user_id=msg.user_id,
             agent_id=host_id,
             text=prompt,
@@ -2406,6 +2532,7 @@ def _patch_inbox_wrapup(
             HumanMessage(content=prompt, additional_kwargs={"octop_internal_handoff": True})
         ]
         req.messages = handoff_messages
+        await phase("summarizing")
         try:
             reply = await stream_followup(
                 req,
@@ -2413,6 +2540,7 @@ def _patch_inbox_wrapup(
                 speaker_id=host_id,
             )
         except Exception:
+            await phase("summary_failed")
             logger.exception("team host wrap-up stream failed host=%s room=%s", host_id, room)
             # Re-running the original handoff could repeat completed tool work.
             msg.metadata["octop_team_host_failed"] = True
@@ -2427,11 +2555,19 @@ def _patch_inbox_wrapup(
                     msg.metadata[DEFERRED_KEY] = True
                     return ""
                 msg.metadata["octop_team_host_failed"] = True
+                await phase("summary_failed")
                 return None
             msg.metadata["octop_team_host_published"] = True
             if not pending:
+                failed = any(
+                    entry.get("error") or not entry.get("result") for entry in reports.read(msg)
+                )
+                await phase("partial" if failed else "done")
                 reports.finish(msg)
+            else:
+                await phase("members")
             return text
+        await phase("summary_failed")
         return ""
 
     inbox._synthesize_reply = synthesize
@@ -2623,6 +2759,7 @@ def wire_host_dispatch(
     stream_peer: Callable[..., Any] | None = None,
     stream_host: Callable[..., Any] | None = None,
     take_prompt: Callable[[str, str | None], tuple[str, str] | None] | None = None,
+    prepare_member: Callable[[str, Any], Awaitable[None]] | None = None,
 ) -> None:
     """Patch harness TeamManager so async ``ask_agent`` uses inbox + room stream."""
     if harness_team is None:
@@ -2680,7 +2817,9 @@ def wire_host_dispatch(
 
     stream_followup = stream_host or stream_peer
     original_call_agent = getattr(harness_team, "_call_agent", None)
-    if original_call_agent is not None and stream_followup is not None:
+    if original_call_agent is not None and (
+        stream_followup is not None or prepare_member is not None
+    ):
 
         async def call_agent(agent_id: str, request: Any) -> Any:
             source = getattr(request, "source", None)
@@ -2690,12 +2829,21 @@ def wire_host_dispatch(
             if isinstance(request, dict):
                 thread_id = request.get("thread_id")
             room = str(thread_id or "").strip()
-            if source == "inbox" and room and is_team(agent_id):
+            if stream_followup is not None and source == "inbox" and room and is_team(agent_id):
                 return await stream_followup(
                     request,
                     room_thread_id=room,
                     speaker_id=agent_id,
                 )
+            # Prepare member resources (including on-demand MCP reload) BEFORE
+            # harness _call_agent fetches entry = self._registry.get(agent_id)
+            # so a reloaded agent entry is used immediately on sync ask_agent.
+            if (
+                prepare_member is not None
+                and not isinstance(request, str)
+                and not is_team(agent_id)
+            ):
+                await prepare_member(agent_id, request)
             return await original_call_agent(agent_id, request)
 
         harness_team._call_agent = call_agent
@@ -2767,14 +2915,20 @@ def wire_host_dispatch(
 
         harness_team._invoke_peer = invoke_peer
 
-    if take_prompt is None:
+    if take_prompt is None and prepare_member is None:
         return
     original_enrich = getattr(harness_team, "_enrich_request", None)
 
     async def enrich(agent_id: str, req: Any) -> Any:
         if original_enrich is not None:
             req = await original_enrich(agent_id, req)
-        pair = take_prompt(agent_id, getattr(req, "thread_id", None))
+        pair = (
+            take_prompt(agent_id, getattr(req, "thread_id", None))
+            if take_prompt is not None
+            else None
+        )
+        if prepare_member is not None and not is_team(agent_id):
+            await prepare_member(agent_id, req)
         if not pair:
             return req
         from langchain_core.messages import HumanMessage

@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -322,13 +323,34 @@ class HarnessLocalShellBackend(LocalShellBackend):
                 exit_code=1,
                 truncated=False,
             )
+        # cmd.exe treats a POSIX heredoc body as separate shell commands.
+        # Only accept a standalone Python stdin script with a literal delimiter.
+        script = None
+        argv: str | list[str] = command
+        if sys.platform == "win32" and re.match(r"^\s*(?:py|python3?)\s+(?:-\s*)?<<", command):
+            lines = command.strip().splitlines(keepends=True)
+            header = re.fullmatch(r"(py|python3?)\s+(?:-\s*)?<<\s*(['\x22]?)([A-Za-z_]\w*)\2", lines[0].strip())
+            if (
+                not header
+                or len(lines) < 2
+                or lines[-1] != header[3]
+                or any(line.strip() == header[3] for line in lines[1:-1])
+            ):
+                return ExecuteResponse(
+                    output="Error: Windows requires a standalone Python stdin script. Use python -c.",
+                    exit_code=1,
+                    truncated=False,
+                )
+            argv = [header[1], "-"]
+            script = "".join(lines[1:-1]).encode("utf-8")
         try:
             result = subprocess.run(
-                command,
+                argv,
                 check=False,
-                shell=True,
+                shell=script is None,
                 capture_output=True,
-                stdin=subprocess.DEVNULL,
+                input=script,
+                stdin=subprocess.DEVNULL if script is None else None,
                 timeout=effective_timeout,
                 env=self._env,
                 cwd=str(self._host_execute_cwd()),

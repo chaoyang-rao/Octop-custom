@@ -28,6 +28,33 @@ export interface MeetingLibrary {
   name: string;
   files: { id: string; path: string }[];
 }
+export interface MeetingTodo {
+  id: string;
+  title: string;
+  owner: string;
+  due_date: string;
+  status: "open" | "done" | string;
+  meeting_id: string;
+  source_doc_id: string;
+  source_kind: string;
+  excerpt: string;
+  kind: "upcoming" | "due" | "overdue" | null;
+  created_on: string;
+}
+export interface MeetingTodoCandidate {
+  title: string;
+  owner: string;
+  due_date: string;
+  excerpt: string;
+  duplicate: boolean;
+  meeting_id: string;
+}
+export interface MeetingTodoList {
+  access: boolean;
+  today: string;
+  timezone: string;
+  items: MeetingTodo[];
+}
 const root = "/enterprise/meeting-knowledge";
 export const DEPARTMENT_MEETINGS_REF = "enterprise:department-meetings";
 export const meetingKnowledgeApi = {
@@ -35,6 +62,58 @@ export const meetingKnowledgeApi = {
   library: () => request<MeetingLibrary>(`${root}/library`),
   document: (id: string) =>
     request<{ text: string }>(`${root}/library/${encodeURIComponent(id)}`),
+  todos: () => request<MeetingTodoList>(`${root}/todos`),
+  todoSummaries: () =>
+    request<{
+      name: string;
+      files: { id: string; path: string; meeting_id: string }[];
+    }>(`${root}/todos/summaries`),
+  extractTodos: (body: { document_id?: string; text?: string }) =>
+    request<{
+      today: string;
+      timezone: string;
+      meeting_id: string;
+      source_kind: string;
+      source_doc_id: string;
+      candidates: MeetingTodoCandidate[];
+    }>(`${root}/todos/extract`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  confirmTodos: (
+    items: {
+      title: string;
+      owner: string;
+      due_date: string;
+      meeting_id: string;
+      source_doc_id?: string;
+      excerpt?: string;
+    }[],
+  ) =>
+    request<{ items: MeetingTodo[]; skipped: number }>(`${root}/todos`, {
+      method: "POST",
+      body: JSON.stringify({ items }),
+    }),
+  patchTodo: (
+    id: string,
+    body: {
+      title?: string;
+      owner?: string;
+      due_date?: string;
+      status?: "open" | "done";
+      postpone_days?: number;
+    },
+  ) =>
+    request<MeetingTodo>(`${root}/todos/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  todoReminders: () => request<MeetingTodoList>(`${root}/todos/reminders`),
+  ackTodoReminders: (ids: string[]) =>
+    request<{ acked: number }>(`${root}/todos/reminders/ack`, {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
   admin: () => request<MeetingAdminState>(`${root}/admin`),
   save: (config: MeetingConfig, expected_etag: string) =>
     request<MeetingAdminState>(`${root}/admin`, {

@@ -9,8 +9,9 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
+const navigate = vi.hoisted(() => vi.fn());
 vi.mock("react-router-dom", () => ({
-  useNavigate: () => vi.fn(),
+  useNavigate: () => navigate,
   useLocation: () => ({ pathname: "/chat" }),
 }));
 
@@ -163,5 +164,62 @@ describe("AvatarDropdown personal settings", () => {
     expect(
       document.querySelector(".ant-drawer-right, .octop-drawer-right"),
     ).toBeTruthy();
+  });
+});
+
+describe("personal trial voice settings", () => {
+  it.each([false, true])(
+    "keeps provider access scoped to the voice permission (%s)",
+    async (allowed) => {
+      vi.stubEnv("VITE_OCTOP_PERSONAL_TRIAL", "1");
+      navigate.mockClear();
+      const postMessage = vi
+        .fn()
+        .mockResolvedValue({ configured: true, voice: "Maia", spent: 0 });
+      vi.stubGlobal("webkit", {
+        messageHandlers: { octopRealtime: { postMessage } },
+      });
+      try {
+        const view = userEvent.setup();
+        render(
+          <AvatarDropdown
+            user={{ ...user, permissions: allowed ? ["voice"] : [] }}
+            placement="sidebar"
+          />,
+        );
+        await view.click(screen.getByRole("button", { name: /Ada/ }));
+        await view.click(
+          screen.getByRole("button", { name: "account.voiceSettings" }),
+        );
+        if (allowed) {
+          expect(navigate).toHaveBeenCalledWith("/admin/models?tab=voice");
+        } else {
+          expect(
+            await screen.findByRole("button", { name: "四月" }),
+          ).toHaveAttribute("aria-pressed", "true");
+          expect(navigate).not.toHaveBeenCalled();
+        }
+      } finally {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+  it("hides personal voice access in the standard build", async () => {
+    vi.stubEnv("VITE_OCTOP_PERSONAL_TRIAL", "0");
+    vi.stubGlobal("webkit", {
+      messageHandlers: { octopRealtime: { postMessage: vi.fn() } },
+    });
+    try {
+      const view = userEvent.setup();
+      render(<AvatarDropdown user={user} placement="sidebar" />);
+      await view.click(screen.getByRole("button", { name: /Ada/ }));
+      expect(
+        screen.queryByRole("button", { name: "account.voiceSettings" }),
+      ).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 });

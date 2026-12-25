@@ -14,7 +14,15 @@ from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 
+from octop_harness.context_usage import content_tokens, conversation_tokens_from_messages, tool_schema_tokens
+from octop_harness.middleware.memory_recall import count_tokens_with_recall
 from octop_harness.middleware.model_settings import apply_configurable_model_settings
+from octop_harness.middleware.query_compaction import (
+    QUERY_SUMMARY_GUIDANCE,
+    TARGET_TOKENS,
+    QueryBudget,
+    is_query_history,
+)
 
 SUMMARY_INPUT_TOKEN_LIMIT = 8000
 SUMMARY_INPUT_RETRY_TOKEN_LIMIT = 4000
@@ -37,7 +45,9 @@ def _summary_window(helper: Any) -> int:
     profile = getattr(helper.model, "profile", None)
     capacity = profile.get("max_input_tokens", 0) if isinstance(profile, dict) else 0
     if isinstance(capacity, int) and capacity > 0:
-        return max(1, int(capacity * 0.8))
+        window = max(1, int(capacity * 0.8))
+        # The summary request itself must not re-send a 300k business history.
+        return min(window, 64_000) if getattr(helper, "_query_budget", None) else window
     return SUMMARY_INPUT_TOKEN_LIMIT
 
 
@@ -130,6 +140,9 @@ async def _acreate_summary(self: Any, messages: Any) -> str:
 
 
 def _input_budget(self: Any, request: Any) -> int | None:
+    budget = getattr(self, "_query_budget", None)
+    if isinstance(budget, QueryBudget):
+        return budget.maximum
     profile = getattr(request.model, "profile", None)
     limit = profile.get("max_input_tokens") if isinstance(profile, dict) else None
     # ModelSettings already reserved output on this detached model profile.
@@ -156,7 +169,7 @@ def _repair_request(request: Any) -> tuple[Any, bool]:
     return request, False
 
 
-def _mark_coverage(response: Any, repaired: bool) -> Any:
+def _mark_coverage(response: Any, repaired: bool, *, query: QueryBudget | None = None) -> Any:
     if isinstance(response, ExtendedModelResponse):
         if response.command is None:
             return (
@@ -169,6 +182,9 @@ def _mark_coverage(response: Any, repaired: bool) -> Any:
         update = dict(response.command.update or {})
         event = update.get("_summarization_event")
         if isinstance(event, dict):
+            if query and not event.get("file_path"):
+                # Use this reply, but retry from the intact checkpoint next turn.
+                return response.model_response
             update["_summarization_event"] = {**event, "coverage_version": SUMMARY_COVERAGE_VERSION}
         elif repaired:
             update["_summarization_event"] = None
@@ -190,7 +206,15 @@ def _summary_runnable(helper: Any, model: Any) -> Any:
     return retry(stop_after_attempt=1) if callable(retry) else summary_model
 
 
-def scoped_summarization(mw: Any, model: Any, *, keep: Any = None) -> Any:
+def _query_tokens(messages: list[Any], *, tools: list[Any] | None = None) -> int:
+    """Avoid chars/4 undercounting CJK while retaining provider and memory estimates."""
+    estimated = conversation_tokens_from_messages(messages)
+    estimated += sum(content_tokens(m.content) for m in messages if getattr(m, "type", None) == "system")
+    estimated += sum(tool_schema_tokens(tool) for tool in tools or ())
+    return max(estimated, count_tokens_with_recall(messages, tools=tools))
+
+
+def scoped_summarization(mw: Any, model: Any, *, keep: Any = None, query: QueryBudget | None = None) -> Any:
     """Detach summary policy/model per invocation, including manual compaction."""
     local = copy(mw)
     helper = copy(mw._lc_helper)
@@ -198,17 +222,22 @@ def scoped_summarization(mw: Any, model: Any, *, keep: Any = None) -> Any:
         from deepagents.middleware.summarization import compute_summarization_defaults
 
         defaults = compute_summarization_defaults(model)
+        if query:
+            defaults["trigger"] = ("tokens", query.summarize)
+            defaults["keep"] = ("tokens", query.keep)
+            local._counter_accepts_tools = True
         helper = type(helper)(
             model=model,
             trigger=defaults["trigger"],
             keep=defaults["keep"],
-            token_counter=helper.token_counter,
-            summary_prompt=helper.summary_prompt,
+            token_counter=_query_tokens if query else helper.token_counter,
+            summary_prompt=(QUERY_SUMMARY_GUIDANCE if query else "") + helper.summary_prompt,
             trim_tokens_to_summarize=None,
         )
         truncation = defaults["truncate_args_settings"]
         local._truncate_args_trigger = truncation["trigger"]
         local._truncate_args_keep = truncation["keep"]
+    local._query_budget = helper._query_budget = query
     helper.model = model
     if keep is not None:
         helper.keep = keep
@@ -220,25 +249,52 @@ def scoped_summarization(mw: Any, model: Any, *, keep: Any = None) -> Any:
     return local
 
 
+def _should_summarize_query(self: Any, messages: list[Any], total_tokens: int) -> bool:
+    # Judge pressure before offload, retention after it. Replaying a large
+    # checkpoint must not keep summarizing the same already-small projection.
+    budget = self._query_budget
+    if self._query_source_tokens >= budget.summarize:
+        return total_tokens > TARGET_TOKENS or total_tokens >= budget.summarize
+    return bool(self._lc_helper._should_summarize(messages, total_tokens))
+
+
+def _prepare(mw: Any, request: Any) -> tuple[Any, Any, bool]:
+    request = apply_configurable_model_settings(request)
+    request, repaired = _repair_request(request)
+    query = None
+    effective = mw._get_effective_messages(request)
+    if getattr(mw, "_harness_auto_context_defaults", False) and is_query_history(effective):
+        profile = getattr(request.model, "profile", None)
+        cap = profile.get("max_input_tokens") if isinstance(profile, dict) else None
+        overhead = _query_tokens([request.system_message] if request.system_message else [], tools=request.tools)
+        query = QueryBudget.for_window(cap if isinstance(cap, int) else 0, overhead)
+        # Preserve the real model profile for context usage and fallback routing.
+        model = copy(request.model)
+        object.__setattr__(model, "_harness_query_budget", query)
+        request = request.override(model=model)
+    local = scoped_summarization(mw, request.model, query=query)
+    if query:
+        local._query_source_tokens = local._count_tokens(effective, request.system_message, request.tools)
+        local._should_summarize = MethodType(_should_summarize_query, local)
+    return request, local, repaired
+
+
 def _wrap_model_call(self: Any, request: Any, handler: Callable[..., Any]) -> Any:
     from octop_harness.middleware.context_pruning import prune_context_tools
 
-    request = apply_configurable_model_settings(request)
-    request, repaired = _repair_request(request)
-    local = scoped_summarization(self, request.model)
+    request, local, repaired = _prepare(self, request)
     request = prune_context_tools(local, request)
-    return _mark_coverage(type(self).wrap_model_call(local, request, handler), repaired)
+    response = type(self).wrap_model_call(local, request, handler)
+    return _mark_coverage(response, repaired, query=local._query_budget)
 
 
 async def _awrap_model_call(self: Any, request: Any, handler: Callable[..., Any]) -> Any:
     from octop_harness.middleware.context_pruning import aprune_context_tools
 
-    request = apply_configurable_model_settings(request)
-    request, repaired = _repair_request(request)
-    local = scoped_summarization(self, request.model)
+    request, local, repaired = _prepare(self, request)
     request = await aprune_context_tools(local, request)
     response = await type(self).awrap_model_call(local, request, handler)
-    return _mark_coverage(response, repaired)
+    return _mark_coverage(response, repaired, query=local._query_budget)
 
 
 def harden_summarization_middleware(mw: Any) -> Any:

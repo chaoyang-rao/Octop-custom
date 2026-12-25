@@ -5,10 +5,18 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from langchain_core.tools import StructuredTool
+
+# Keep full input schemas for common managed read-only queries. Long-tail
+# tools still use progressive discovery, with the same authorization checks.
+_COMMON_QUERY = re.compile(
+    r"corp_[a-f0-9]{16}_(?:get_repair_scope_config|get_filter_distinct_values|query_negative_orders|"
+    r"get_overview_summary|get_overview_kpi|resolve_business_date|get_metric_overview)"
+)
 
 # Connection fields that affect the live MCP session (exclude Octop meta like enabled).
 _FINGERPRINT_KEYS = (
@@ -103,7 +111,11 @@ def wrap_tools_for_shared_use(
             "coroutine": _acall,
             "func": _call,
         }
-        if isinstance(metadata, dict) and metadata:
-            st_kwargs["metadata"] = dict(metadata)
+        meta = dict(metadata) if isinstance(metadata, dict) else {}
+        meta.pop("harness_preload_schema", None)
+        if before_call is not None and _COMMON_QUERY.fullmatch(name):
+            meta["harness_preload_schema"] = True
+        if meta:
+            st_kwargs["metadata"] = meta
         wrapped.append(StructuredTool(**st_kwargs))
     return wrapped

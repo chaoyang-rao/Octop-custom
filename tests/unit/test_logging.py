@@ -27,8 +27,10 @@ from octop.infra.server import (
     _parse_log_compress,
     _parse_log_max_bytes,
     _purge_stale_logs,
+    _SensitiveLogRedactionFilter,
     delaycompress_rotated_logs,
     gzip_rotated_log,
+    redact_log_secrets,
 )
 
 
@@ -37,16 +39,20 @@ def _isolate_root_logger() -> None:
     """Restore the global root/uvicorn loggers so tests never leak handlers/levels."""
     root = logging.getLogger()
     saved_root_handlers = list(root.handlers)
+    saved_root_filters = list(root.filters)
     saved_root_level = root.level
     saved_child = {
-        name: list(logging.getLogger(name).handlers)
+        name: (list(logging.getLogger(name).handlers), list(logging.getLogger(name).filters))
         for name in ("uvicorn", "uvicorn.access", "uvicorn.error")
     }
     yield
     root.handlers = saved_root_handlers
+    root.filters = saved_root_filters
     root.setLevel(saved_root_level)
-    for name, handlers in saved_child.items():
-        logging.getLogger(name).handlers = handlers
+    for name, (handlers, filters) in saved_child.items():
+        child = logging.getLogger(name)
+        child.handlers = handlers
+        child.filters = filters
 
 
 def _stale_path(log_dir: Path, name: str, age_days: int) -> Path:
@@ -397,3 +403,106 @@ def test_purge_stale_logs_still_removes_legacy_names(tmp_path: Path):
     assert not old.exists()
     assert not old_gz.exists()
     assert new.exists()
+
+
+def test_redact_log_secrets_masks_query_tokens_and_bearer_headers():
+    ws_line = '172.31.191.254:58660 - "WebSocket /api/agents/DGYJ1P/chat/ws?token=eyJhbGciOiJIUzI1NiJ9.payload.sig" [accepted]'
+    redacted_ws = redact_log_secrets(ws_line)
+    assert "eyJhbGciOiJIUzI1NiJ9" not in redacted_ws
+    assert "/api/agents/DGYJ1P/chat/ws?token=[REDACTED]" in redacted_ws
+
+    multi_param = (
+        "GET /api/files?thread_id=t1&access_token=tok-123&mode=raw&api_key=sk-999 HTTP/1.1"
+    )
+    redacted_multi = redact_log_secrets(multi_param)
+    assert "thread_id=t1" in redacted_multi
+    assert "mode=raw" in redacted_multi
+    assert "access_token=[REDACTED]" in redacted_multi
+    assert "api_key=[REDACTED]" in redacted_multi
+    assert "tok-123" not in redacted_multi
+    assert "sk-999" not in redacted_multi
+
+    bearer = "Authorization: Bearer eyJ.secret.value"
+    assert redact_log_secrets(bearer) == "Authorization: Bearer [REDACTED]"
+
+
+def test_redaction_handles_credentials_in_format_arguments():
+    result = _SensitiveLogRedactionFilter()
+    for template, args, expected in (
+        ("GET /ws?token=%s&n=%d", ("test-token", 3), "GET /ws?token=[REDACTED]&n=3"),
+        (
+            "Authorization: Bearer %(key)s",
+            ({"key": "test-key"},),
+            "Authorization: Bearer [REDACTED]",
+        ),
+    ):
+        record = logging.LogRecord("octop", logging.INFO, __file__, 1, template, args, None)
+        assert result.filter(record)
+        assert record.getMessage() == expected
+        assert not record.args
+
+
+def test_redaction_preserves_uvicorn_access_formatter_fields():
+    from uvicorn.logging import AccessFormatter
+
+    record = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("localhost", "GET", "/ws?token=test-token", "1.1", 200),
+        None,
+    )
+    assert _SensitiveLogRedactionFilter().filter(record)
+    formatter = AccessFormatter(fmt="%(request_line)s %(status_code)s", use_colors=False)
+    assert formatter.format(record) == "GET /ws?token=[REDACTED] HTTP/1.1 200 OK"
+
+
+def test_setup_logging_redacts_tokens_on_uvicorn_and_file_logs(tmp_path: Path):
+    server = OctopServer(home=tmp_path / ".octop")
+    server._setup_logging()
+    # Calling _setup_logging twice must not attach duplicate redaction filters.
+    server._setup_logging()
+
+    uv_error = logging.getLogger("uvicorn.error")
+    uv_access = logging.getLogger("uvicorn.access")
+    assert sum(isinstance(f, _SensitiveLogRedactionFilter) for f in uv_error.filters) == 1
+    assert sum(isinstance(f, _SensitiveLogRedactionFilter) for f in uv_access.filters) == 1
+
+    captured: list[str] = []
+
+    class _ListHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            captured.append(record.getMessage())
+
+    list_handler = _ListHandler()
+    uv_error.addHandler(list_handler)
+    uv_access.addHandler(list_handler)
+
+    # Uvicorn emits WebSocket paths on uvicorn.error and HTTP paths on uvicorn.access via record.args.
+    uv_error.info(
+        '%s - "WebSocket %s" [accepted]',
+        "172.31.191.254:58660",
+        "/api/agents/DGYJ1P/chat/ws?token=eyJsecretJwtToken",
+    )
+    uv_access.info(
+        '%s - "%s %s HTTP/%s" %d',
+        "172.31.191.254:58660",
+        "GET",
+        "/api/notifications/ws?access_token=eyJanotherSecret&tab=1",
+        "1.1",
+        200,
+    )
+
+    assert len(captured) == 2
+    assert all("eyJsecretJwtToken" not in msg for msg in captured)
+    assert all("eyJanotherSecret" not in msg for msg in captured)
+    assert "/api/agents/DGYJ1P/chat/ws?token=[REDACTED]" in captured[0]
+    assert "/api/notifications/ws?access_token=[REDACTED]&tab=1" in captured[1]
+
+    log_text = server.paths.log.read_text(encoding="utf-8")
+    assert "eyJsecretJwtToken" not in log_text
+    assert "eyJanotherSecret" not in log_text
+    assert "token=[REDACTED]" in log_text
+    assert "access_token=[REDACTED]" in log_text

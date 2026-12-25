@@ -274,6 +274,48 @@ def _purge_stale_logs(log_dir: Path, retention_days: int) -> None:
                 entry.unlink()
 
 
+_SENSITIVE_QUERY_RE = re.compile(
+    r"(?i)([?&](?:token|access_token|refresh_token|api_key|apikey|secret|corpsecret|client_secret|password)=)([^&\s\"'<>#]+)"
+)
+_BEARER_TOKEN_RE = re.compile(r"(?i)(Bearer\s+)([A-Za-z0-9\-._~+/]+=*)")
+
+
+def redact_log_secrets(text: str) -> str:
+    """Mask query-string tokens/secrets and Bearer credentials in log text."""
+    redacted = _SENSITIVE_QUERY_RE.sub(r"\1[REDACTED]", text)
+    return _BEARER_TOKEN_RE.sub(r"\1[REDACTED]", redacted)
+
+
+class _SensitiveLogRedactionFilter(logging.Filter):
+    """Redact credential query parameters and Bearer tokens from log records."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # Uvicorn's AccessFormatter unpacks the HTTP request fields itself.
+        if (
+            record.name == "uvicorn.access"
+            and isinstance(record.args, tuple)
+            and len(record.args) == 5
+        ):
+            record.args = tuple(
+                redact_log_secrets(arg) if isinstance(arg, str) else arg for arg in record.args
+            )
+            return True
+
+        # The credential and its prefix may be in separate formatting arguments.
+        message = record.getMessage()
+        redacted = redact_log_secrets(message)
+        if redacted != message:
+            record.msg = redacted
+            record.args = ()
+        return True
+
+
+def _attach_redaction_filter(target: logging.Logger | logging.Handler) -> None:
+    """Attach the log-redaction filter to ``target`` at most once."""
+    if not any(isinstance(f, _SensitiveLogRedactionFilter) for f in target.filters):
+        target.addFilter(_SensitiveLogRedactionFilter())
+
+
 def _attach_log_handler(target: logging.Logger, handler: TimedRotatingFileHandler) -> None:
     """Add ``handler`` to ``target`` only if an equivalent one is not present yet."""
     if not any(
@@ -685,6 +727,7 @@ class OctopServer:
         registry.set_hitl_session_store(hitl_session_store)
 
         care_service = ProactiveCareService(
+            usage_repo=self.services.repos.usage_repo,
             gateway=gateway,
             care_push_repo=self.services.repos.care_push_repo,
             agent_manager=registry,
@@ -1045,11 +1088,17 @@ class OctopServer:
         # Catch up: gzip older plains, leave the newest rotated file plain (delaycompress).
         delaycompress_rotated_logs(log_dir, enabled=compress_rotated)
 
+        _attach_redaction_filter(handler)
+
         root = logging.getLogger()
         _attach_log_handler(root, handler)
-        # Persist framework (uvicorn) request/error logs into the same file too.
+        _attach_redaction_filter(root)
+        # Persist framework (uvicorn) request/error logs into the same file too,
+        # and filter query-string tokens (e.g. WS ?token=...) before console or file output.
         for name in ("uvicorn", "uvicorn.access", "uvicorn.error"):
-            _attach_log_handler(logging.getLogger(name), handler)
+            uv_logger = logging.getLogger(name)
+            _attach_log_handler(uv_logger, handler)
+            _attach_redaction_filter(uv_logger)
 
         level = os.environ.get("OCTOP_LOG_LEVEL", "info").upper()
         root.setLevel(getattr(logging, level, logging.INFO))

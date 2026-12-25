@@ -21,12 +21,23 @@ from octop_harness.messages import (
 )
 
 from octop.i18n import tr
+from octop.infra.gateway.media.backend_files import workspace_download_url
+from octop.infra.gateway.media.tool_media import (
+    enrich_media_block_preview,
+    extract_message_content,
+    iter_media_blocks,
+    note_live_tool_call,
+    select_turn_tool_results,
+    tool_message_name,
+    tool_name_base,
+)
 from octop.infra.utils.ulid import new_ulid
 
 ROUND_KEY = "octop_team_round_id"
 QUESTION_KEY = "octop_team_original_prompt"
 DEFERRED_KEY = "octop_team_followup_deferred"
 _PENDING = frozenset({"queued", "running", "replying"})
+_FILE_SEND_TOOLS = frozenset({"send_file", "send_file_to_user"})
 _PRIVATE_HOST: ContextVar[bool] = ContextVar("octop_private_host_execution", default=False)
 
 
@@ -122,6 +133,30 @@ def pending_for_request(inbox: Any, room: Any, config: dict[str, Any]) -> list[A
     ]
 
 
+def _sent_files(chunk: dict[str, Any], agent_id: str) -> Iterator[dict[str, Any]]:
+    for message in chunk.get("messages", []):
+        name = tool_message_name(message, chunk_name=chunk.get("name"))
+        status = (
+            message.get("status") if isinstance(message, dict) else getattr(message, "status", None)
+        )
+        if status == "error" or tool_name_base(name or "") not in _FILE_SEND_TOOLS:
+            continue
+        for block in iter_media_blocks(extract_message_content(message)):
+            if block["type"] != "file":
+                continue
+            file = enrich_media_block_preview(block, agent_id=agent_id)
+            path = file.get("path")
+            if not isinstance(path, str) or not path.strip():
+                continue
+            yield {
+                "type": "file",
+                "workspace_path": path,
+                "filename": file["filename"],
+                "url": workspace_download_url(agent_id, path),
+                **({"media_type": file["media_type"]} if file.get("media_type") else {}),
+            }
+
+
 async def public_host_frames(
     chunks: AsyncIterator[Any],
     *,
@@ -134,12 +169,22 @@ async def public_host_frames(
     """Project only conversation; never publish a host's working transcript."""
     text: list[str] = []
     messages: list[Any] = []
+    live_tool_ids: set[str] = set()
+    emitted_file_ids: set[str] = set()
+    files: dict[str, dict[str, Any]] = {}
     interrupted = False
     try:
         async for chunk in chunks:
             if not isinstance(chunk, dict):
                 continue
             kind = str(chunk.get("type") or "")
+            if kind == "tool_call_chunk":
+                note_live_tool_call(chunk, live_tool_ids)
+            elif kind == "tool_result":
+                selected = select_turn_tool_results(chunk, live_tool_ids, emitted_file_ids)
+                if selected is not None:
+                    for file in _sent_files(selected, room.primary_id):
+                        files.setdefault(file["url"], file)
             if kind == "token":
                 text.append(str(chunk.get("content") or ""))
             elif kind in {"state_update", "state_snapshot", "done", "tool_result"}:
@@ -190,6 +235,7 @@ async def public_host_frames(
         locale=locale,
         fallback="".join(text).strip(),
         discussion_pending=await discussion_pending() if discussion_pending is not None else False,
+        attachments=list(files.values()),
     )
     if public is None:
         return
@@ -198,13 +244,27 @@ async def public_host_frames(
     # A background review is a new host bubble, not a continuation of the
     # foreground acknowledgement that originally dispatched its members.
     stamp = {"team_wrapup": True} if current_coordinator_scope() is not None else {}
-    yield {
-        "type": "token",
-        "content": public.content,
-        "node": "agent",
-        "team_final": public.additional_kwargs["team_final"],
-        **stamp,
-    }
+    if stamp:
+        public.additional_kwargs.update(stamp)
+    body = message_content(public)
+    if body:
+        yield {
+            "type": "token",
+            "content": body,
+            "node": "agent",
+            "team_final": public.additional_kwargs["team_final"],
+            **stamp,
+        }
+    for file in files.values():
+        yield {
+            "type": "attachment",
+            "kind": "file",
+            "url": file["url"],
+            "path": file["workspace_path"],
+            "filename": file["filename"],
+            "mime_type": file.get("media_type", ""),
+            **stamp,
+        }
     yield {"type": "state_update", "node": "agent", "data": {"messages": [public]}, **stamp}
     yield {"type": "done", "messages": [public], **stamp}
 
@@ -218,6 +278,7 @@ def public_host_message(
     locale: str,
     fallback: str = "",
     discussion_pending: bool = False,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> AIMessage | None:
     current: list[Any] = []
     for message in messages:
@@ -239,10 +300,12 @@ def public_host_message(
         body = _answer_text(current)
         body = body or (fallback if not messages else "")
         final = True
-    if not body:
+    if not body and not attachments:
         return None
     return AIMessage(
-        content=body,
+        content=([{"type": "text", "text": body}] if body else []) + attachments
+        if attachments
+        else body,
         id=(
             scope_summary_id(summary["scope_id"], summary["signature"], body)
             if final and summary

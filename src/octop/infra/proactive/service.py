@@ -12,6 +12,7 @@ Procedural flow (bypasses the LangGraph ReAct loop):
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -21,8 +22,9 @@ from zoneinfo import ZoneInfo
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from octop.i18n.loader import tr as i18n_tr
+from octop.infra.gateway.process.usage_record import record_turn_usage, turn_usage_from_messages
 from octop.infra.proactive.picker import EpisodePicker
-from octop.infra.utils.llm_text import ainvoke_text
+from octop.infra.utils.llm_text import ainvoke_text, ainvoke_text_with_message
 from octop.infra.utils.locale import normalize_locale
 
 if TYPE_CHECKING:
@@ -100,8 +102,10 @@ class ProactiveCareService:
         care_push_repo: CarePushRepo,
         agent_manager: AgentManager,
         timezone: str = "Asia/Shanghai",
+        usage_repo: Any | None = None,
     ) -> None:
         self._gateway = gateway
+        self._usage_repo = usage_repo
         self._care_push_repo = care_push_repo
         self._agent_manager = agent_manager
         self._timezone = timezone or "Asia/Shanghai"
@@ -243,7 +247,25 @@ class ProactiveCareService:
                 SystemMessage(content=system_prompt),
                 HumanMessage(content=f"User's recent life events:\n\n{episode_context}"),
             ]
-            care_text = await ainvoke_text(llm, messages, timeout=30.0)
+            if self._usage_repo is None:
+                care_text = await ainvoke_text(llm, messages, timeout=30.0)
+            else:
+                care_text, raw = await ainvoke_text_with_message(llm, messages, timeout=30.0)
+                usage = turn_usage_from_messages([raw])
+                if usage:
+                    session = await asyncio.to_thread(
+                        self._gateway.thread_registry.get_session, session_key
+                    )
+                    if session is not None and session.user_id:
+                        await asyncio.to_thread(
+                            record_turn_usage,
+                            self._usage_repo,
+                            user_id=session.user_id,
+                            agent_id=agent_id,
+                            thread_id=session.thread_id or "",
+                            source="proactive_care",
+                            usage=usage,
+                        )
             # Truncate to the max length
             if len(care_text) > _MAX_CARE_TEXT_LEN:
                 care_text = care_text[:_MAX_CARE_TEXT_LEN]

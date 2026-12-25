@@ -1,3 +1,4 @@
+import { useOutboundDelay } from "../../dashboard/src/hooks/useOutboundDelay.ts";
 import React, { useState } from "react";
 import {
   extractAskQuestions,
@@ -21,6 +22,7 @@ export default function ApprovalCard({
   const [written, setWritten] = useState<string[]>(questions.map(() => ""));
   const active = approval.status === "pending" && !blocked;
   const actions = approval.action_requests;
+  const delay = useOutboundDelay(actions, approval.pending_id, active);
   const hasOperations = actions.some((a) => a.name !== "ask_user_question");
   const allowed = actions.every(
     (a) =>
@@ -126,11 +128,17 @@ export default function ApprovalCard({
           )}
           {!approval.pending_id ? (
             <button onClick={onRefresh}>刷新确认状态</button>
+          ) : delay.remaining ? (
+            <div className="approval-actions">
+              <span>{delay.remaining} 秒后发送</span>
+              <button onClick={delay.cancel}>取消发送</button>
+              <button onClick={delay.release}>立即发送</button>
+            </div>
           ) : (
             <div className="approval-actions">
               <button
                 disabled={!active || !ready || !allowed}
-                onClick={() => decide()}
+                onClick={() => delay.approve(() => decide())}
               >
                 {approval.status === "submitting"
                   ? "正在提交…"
@@ -138,6 +146,8 @@ export default function ApprovalCard({
                   ? hasOperations
                     ? "提交回答并确认操作"
                     : "提交回答"
+                  : delay.required
+                  ? "确认，30 秒后发送"
                   : "确认这一次"}
               </button>
               <button disabled={!active} onClick={() => decide(true)}>

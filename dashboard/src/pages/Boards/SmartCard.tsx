@@ -10,6 +10,7 @@ import {
 import { AnalysisIcon } from "./boardIcons";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import ReportToSelf from "./ReportToSelf";
 import { askBoard } from "../../api/modules/boards";
 import { useServerTimezone } from "../../hooks/useServerTimezone";
 import { parseApiError } from "../../utils/apiError";
@@ -191,6 +192,7 @@ function Analysis({
       )}
       {answer && <div className={styles.result}>{answer}</div>}
       {button && answer && <CopyResult text={answer} />}
+      {answer && <ReportToSelf text={[answer, ...warnings].join("\n")} />}
       {warnings.map((text, i) => (
         <div className={styles.warning} key={i}>
           {text}

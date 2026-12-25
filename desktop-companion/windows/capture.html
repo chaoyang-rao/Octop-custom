@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>框选截图</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        cursor: crosshair;
+        background: rgba(8, 16, 24, 0.28);
+        user-select: none;
+      }
+      #box {
+        position: absolute;
+        border: 2px solid #7fdbff;
+        background: rgba(127, 219, 255, 0.12);
+        display: none;
+      }
+      p {
+        position: fixed;
+        left: 50%;
+        top: 18px;
+        transform: translateX(-50%);
+        margin: 0;
+        padding: 6px 10px;
+        border-radius: 8px;
+        background: #12202c;
+        color: #f4fbff;
+        font: 13px "Microsoft YaHei", sans-serif;
+      }
+    </style>
+  </head>
+  <body>
+    <p>拖动框选区域，Esc 取消</p>
+    <div id="box"></div>
+    <script>
+      const box = document.getElementById("box");
+      let start = null;
+      function finish(value) {
+        window.captureOverlay.done(value);
+      }
+      window.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") finish({ cancelled: true });
+      });
+      window.addEventListener("pointerdown", (event) => {
+        start = { x: event.clientX, y: event.clientY };
+        box.style.display = "block";
+      });
+      window.addEventListener("pointermove", (event) => {
+        if (!start) return;
+        const x = Math.min(start.x, event.clientX);
+        const y = Math.min(start.y, event.clientY);
+        box.style.left = x + "px";
+        box.style.top = y + "px";
+        box.style.width = Math.abs(event.clientX - start.x) + "px";
+        box.style.height = Math.abs(event.clientY - start.y) + "px";
+      });
+      window.addEventListener("pointerup", (event) => {
+        if (!start) return;
+        const x = Math.min(start.x, event.clientX);
+        const y = Math.min(start.y, event.clientY);
+        const width = Math.abs(event.clientX - start.x);
+        const height = Math.abs(event.clientY - start.y);
+        start = null;
+        if (width < 4 || height < 4) {
+          box.style.display = "none";
+          return;
+        }
+        finish({ x, y, width, height });
+      });
+    </script>
+  </body>
+</html>

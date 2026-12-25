@@ -591,6 +591,37 @@ export default function MonitorEditor({
                     >
                       {t(key + "recovery")}
                     </Checkbox>
+                    <Form.Item
+                      label={t(key + "deliveryMode")}
+                      htmlFor="monitor-delivery"
+                    >
+                      <Select<NonNullable<MonitorInput["deliveryMode"]>>
+                        id="monitor-delivery"
+                        value={draft.deliveryMode ?? "immediate"}
+                        options={[
+                          {
+                            value: "immediate",
+                            label: t(key + "immediate"),
+                          },
+                          { value: "summary", label: t(key + "summaryMode") },
+                        ]}
+                        onChange={(deliveryMode) => change({ deliveryMode })}
+                      />
+                    </Form.Item>
+                    <Form.Item
+                      label={t(key + "severity")}
+                      htmlFor="monitor-severity"
+                    >
+                      <Select<NonNullable<MonitorInput["severity"]>>
+                        id="monitor-severity"
+                        value={draft.severity ?? "normal"}
+                        options={[
+                          { value: "normal", label: t(key + "normalSeverity") },
+                          { value: "urgent", label: t(key + "urgent") },
+                        ]}
+                        onChange={(severity) => change({ severity })}
+                      />
+                    </Form.Item>
                   </div>
                   <div className={styles.muted}>{t(key + "delivery")}</div>
                 </>

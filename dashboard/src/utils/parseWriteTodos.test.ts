@@ -5,6 +5,7 @@ import {
   parsePartialTodoPayload,
   parseWriteTodosToolData,
   sortTodoItems,
+  showTodoProgress,
 } from "./parseWriteTodos";
 
 describe("parseWriteTodosToolData", () => {
@@ -112,4 +113,13 @@ describe("sortTodoItems", () => {
     ]);
     expect(items.map((item) => item.id)).toEqual(["1", "2", "10"]);
   });
+});
+
+it("keeps unfinished or active progress and dismisses completed history", () => {
+  const items = [{ id: "1", content: "report", status: "completed" }];
+  expect(showTodoProgress(items, true)).toBe(true);
+  expect(showTodoProgress(items, false)).toBe(false);
+  expect(
+    showTodoProgress([{ ...items[0], status: "in_progress" }], false),
+  ).toBe(true);
 });

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
+import { ChatWake } from "../components/VoiceStage/ChatWake";
 import AvatarDropdown from "../components/AvatarDropdown";
 import AppVersionBadge from "../components/AppVersionBadge";
 import CurrentVersionBadge from "../components/CurrentVersionBadge";
@@ -528,6 +529,8 @@ export default function Sidebar({
     setChatSidebarOpen,
   ]);
 
+  const personalVoice =
+    import.meta.env.VITE_OCTOP_PERSONAL_TRIAL === "1" && !isMobile;
   const brandInner = (
     <>
       <img
@@ -549,6 +552,7 @@ export default function Sidebar({
           borderRadius: isRailCollapsed ? 8 : undefined,
         }}
       />
+      {personalVoice && <ChatWake />}
       {!isRailCollapsed && !isMobile && (
         <>
           <CurrentVersionBadge isMobile={isMobile} />
@@ -853,6 +857,9 @@ export default function Sidebar({
           aria-hidden="true"
         />
       )}
+      {fixedRail && personalVoice && (!sharedChatHeader || isMinimal) && (
+        <div className={styles.voiceDock}>{brandInner}</div>
+      )}
       {!fixedRail && (
         <div
           className={DESKTOP_DRAG_REGION_CLASS}
@@ -861,6 +868,7 @@ export default function Sidebar({
             alignItems: "center",
             gap: 6,
             minWidth: 0,
+            flexDirection: personalVoice && isRailCollapsed ? "column" : "row",
             padding: isRailCollapsed ? "12px 0" : "14px 14px 10px",
             justifyContent: isRailCollapsed ? "center" : "flex-start",
             flexShrink: 0,

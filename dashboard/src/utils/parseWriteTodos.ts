@@ -154,6 +154,17 @@ export function collectWriteTodosFromMessages(
   return sortTodoItems([...byId.values()]);
 }
 
+/** A finished plan disappears after the answer settles, including on replay. */
+export function showTodoProgress(
+  items: readonly TodoListItem[],
+  active: boolean,
+): boolean {
+  return (
+    items.length > 0 &&
+    (active || items.some((item) => item.status !== "completed"))
+  );
+}
+
 export function countCompletedTodos(items: readonly TodoListItem[]): number {
   return items.filter((item) => item.status === "completed").length;
 }

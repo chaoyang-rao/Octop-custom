@@ -1,0 +1,384 @@
+.voice-options {
+  --vo-bg: var(--fn-bg-primary, var(--card, #fff));
+  --vo-fg: var(--fn-text-primary, var(--text, #172433));
+  --vo-muted: var(--fn-text-secondary, var(--muted, #556576));
+  --vo-line: var(--fn-card-border-normal, var(--line, #dce5eb));
+  --vo-accent: var(--fn-color-brand, #176bca);
+  --vo-soft: color-mix(in srgb, var(--vo-accent) 9%, var(--vo-bg));
+  box-sizing: border-box;
+  margin: 0 0 20px;
+  padding: 16px;
+  background: var(--vo-bg);
+  color: var(--vo-fg);
+  border: 1px solid var(--vo-line);
+  border-radius: 14px;
+  font-size: 14px;
+  line-height: 1.5;
+  container-type: inline-size;
+}
+.voice-options * {
+  box-sizing: border-box;
+}
+.voice-options button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.voice-options button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.voice-options :focus-visible {
+  outline: 2px solid var(--vo-accent);
+  outline-offset: 1px;
+}
+.voice-options .vo-heading,
+.voice-options .vo-save,
+.voice-options .vo-usage,
+.voice-options .vo-dictation > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.voice-options .vo-heading strong {
+  font-size: 15px;
+}
+.voice-options button.vo-link {
+  color: var(--vo-accent);
+  font-size: 13px;
+  padding: 4px 6px;
+}
+.voice-options button.vo-link:hover {
+  background: var(--vo-soft);
+}
+.voice-options p,
+.voice-options .vo-usage,
+.voice-options .vo-choice small {
+  color: var(--vo-muted);
+  font-size: 12px;
+  font-weight: 400;
+  margin: 4px 0;
+}
+.voice-options p[role="alert"] {
+  color: #cb4537;
+}
+.voice-options .vo-usage {
+  flex-wrap: wrap;
+  margin-top: 12px;
+  gap: 2px 12px;
+}
+.voice-options .vo-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--vo-muted);
+  padding: 0 10px;
+  margin-top: 10px;
+  border: 1px solid var(--vo-line);
+  border-radius: 10px;
+  font-size: 12px;
+}
+.voice-options .vo-find input {
+  flex: 1;
+  border: none;
+  padding: 8px 0;
+  min-width: 0;
+  color: var(--vo-fg);
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.voice-options .vo-find input::-webkit-search-cancel-button {
+  display: none;
+}
+.voice-options .vo-find button {
+  color: inherit;
+  width: 24px;
+  height: 24px;
+}
+.voice-options .vo-find span {
+  font-variant-numeric: tabular-nums;
+}
+.voice-options p.vo-current {
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+.voice-options .vo-current strong {
+  color: var(--vo-accent);
+}
+.voice-options .vo-list {
+  display: grid;
+  max-height: min(268px, 40dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  margin-inline: -4px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 2px;
+}
+.voice-options .vo-choice {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 7px;
+  border-radius: 12px;
+  border: 1px solid var(--vo-line);
+}
+.voice-options .vo-choice[data-selected="true"] {
+  background: var(--vo-soft);
+  border-color: color-mix(in srgb, var(--vo-accent) 60%, var(--vo-line));
+}
+.voice-options button.vo-pick {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 9px 0 9px 10px;
+}
+.voice-options button.vo-pick:hover:enabled {
+  color: var(--vo-accent);
+}
+.voice-options button.vo-pick:disabled[aria-pressed="true"] {
+  opacity: 1;
+}
+.voice-options .vo-choice b,
+.voice-options .vo-choice small {
+  display: block;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin: 0;
+}
+.voice-options .vo-choice b {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.voice-options .vo-pick > span {
+  min-width: 0;
+}
+.voice-options .vo-symbol {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--vo-muted) 50%, transparent);
+  border-radius: 50%;
+}
+.voice-options [data-selected="true"] .vo-symbol,
+.voice-options button.vo-preview:is(:hover:enabled, [data-active="true"]),
+.voice-options .vo-save button {
+  background: var(--vo-accent);
+  color: #fff;
+  border-color: var(--vo-accent);
+}
+.voice-options button.vo-preview {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  color: var(--vo-accent);
+  background: var(--vo-soft);
+}
+.voice-options .vo-local {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0;
+}
+.voice-options .vo-local .vo-choice {
+  min-width: 190px;
+}
+.voice-options .vo-dictation {
+  border-top: 1px solid var(--vo-line);
+  padding-top: 12px;
+}
+.voice-options .vo-speaker {
+  border-top: 1px solid var(--vo-line);
+  padding: 12px 0;
+}
+.voice-options .vo-speaker-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 6px;
+}
+.voice-options button.vo-primary {
+  background: var(--vo-accent);
+  color: #fff;
+  font-size: 13px;
+  padding: 6px 12px;
+}
+.voice-options button.vo-switch {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--vo-line);
+  color: var(--vo-muted);
+}
+.voice-options button.vo-switch[aria-checked="true"] {
+  background: var(--vo-accent);
+  border-color: var(--vo-accent);
+  color: #fff;
+}
+.voice-options .vo-enroll {
+  margin: 8px 0;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--vo-soft);
+}
+.voice-options p.vo-prompt {
+  color: var(--vo-fg);
+  font-size: 13px;
+  font-weight: 500;
+  margin: 0 0 8px;
+}
+.voice-options .vo-meter {
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--vo-accent) 18%, transparent);
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+.voice-options .vo-meter > div {
+  height: 100%;
+  background: var(--vo-accent);
+  transition: width 0.08s linear;
+}
+.voice-options summary {
+  cursor: pointer;
+}
+.voice-options .vo-dictation > summary {
+  font-weight: 600;
+}
+.voice-options .vo-dictation > summary::-webkit-details-marker {
+  display: none;
+}
+.voice-options .vo-dictation[open] > summary svg {
+  transform: rotate(180deg);
+}
+.voice-options .vo-modes {
+  display: flex;
+  gap: 4px;
+  margin: 12px 0;
+  background: var(--vo-soft);
+  padding: 4px;
+  border-radius: 10px;
+}
+.voice-options .vo-modes button {
+  flex: 1;
+  font-size: 13px;
+  padding: 6px 3px;
+}
+.voice-options .vo-modes button[aria-pressed="true"] {
+  background: var(--vo-bg);
+  color: var(--vo-accent);
+  font-weight: 600;
+}
+.voice-options .vo-dictation details {
+  font-size: 12px;
+  color: var(--vo-accent);
+}
+.voice-options label {
+  display: block;
+  font-weight: 600;
+  margin-top: 12px;
+  font-size: 13px;
+}
+.voice-options textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  min-height: 72px;
+  color: var(--vo-fg);
+  background: var(--vo-bg);
+  border: 1px solid var(--vo-line);
+  border-radius: 9px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  font-weight: 400;
+  font-size: 13px;
+  line-height: 1.5;
+  font-family: inherit;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.voice-options .vo-save {
+  margin-top: 12px;
+}
+.voice-options .vo-save button {
+  font-size: 13px;
+  padding: 7px 12px;
+}
+@container (max-width:560px) {
+  .voice-options .vo-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width:380px) {
+  .voice-options .vo-local {
+    display: block;
+  }
+  .voice-options .vo-local p {
+    margin-top: 6px;
+  }
+  .voice-options .vo-preview {
+    width: 28px;
+    height: 28px;
+  }
+  .voice-options button.vo-pick {
+    padding-left: 6px;
+    gap: 4px;
+  }
+  .voice-options .vo-choice {
+    padding-right: 4px;
+  }
+  .voice-options .vo-choice b {
+    font-size: 13px;
+  }
+  .voice-options .vo-choice small {
+    font-size: 11px;
+  }
+}
+@media (max-width: 475px) {
+  .voice-options {
+    padding: 12px;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  .settings-page .voice-options {
+    --vo-accent: #8abbff;
+  }
+  .settings-page .voice-options p[role="alert"] {
+    color: #ffaf99;
+  }
+}
+
+@container (max-width:300px) {
+  .voice-options .vo-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .voice-options .vo-list .vo-pick > span + span {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+}

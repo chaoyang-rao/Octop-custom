@@ -109,3 +109,52 @@ describe("HitlApprovalCard", () => {
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 });
+
+it("holds a message approval, permits cancellation and drops stale decisions", async () => {
+  vi.useFakeTimers();
+  try {
+    const onDecision = vi.fn();
+    const { rerender, unmount } = render(
+      <HitlApprovalCard
+        status="pending"
+        actions={[{ name: "send_message" }]}
+        pendingId="p1"
+        onDecision={onDecision}
+      />,
+    );
+    const begin = () =>
+      fireEvent.click(
+        screen.getByRole("button", { name: "boards.report.confirm" }),
+      );
+    begin();
+    expect(onDecision).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "boards.report.cancel" }),
+    );
+    vi.advanceTimersByTime(31000);
+    expect(onDecision).not.toHaveBeenCalled();
+    begin();
+    rerender(
+      <HitlApprovalCard
+        status="pending"
+        actions={[{ name: "send_email" }]}
+        pendingId="p2"
+        onDecision={onDecision}
+      />,
+    );
+    vi.advanceTimersByTime(31000);
+    expect(onDecision).not.toHaveBeenCalled();
+    begin();
+    fireEvent.click(screen.getByRole("button", { name: "boards.report.now" }));
+    expect(onDecision).toHaveBeenCalledWith(
+      [{ type: "approve" }],
+      undefined,
+      "p2",
+    );
+    unmount();
+    vi.advanceTimersByTime(31000);
+    expect(onDecision).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});

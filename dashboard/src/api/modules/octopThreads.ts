@@ -83,6 +83,7 @@ export interface CollaborationStatus {
 
 export interface OctopThreadHistory extends ThreadProjectContext {
   collaboration?: CollaborationStatus | null;
+  delegation_pending?: boolean;
   thread_id: string;
   messages: Array<{
     role: string;
@@ -94,6 +95,7 @@ export interface OctopThreadHistory extends ThreadProjectContext {
     error_code?: string;
     agent_id?: string;
     team_wrapup?: boolean;
+    steer?: boolean;
     decision?: unknown;
   }>;
   pinned?: boolean;
@@ -200,7 +202,12 @@ export const octopThreadsApi = {
   history: (
     agentId: string,
     threadId: string,
-    params: { limit?: number; offset?: number; cursor?: string | null } = {},
+    params: {
+      limit?: number;
+      offset?: number;
+      cursor?: string | null;
+      onResponseStatus?: (status: number) => void;
+    } = {},
   ) => {
     const limit = params.limit ?? CHAT_HISTORY_PAGE_SIZE;
     const offset = params.offset ?? 0;
@@ -210,6 +217,8 @@ export const octopThreadsApi = {
       )}/history?limit=${limit}&offset=${offset}${
         params.cursor ? `&cursor=${encodeURIComponent(params.cursor)}` : ""
       }`,
+      undefined,
+      params.onResponseStatus,
     );
   },
 

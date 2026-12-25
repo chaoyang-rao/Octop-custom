@@ -884,6 +884,78 @@ describe("team member live stream", () => {
     expect(host[1]?.status).toBe("streaming");
   });
 
+  it("puts a host attachment on its final answer instead of the dispatch receipt", () => {
+    const url =
+      "/api/agents/host/workspace/download?path=generated%2Foverview.html";
+    ingestHarnessChunk(
+      SESSION,
+      {
+        type: "token",
+        content: "Checking with the experts.",
+        agent_id: "host",
+      },
+      "host",
+    );
+    ingestHarnessChunk(SESSION, { type: "done" }, "host");
+    ingestHarnessChunk(
+      SESSION,
+      {
+        type: "token",
+        content: "I asked for one clarification.",
+        agent_id: "host",
+        team_wrapup: true,
+      },
+      "host",
+    );
+    ingestHarnessChunk(
+      SESSION,
+      { type: "done", agent_id: "host", team_wrapup: true },
+      "host",
+    );
+    ingestHarnessChunk(
+      SESSION,
+      {
+        type: "token",
+        content: "Production summary",
+        agent_id: "host",
+        team_wrapup: true,
+      },
+      "host",
+    );
+    ingestHarnessChunk(
+      SESSION,
+      {
+        type: "attachment",
+        url,
+        filename: "overview.html",
+        mime_type: "text/html",
+        agent_id: "host",
+        team_wrapup: true,
+      },
+      "host",
+    );
+    ingestHarnessChunk(
+      SESSION,
+      { type: "done", agent_id: "host", team_wrapup: true },
+      "host",
+    );
+    const messages = getSnapshot(SESSION).messages;
+    expect(
+      messages.find((m) => m.content === "Checking with the experts.")
+        ?.attachments,
+    ).toBeUndefined();
+    expect(
+      messages.find((m) => m.content === "I asked for one clarification.")
+        ?.attachments,
+    ).toBeUndefined();
+    expect(
+      messages.find((m) => m.content === "Production summary"),
+    ).toMatchObject({
+      status: "done",
+      attachments: [{ url, filename: "overview.html", mediaType: "text/html" }],
+    });
+  });
+
   it("restores an in-progress member answer after refresh and keeps streaming", () => {
     ingestHarnessChunk(SESSION, {
       type: "token",

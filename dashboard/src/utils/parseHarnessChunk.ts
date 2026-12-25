@@ -127,6 +127,7 @@ export interface SlashActionChunk {
 export interface AttachmentChunk {
   type: "attachment";
   url?: string;
+  path?: string;
   preview_url?: string;
   data?: string;
   mime_type?: string;
@@ -341,6 +342,7 @@ function parseHarnessChunkBase(line: string): HarnessChunk | null {
       return {
         type: "attachment",
         url: typeof obj.url === "string" ? obj.url : undefined,
+        ...(typeof obj.path === "string" ? { path: obj.path } : {}),
         preview_url:
           typeof obj.preview_url === "string" ? obj.preview_url : undefined,
         data: typeof obj.data === "string" ? obj.data : undefined,

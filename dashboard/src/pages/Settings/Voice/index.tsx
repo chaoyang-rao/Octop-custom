@@ -1,3 +1,5 @@
+import { LocalOptions } from "../../../components/VoiceStage/LocalOptions";
+import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Button,
@@ -38,6 +40,7 @@ interface ConfigureState {
 
 /** Voice provider settings panel — embeddable in the Models page tab. */
 export function VoiceSettingsPanel() {
+  const owner = useCurrentUser()?.id;
   const { t } = useTranslation();
   const [presets, setPresets] = useState<VoicePreset[]>([]);
   const [providers, setProviders] = useState<VoiceProviderRow[]>([]);
@@ -364,6 +367,9 @@ export function VoiceSettingsPanel() {
 
   return (
     <>
+      {import.meta.env.VITE_OCTOP_PERSONAL_TRIAL === "1" && owner && (
+        <LocalOptions owner={owner} />
+      )}
       <p className={styles.intro}>{t("voice.description")}</p>
 
       {loading ? (

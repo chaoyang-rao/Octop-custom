@@ -31,7 +31,8 @@ focusCard, selectedMonitor and draft are binding. Prefer the most specific card 
 metric. If several cards expose the same preset, prefer a dedicated single metric card.
 Allowed changes:
 - name, unit, definition (optional explanation), target (number or null), enabled (schedule),
-  intervalMinutes (whole minutes), consecutive (positive integer), notifyRecovery (boolean).
+  intervalMinutes (whole minutes), consecutive (positive integer), notifyRecovery (boolean),
+  deliveryMode (immediate|summary), severity (normal|urgent).
 - left and optional right are {"field":"exact field","agg":"first|last|sum|avg|min|max|count"}.
   Presets: use the exact preset key, or append .previous for its previous comparable period.
   Always use first for presets. For tables choose a listed column. count is row count with field "".
@@ -43,8 +44,9 @@ Allowed changes:
   explicitly requested. A target by itself is not an alert. If an alert is requested and the
   direction or threshold is unknown, ask. 超过 is gt, 达到 is gte. Pause = enabled:false.
   Disable reminders only = comparison:none. Do not infer target from threshold or vice versa.
-New rules default to checking every 15 minutes, consecutive 1, recovery notices on, alerts off.
-Omit defaults. For any unsupported operation or multiple unrelated rules, ask for clarification."""
+New rules default to checking every 15 minutes, consecutive 1, recovery notices on, alerts off,
+immediate delivery and normal severity. Urgent alerts stay immediate. Summary batches ordinary
+alerts. Omit defaults. For any unsupported operation or multiple unrelated rules, ask for clarification."""
 
 _Text = Annotated[str, Field(min_length=1, max_length=1200, pattern=r"\S")]
 _SOURCE_KEYS = {"boardId", "boardName", "cardId", "cardTitle", "metrics", "recipe"}

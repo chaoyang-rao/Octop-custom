@@ -134,7 +134,7 @@ class FeedbackService:
             "POST",
             "/chat-faults",
             {
-                **fault.model_dump(),
+                **fault.model_dump(exclude_defaults=True),
                 "client_platform": platform_name,
                 "client_version": fault.client_version or __version__,
             },

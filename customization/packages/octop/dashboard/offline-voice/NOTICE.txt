@@ -1,0 +1,8 @@
+Vosk speech recognition API 0.3.44, Alpha Cephei Inc.
+https://github.com/alphacep/vosk-api
+Chinese model vosk-model-small-cn-0.22
+https://alphacephei.com/vosk/models
+Both distributed under Apache License 2.0 (see LICENSE).
+Octop uses a local microphone stream for user-enabled speech recognition.
+
+vosk-browser 0.0.8, https://github.com/ccoreilly/vosk-browser (Apache License 2.0)

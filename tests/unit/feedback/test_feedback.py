@@ -236,6 +236,9 @@ async def test_company_chat_fault_requires_safe_fields_and_admin_lookup_is_autho
     assert filtered.json()["total"] == 1
     assert filtered.json()["items"][0] == {
         **body,
+        "tool_name": "",
+        "detail_code": "",
+        "outcome": "unknown",
         "id": 1,
         "user_id": api.company.alice.id,
         "author_name": "Alice",
@@ -356,3 +359,71 @@ async def test_options_cover_sidebar_boards_and_member_cannot_submit_admin_updat
     assert api.app.openapi()["paths"]["/api/feedback"]["post"]["responses"]["200"]["content"][
         "application/json"
     ]["schema"]["$ref"].endswith("FeedbackRecord")
+
+
+async def test_chat_fault_details_keep_distinct_tools_and_ignore_late_initial_reports(api):
+    path = "/api/enterprise/feedback/chat-faults"
+    body = fault_body() | {
+        "client_platform": "windows",
+        "stage": "tool",
+        "code": "tool_failed",
+        "tool_name": "get_repair_scope_config",
+        "detail_code": "tool_schema_not_loaded",
+    }
+    for extra in (
+        {"tool_name": "C:/private/log"},
+        {"detail_code": "raw secret"},
+        {"outcome": "ok"},
+        {"summary": "private"},
+    ):
+        assert (await api.client.post(path, json=body | extra)).status_code == 400
+    for extra in (
+        {},
+        {"outcome": "recovered"},
+        {},
+        {
+            "tool_name": "read_file",
+            "detail_code": "windows_absolute_path",
+            "outcome": "partial",
+            "elapsed_ms": 94000,
+            "occurred_at": body["occurred_at"] + 86,
+        },
+    ):
+        assert (await api.client.post(path, json=body | extra)).status_code == 204
+    api.actor["user"] = api.company.admin
+    rows = (await api.client.get(path)).json()
+    assert rows["total"] == 2
+    assert rows["items"][0]["elapsed_ms"] == 94000
+    assert {r["tool_name"]: r["outcome"] for r in rows["items"]} == {
+        "get_repair_scope_config": "recovered",
+        "read_file": "partial",
+    }
+    assert (await api.client.get(path, params={"q": "windows_absolute_path"})).json()["total"] == 1
+
+
+def test_pre_detail_fault_migration_is_idempotent_and_preserves_unknown(company):
+    with company.pool.transaction() as conn:
+        conn.execute("DROP TABLE chat_fault_details")
+        conn.execute("UPDATE _schema_version SET version=32")
+        conn.execute(
+            "INSERT INTO chat_faults(user_id,author_name,diagnosis_id,stage,code,elapsed_ms,occurred_at,client_version,client_platform) VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                company.alice.id,
+                "Alice",
+                "D-" + "c" * 32,
+                "tool",
+                "tool_failed",
+                7601,
+                1798092397,
+                "121801",
+                "windows",
+            ),
+        )
+    run_migrations(company.pool)
+    run_migrations(company.pool)
+    result = company.service.admin_faults(
+        company.admin, query="Alice", code=None, feedback_id=None, limit=10, offset=0
+    )
+    assert result.total == 1
+    assert result.items[0].outcome == "unknown"
+    assert result.items[0].elapsed_ms == 7601

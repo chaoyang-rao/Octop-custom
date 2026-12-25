@@ -27,6 +27,32 @@ function toolMsg(partial: {
 }
 
 describe("collectChatFilePaths", () => {
+  it("counts one write per expert across workspace path aliases and ignores failed writes", () => {
+    const write = {
+      ...toolMsg({
+        name: "write_file",
+        arguments: JSON.stringify({ path: "./outbound/a.txt" }),
+      }),
+      speakerAgentId: "one",
+    };
+    const paths = collectChatFilePaths(
+      [
+        write,
+        {
+          ...write,
+          editedFiles: [
+            "/workspace/outbound/a.txt",
+            "/home/u/.octop/agents/one/outbound/a.txt",
+            "outbound/./a.txt",
+          ],
+        },
+        { ...write, speakerAgentId: "two" },
+        { ...write, status: "error", speakerAgentId: "three" },
+      ],
+      "host",
+    );
+    expect(paths).toHaveLength(2);
+  });
   it("prefers a structured args path over result text", () => {
     const paths = collectChatFilePaths([
       toolMsg({

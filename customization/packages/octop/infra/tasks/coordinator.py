@@ -271,7 +271,11 @@ class TaskCoordinator:
                 question = tr("tasks.coordination.check_source", locale)
             elif decision == "ready" and not pending:
                 state, question = "idle", ""
-            elif decision == "continue" and pending:
+            elif decision == "continue" and (
+                pending or scope_signature(current, latest_members) != signature
+            ):
+                # A follow-up may have already returned before this review stopped.
+                # Keep the reviewed signature so the scheduler can pick up the new evidence.
                 state, question = "pending", ""
             else:
                 state = "needs_user"

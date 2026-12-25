@@ -9,7 +9,7 @@ import re
 import sqlite3
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from langchain_core.messages import messages_from_dict
 from langchain_core.runnables import RunnableConfig
@@ -17,10 +17,12 @@ from langchain_core.runnables import RunnableConfig
 from octop.api.common.agent_workspace import resolve_agent_workspace_dir
 from octop.i18n.domains.attachment import attachment_empty_image
 from octop.infra.agents.threads.context_breakdown import usage_dict_from_message
+from octop.infra.errors import OctopError
 from octop.infra.gateway.process.message_keys import (
     CHECKPOINT_TS_KEY,
     COMPOSER_CTX_KEY,
     INBOUND_ATTACHMENTS_KEY,
+    STEER_CONTINUATION_KEY,
     STREAM_ERROR_CODE_KEY,
     STREAM_ERROR_FLAG,
     parse_checkpoint_ts_ms,
@@ -49,6 +51,69 @@ _OFFLOAD_PLACEHOLDER_RE = re.compile(
     r"^\s*\[\s*(?:image|audio)\s+offloaded\s*:",
     re.IGNORECASE,
 )
+
+# Concrete data-corruption exceptions isolated per row/block; DB, permission,
+# and system-level errors propagate untouched.
+_HISTORY_DATA_ERRORS = (
+    ValueError,
+    TypeError,
+    LookupError,
+    AttributeError,
+    OverflowError,
+    RecursionError,
+)
+
+
+class _HistoryPage(NamedTuple):
+    thread_id: str | None = None
+    offset: int | None = None
+
+    def warn(
+        self,
+        stage: str,
+        error: type[Exception],
+        *,
+        seq: int | None = None,
+        page_index: int | None = None,
+    ) -> None:
+        # Exception text and tracebacks can include tool output or local paths.
+        logger.warning(
+            "degraded history message thread_id=%s offset=%s seq=%s page_index=%s stage=%s exc_type=%s",
+            self.thread_id,
+            self.offset,
+            seq,
+            page_index,
+            stage,
+            error.__name__,
+        )
+
+
+def _sanitize_utf8_text(text: str) -> str:
+    """Repair lone surrogates using an O(1) ASCII fast path and UTF-8 encode check."""
+    if text.isascii():
+        return text
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        return text.encode("utf-16-le", errors="surrogatepass").decode(
+            "utf-16-le", errors="replace"
+        )
+
+
+def _sanitize_surrogate_values(value: Any) -> Any:
+    """Repair lone surrogates inside one entry that came from escaped ``\\ud...`` JSON."""
+    if isinstance(value, str):
+        return _sanitize_utf8_text(value)
+    if isinstance(value, list):
+        return [_sanitize_surrogate_values(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            (_sanitize_utf8_text(k) if isinstance(k, str) else k): _sanitize_surrogate_values(v)
+            for k, v in value.items()
+        }
+    return value
+
 
 HISTORY_DEFAULT_LIMIT = 25
 HISTORY_MAX_LIMIT = 200
@@ -174,7 +239,7 @@ def _parse_image_ref_json_text(text: str) -> dict[str, Any] | None:
         return None
     try:
         parsed = json.loads(stripped)
-    except json.JSONDecodeError:
+    except (ValueError, TypeError, RecursionError):
         return None
     if isinstance(parsed, dict) and _is_history_noise_image_block(parsed):
         return parsed
@@ -368,12 +433,17 @@ async def _load_thread_messages(
             limit,
             offset,
         )
-        for m in raw_messages:
-            entry = _serialize_history_message(m, user=user)
-            if entry is not None:
-                out.append(entry)
-    except Exception:
-        logger.exception("failed to load history for agent=%s thread=%s", agent_id, thread_id)
+        for index, m in enumerate(raw_messages):
+            try:
+                entry = _serialize_history_message(m, user=user)
+                if entry is not None:
+                    out.append(_sanitize_surrogate_values(entry))
+            except _HISTORY_DATA_ERRORS as exc:
+                _HistoryPage(thread_id, offset).warn("checkpoint", type(exc), page_index=index)
+    except (PermissionError, MemoryError, sqlite3.DatabaseError, OctopError):
+        raise
+    except Exception as exc:
+        _HistoryPage(thread_id, offset).warn("checkpoint_load", type(exc))
 
     if out:
         # Sync URL rewrite only — no workspace file import (that belongs on live stream).
@@ -457,26 +527,28 @@ def _load_projected_thread_messages(
         offset=offset,
     )
     out: list[dict[str, Any]] = []
-    for row in rows:
+    page = _HistoryPage(thread_id, offset)
+    for page_index, row in enumerate(rows):
+        stage = "row_decode"
         try:
             wire = json.loads(row.message_json)
+            if not isinstance(wire, dict):
+                raise TypeError("invalid history message")
             message = messages_from_dict([wire])[0]
-        except Exception:
-            logger.warning(
-                "invalid projected history row thread=%s seq=%s",
-                thread_id,
-                row.seq,
-                exc_info=True,
+            stage = "message_serialize"
+            entry = _serialize_history_message(
+                message, user=user, fallback_created_at=row.created_at
             )
-            continue
-        entry = _serialize_history_message(
-            message,
-            user=user,
-            fallback_created_at=row.created_at,
-        )
-        if entry is not None:
+            if entry is None:
+                continue
+            # Escaped surrogate halves can survive storage in otherwise valid JSON.
+            if "\\ud" in row.message_json or "\\uD" in row.message_json:
+                entry = _sanitize_surrogate_values(entry)
             out.append(entry)
-    return _enrich_history_tool_media(out, agent_id=agent_id), has_more
+        except _HISTORY_DATA_ERRORS as exc:
+            page.warn(stage, type(exc), seq=row.seq, page_index=page_index)
+
+    return _enrich_history_tool_media(out, agent_id=agent_id, page=page), has_more
 
 
 async def _backfill_thread_projection(
@@ -546,6 +618,7 @@ def _enrich_history_tool_media(
     messages: list[dict[str, Any]],
     *,
     agent_id: str,
+    page: _HistoryPage = _HistoryPage(),
 ) -> list[dict[str, Any]]:
     """Attach preview URLs for tool media without disk I/O.
 
@@ -555,7 +628,7 @@ def _enrich_history_tool_media(
     from octop.infra.gateway.media.tool_media import enrich_tool_output_string_sync  # noqa: PLC0415
 
     enriched: list[dict[str, Any]] = []
-    for entry in messages:
+    for page_index, entry in enumerate(messages):
         content = entry.get("content")
         if not isinstance(content, list):
             enriched.append(entry)
@@ -572,9 +645,20 @@ def _enrich_history_tool_media(
             if not isinstance(output, str) or not output.strip():
                 blocks.append(block)
                 continue
-            new_output = enrich_tool_output_string_sync(output, agent_id=media_agent)
+            try:
+                new_output = enrich_tool_output_string_sync(
+                    output,
+                    agent_id=media_agent,
+                )
+            except _HISTORY_DATA_ERRORS as exc:
+                page.warn("tool_media", type(exc), page_index=page_index)
+                blocks.append(block)
+                continue
             if new_output != output:
-                blocks.append({**block, "output": new_output})
+                safe_output = _sanitize_utf8_text(new_output)
+                if safe_output is not new_output:
+                    page.warn("tool_media_utf8", UnicodeEncodeError, page_index=page_index)
+                blocks.append({**block, "output": safe_output})
                 changed = True
             else:
                 blocks.append(block)
@@ -755,7 +839,8 @@ async def _load_thread_messages_from_sessions(
                 continue
             try:
                 obj = json.loads(line)
-            except json.JSONDecodeError:
+            except _HISTORY_DATA_ERRORS as exc:
+                _HistoryPage(thread_id, offset).warn("session_decode", type(exc))
                 continue
             if not isinstance(obj, dict):
                 continue
@@ -787,21 +872,24 @@ async def _load_thread_messages_from_sessions(
     collected.sort(key=lambda item: _parse_jsonl_ts(item.get("ts")) or 0.0)
     page, has_more = _slice_message_page(collected, limit=limit, offset=offset)
     out: list[dict[str, Any]] = []
-    for m in page:
-        # Reuse checkpoint polish so JSONL stringified ``image_url`` dumps
-        # become ``inbound_attachments`` instead of raw JSON in the bubble.
-        entry = _serialize_history_message(
-            {"role": m["role"], "content": m["content"]},
-            user=user,
-        )
-        if entry is None:
-            continue
-        ts_ms = _ts_to_ms(_parse_jsonl_ts(m.get("ts")))
-        if ts_ms is not None:
-            entry["timestamp"] = ts_ms
-        if m.get("id"):
-            entry["id"] = m["id"]
-        out.append(entry)
+    for index, m in enumerate(page):
+        try:
+            # Reuse checkpoint polish so JSONL stringified ``image_url`` dumps
+            # become ``inbound_attachments`` instead of raw JSON in the bubble.
+            entry = _serialize_history_message(
+                {"role": m["role"], "content": m["content"]},
+                user=user,
+            )
+            if entry is None:
+                continue
+            ts_ms = _ts_to_ms(_parse_jsonl_ts(m.get("ts")))
+            if ts_ms is not None:
+                entry["timestamp"] = ts_ms
+            if m.get("id"):
+                entry["id"] = m["id"]
+            out.append(_sanitize_surrogate_values(entry))
+        except _HISTORY_DATA_ERRORS as exc:
+            _HistoryPage(thread_id, offset).warn("session_serialize", type(exc), page_index=index)
     return out, has_more
 
 
@@ -938,7 +1026,7 @@ def _serialize_history_message(
     if role == "tool":
         content = _msg_attr(msg, "content", "")
         output = _message_content(msg) if isinstance(content, list) else str(content or "")
-        if not output.strip():
+        if not output.strip() and not _msg_attr(msg, "tool_call_id"):
             return None
         result_block = {
             "type": "tool_result",
@@ -990,6 +1078,8 @@ def _serialize_history_message(
         elif synthesized:
             raw_att = synthesized
 
+    if isinstance(raw_att, list):
+        raw_att = [att for att in raw_att if isinstance(att, dict)]
     has_user_attachments = isinstance(raw_att, list) and bool(raw_att)
     if role == "user" and (has_user_attachments or synthesized):
         blocks = _strip_attachment_llm_noise(
@@ -1007,6 +1097,8 @@ def _serialize_history_message(
     if isinstance(usage, dict) and usage:
         entry["usage"] = usage
     if role == "user":
+        if additional_kwargs.get(STEER_CONTINUATION_KEY) is True:
+            entry["steer"] = True
         raw_ctx = additional_kwargs.get(COMPOSER_CTX_KEY)
         if isinstance(raw_ctx, dict) and raw_ctx:
             entry["composer_context"] = raw_ctx

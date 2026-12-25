@@ -133,6 +133,12 @@ async function runUISmoke(page) {
               );
               setTimeout(() => emit({ type: "done", agent_id: args.agentId }), 70);
             }
+            if (op === "finishWake") result = "";
+            if (op === "startWake") {
+              setTimeout(() => window.__companionEvent({
+                type: "wakePartial", contextKey: args.session, text: "语音输入界面测试",
+              }), 15);
+            }
             if (op === "startListening")
               setTimeout(() => {
                 window.__companionEvent({ type: "voice", data: "started" });

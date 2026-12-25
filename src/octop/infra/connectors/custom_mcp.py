@@ -318,6 +318,10 @@ def build_oauth_storage(
 def redact_server_for_api(spec: dict[str, Any]) -> dict[str, Any]:
     """Remove secrets; expose oauth preview for the dashboard."""
     out = {k: v for k, v in spec.items() if k != _OAUTH_KEY}
+    for field in ("headers", "env"):
+        values = spec.get(field)
+        if isinstance(values, dict):
+            out[field] = {key: "********" if value else "" for key, value in values.items()}
     if oauth_configured(spec):
         oauth = oauth_tokens_from_spec(spec)
         preview: dict[str, Any] = {"configured": True}
@@ -337,20 +341,103 @@ def redact_servers_for_api(servers: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_LEADING_MASK_RE = re.compile(r"^(?:\*{4,}|•{4,})[A-Za-z0-9_.\-+/=]{0,12}$")
+_TRAILING_MASK_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,16}(?:\*{4,}|•{4,})$")
+_MIDDLE_MASK_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,16}(?:\*{4,}|•{4,})[A-Za-z0-9_.\-+/=]{1,12}$")
+_REDACTED_TAG_RE = re.compile(r"^\[REDACTED(?:_[A-Z0-9_]+)?\]$")
+_AUTH_PREFIX_RE = re.compile(r"^(?:Bearer|Basic|Token)\s+(.+)$", re.IGNORECASE)
+
+
+def is_masked_secret_placeholder(value: object) -> bool:
+    """True when *value* looks like a masked secret placeholder.
+
+    Covers UI/API masks (``****PwbY``, ``********``, ``••••••••``), prefix masks
+    (``sk-****``, ``sk-ant-****``, ``sk-proj-****``), middle masks produced by
+    ``PIIMiddleware`` / CLI redactors (``sk-4****5f2``, ``abcd••••wxyz``),
+    base64 suffixes (``****ab==``), ``[REDACTED_API_KEY]``, and auth-prefixed
+    forms (``Bearer ****...``).
+
+    Empty strings return False so callers distinguish explicit empty values from
+    redacted placeholders echoed back by scripts or UI forms.
+    """
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text:
+        return False
+    candidates = [text]
+    auth_match = _AUTH_PREFIX_RE.match(text)
+    if auth_match:
+        inner = auth_match.group(1).strip()
+        if inner:
+            candidates.append(inner)
+    return any(
+        _LEADING_MASK_RE.match(item)
+        or _TRAILING_MASK_RE.match(item)
+        or _MIDDLE_MASK_RE.match(item)
+        or _REDACTED_TAG_RE.match(item)
+        for item in candidates
+    )
+
+
+def _same_destination(spec: dict[str, Any], old: dict[str, Any]) -> bool:
+    transport = str(spec.get("transport") or "").strip()
+    if transport == "http":
+        transport = "streamable_http"
+    if transport != old.get("transport"):
+        return False
+    if transport == "streamable_http":
+        return str(spec.get("url") or "").strip() == old.get("url")
+    return (
+        transport == "stdio"
+        and str(spec.get("command") or "").strip() == old.get("command")
+        and _normalize_args(spec.get("args")) == _normalize_args(old.get("args"))
+    )
+
+
+def restore_masked_credentials(
+    name: str, spec: dict[str, Any], old: dict[str, Any]
+) -> dict[str, Any]:
+    """Resolve placeholders only for the same user, server, field and destination."""
+    out = dict(spec)
+    for field in ("env", "headers"):
+        values = spec.get(field)
+        if not isinstance(values, dict):
+            continue
+        restored = dict(values)
+        for key, value in values.items():
+            if not is_masked_secret_placeholder(value):
+                continue
+            stored = old.get(field, {}).get(key)
+            if not stored or not _same_destination(spec, old):
+                code = (
+                    ErrorCode.CONNECTOR_MCP_SECRET_REAUTH_REQUIRED
+                    if stored
+                    else ErrorCode.CONNECTOR_MCP_MASKED_SECRET
+                )
+                details = {"server": name, "field": f"{field}.{key}"}
+                raise OctopError.localized(
+                    code, details=details, server=name, field=details["field"]
+                )
+            restored[key] = stored
+        out[field] = restored
+    return out
+
+
 def merge_preserved_oauth(
     new_servers: dict[str, Any],
     existing: dict[str, Any],
 ) -> dict[str, Any]:
-    """Drop client-supplied oauth blobs; keep stored tokens per server name."""
+    """Keep credentials bound to the saved server and its original destination."""
     out: dict[str, Any] = {}
     for name, raw in new_servers.items():
         if not isinstance(raw, dict):
             out[name] = raw
             continue
-        spec = dict(raw)
+        old = existing.get(name) or {}
+        spec = restore_masked_credentials(name, raw, old)
         spec.pop(_OAUTH_KEY, None)
-        old = existing.get(name)
-        if isinstance(old, dict):
+        if _same_destination(spec, old):
             old_oauth = old.get(_OAUTH_KEY)
             if isinstance(old_oauth, dict) and str(old_oauth.get("access_token") or "").strip():
                 spec[_OAUTH_KEY] = dict(old_oauth)

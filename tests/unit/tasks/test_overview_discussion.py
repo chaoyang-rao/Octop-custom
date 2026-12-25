@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from langchain.agents.middleware import ModelRequest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, messages_from_dict
 from tests.unit.tasks.test_task_manager import setup as setup
 
 from octop.infra.agents.middleware.task_dispatch import TaskDispatchMiddleware
@@ -471,6 +471,79 @@ async def test_live_discussion_check_occurs_after_host_generation():
         )
     ]
     assert frames[-1]["messages"][0].additional_kwargs["team_final"] is False
+
+
+async def test_host_file_is_attached_to_the_public_answer_and_history():
+    from octop.api.routers.chat.serialize import _serialize_history_message
+    from octop.infra.agents.teams.dialogue import public_host_frames
+    from octop.infra.history.projection import TurnHistoryTracker
+    from octop.infra.tasks.scope import CoordinatorContext, coordinator_scope
+
+    def file_result(call_id, name, path, *, status="success"):
+        return ToolMessage(
+            json.dumps({"type": "file", "path": path, "media_type": "text/html"}),
+            name=name,
+            tool_call_id=call_id,
+            status=status,
+        )
+
+    async def chunks():
+        yield {
+            "type": "state_snapshot",
+            "data": {"messages": [file_result("old", "send_file_to_user", "generated/old.html")]},
+        }
+        for call_id, name, path, status in (
+            ("sent", "send_file_to_user", "generated/生产概览.html", "success"),
+            ("duplicate", "send_file_to_user", "generated/生产概览.html", "success"),
+            ("draft", "write_file", "generated/private.html", "success"),
+            ("failed", "send_file_to_user", "generated/failed.html", "error"),
+        ):
+            yield {"type": "tool_call_chunk", "id": call_id, "name": name}
+            yield {
+                "type": "tool_result",
+                "messages": [
+                    file_result("old", "send_file_to_user", "generated/old.html"),
+                    file_result(call_id, name, path, status=status),
+                ],
+            }
+        yield {"type": "state_update", "data": {"messages": [AIMessage("Production summary")]}}
+
+    with coordinator_scope(CoordinatorContext("scope", 1, "team", "thread")):
+        frames = [
+            frame
+            async for frame in public_host_frames(
+                chunks(),
+                room=SimpleNamespace(primary_id="host"),
+                inbox=None,
+                config={},
+                locale="en",
+            )
+        ]
+    assert [frame["type"] for frame in frames] == ["token", "attachment", "state_update", "done"]
+    assert frames[0]["content"] == "Production summary"
+    attachment = frames[1]
+    assert attachment["filename"] == "生产概览.html"
+    assert attachment["url"].startswith("/api/agents/host/workspace/download?")
+    assert attachment["team_wrapup"] is True
+    tracker = TurnHistoryTracker.from_request({})
+    for frame in frames:
+        tracker.observe(frame)
+    (stored,) = tracker.inputs
+    (message,) = messages_from_dict([json.loads(stored.message_json)])
+    history = _serialize_history_message(message)
+    assert history is not None
+    assert history["agent_id"] == "host"
+    assert history["team_wrapup"] is True
+    assert history["content"] == [
+        {"type": "text", "text": "Production summary"},
+        {
+            "type": "file",
+            "workspace_path": "generated/生产概览.html",
+            "filename": "生产概览.html",
+            "media_type": "text/html",
+            "url": attachment["url"],
+        },
+    ]
 
 
 def test_oversized_member_evidence_becomes_explicit_missing_instead_of_broken_json():

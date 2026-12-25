@@ -38,6 +38,7 @@ from octop.infra.connectors.custom_mcp import (
     oauth_configured,
     parse_synthetic_instance_id,
     redact_servers_for_api,
+    restore_masked_credentials,
 )
 from octop.infra.connectors.default_open import (
     build_instance_config_json,
@@ -746,7 +747,12 @@ async def test_custom_mcp(
     svc = _connector_service(server)
     spec: dict[str, Any] | None = None
     if body.server is not None:
-        spec = dict(body.server)
+        name = body.name or ""
+        saved = await asyncio.to_thread(svc.get_custom_servers, user.id) if name else {}
+        try:
+            spec = restore_masked_credentials(name, body.server, saved.get(name, {}))
+        except ValueError as exc:
+            raise OctopError(ErrorCode.CONNECTOR_INVALID_CREDENTIALS, str(exc)) from exc
     elif body.name:
         saved = svc.get_custom_servers(user.id)
         raw = saved.get(body.name)
@@ -761,7 +767,7 @@ async def test_custom_mcp(
             "provide name or server spec to probe",
         )
     result = await probe_custom_mcp_server(spec)
-    if body.name:
+    if body.name and body.server is None:
         try:
             if result.get("oauth", {}).get("available") and not oauth_configured(spec):
                 svc.note_custom_server_oauth_required(user.id, body.name, required=True)

@@ -986,3 +986,37 @@ async def test_oauth_callback_escapes_error_html(env, exchange_error):
     assert response.status_code == 400
     assert payload not in response.text
     assert escape(payload) in response.text
+
+
+async def test_custom_mcp_mask_roundtrip_and_inline_probe(env, monkeypatch):
+    from octop.api.routers import connectors
+
+    c, _, auth, _ = env
+    api = "/api/connectors/custom-mcp"
+
+    async def probe(spec):
+        assert spec["headers"]["Authorization"] == "Bearer test-only"
+        return {"ok": True}
+
+    monkeypatch.setattr(connectors, "probe_custom_mcp_server", probe)
+    spec = {
+        "transport": "streamable_http",
+        "url": "http://127.0.0.1:9080/mcp",
+        "headers": {"Authorization": "Bearer test-only"},
+        "enabled": False,
+    }
+    r = await c.put(api, headers=auth, json={"servers": {"demo": spec}})
+    assert r.status_code == 200 and "test-only" not in r.text
+    data = (await c.get(api, headers=auth)).json()
+    saved = data["servers"]["demo"]
+    assert saved["headers"]["Authorization"] == "********"
+    saved["display_name"] = "Renamed"
+    assert (await c.put(api, headers=auth, json=data)).status_code == 200
+    for payload in ({"name": "demo", "server": saved}, {"name": "demo"}):
+        assert (await c.post(api + "/test", headers=auth, json=payload)).json()["ok"]
+    saved["url"] += "/moved"
+    assert (await c.put(api, headers=auth, json=data)).status_code == 400
+    assert (
+        await c.post(api + "/test", headers=auth, json={"name": "demo", "server": saved})
+    ).status_code == 400
+    assert (await c.post(api + "/test", headers=auth, json={"name": "demo"})).json()["ok"]

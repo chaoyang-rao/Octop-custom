@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -41,6 +42,54 @@ def icon() -> bytes:
     )
 
 
+def compile_wake(destination: Path) -> bool:
+    compiler = None
+    windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
+    for candidate in (
+        windir / "Microsoft.NET/Framework64/v4.0.30319/csc.exe",
+        windir / "Microsoft.NET/Framework/v4.0.30319/csc.exe",
+        Path(shutil.which("csc") or ""),
+    ):
+        if candidate.is_file():
+            compiler = candidate
+            break
+    if compiler is None:
+        return False
+    result = subprocess.run(
+        [
+            str(compiler),
+            "/nologo",
+            "/target:exe",
+            f"/out:{destination}",
+            "/r:System.Web.Extensions.dll",
+            str(ROOT / "Wake.cs"),
+        ],
+        check=False,
+    )
+    return result.returncode == 0 and destination.is_file()
+
+
+def copy_voice(resources: Path) -> None:
+    source = COMPANION / "build/voice-windows"
+    if not source.is_dir():
+        print("Offline Windows voice assets are missing; wake listening will stay unavailable.")
+        return
+    target = resources / "voice"
+    target.mkdir(parents=True, exist_ok=True)
+    copied = False
+    for item in source.iterdir():
+        if item.is_file() and (item.suffix.lower() == ".dll" or item.name in ("LICENSE","NOTICE.txt")):
+            shutil.copy2(item, target / item.name)
+            copied = True
+        elif item.is_dir() and item.name == "model":
+            shutil.copytree(item, target / "model")
+            copied = True
+    if not (target / "libvosk.dll").is_file() or not (target / "model").is_dir():
+        print("Offline Windows voice assets are incomplete; wake listening will stay unavailable.")
+    elif copied:
+        print("Offline Windows voice assets copied.")
+
+
 def main() -> None:
     if json.loads((COMPANION / "package.json").read_text())["version"] != VERSION:
         raise ValueError("Both companion platforms must use the same version")
@@ -71,6 +120,14 @@ def main() -> None:
     shutil.copytree(COMPANION / "build/windows-engine", resources / "engine")
     shutil.copy2(COMPANION / "scripts/engine_entry.py", resources / "engine_entry.py")
     shutil.copy2(COMPANION / "build/DoraSpeech.exe", resources / "DoraSpeech.exe")
+    wake_exe = resources / "DoraWake.exe"
+    if not compile_wake(wake_exe):
+        prebuilt = COMPANION / "build/DoraWake.exe"
+        if prebuilt.is_file():
+            shutil.copy2(prebuilt, wake_exe)
+        else:
+            print("DoraWake.exe is missing; wake listening will stay unavailable.")
+    copy_voice(resources)
     shutil.copy2(COMPANION / "build/kurocat-windows/Release/DoraKuroCat.exe", resources / "DoraKuroCat.exe")
     shutil.copy2(ROOT / "native/kurocat/LICENSE", resources / "KuroCat-LICENSE.txt")
     shutil.copy2(ROOT / "native/kurocat/UPSTREAM.json", resources / "KuroCat-UPSTREAM.json")

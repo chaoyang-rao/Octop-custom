@@ -602,3 +602,14 @@ async def test_fork_thread_from_assistant_message(env: Any) -> None:
         json={"message_id": "a1", "assistant_turns_from_end": 2},
     )
     assert denied.status_code in {403, 404}
+
+
+async def test_turn_outcome_available_after_real_websocket_roundtrip(env: Any) -> None:
+    c, _srv, _fake, auth, _bob, aid = env
+    root = f"/api/agents/{aid}/threads"
+    tid = (await c.post(root, headers=auth)).json()["thread_id"]
+    await _consume_ws_turn(c, aid, auth, thread_id=tid)
+    response = await c.get(f"{root}/{tid}/activity", headers=auth)
+    assert response.status_code == 200, response.text
+    assert response.json()["outcome"] == "done"
+    assert response.json()["actions"] == []

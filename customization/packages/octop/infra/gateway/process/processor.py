@@ -78,6 +78,7 @@ from octop.infra.gateway.process.harness_request import (
 )
 from octop.infra.gateway.process.message_keys import (
     INBOUND_ATTACHMENTS_KEY,
+    STEER_CONTINUATION_KEY,
     resolve_user_id_for_message,
     session_key_from_message,
     session_metadata_from_message,
@@ -257,6 +258,7 @@ class GlobalProcessor:
             thread_registry=thread_registry,
             user_repo=user_repo,
             thread_message_repo=thread_message_repo,
+            usage_repo=usage_repo,
             gateway=gateway,
             hitl_coordinator=self._hitl,
         )
@@ -1563,6 +1565,25 @@ class GlobalProcessor:
         emitted_attachment_keys: set[str] = set()
         emitted_tool_error_ids: set[str] = set()
 
+        from octop.infra.agents.teams.dialogue import ROUND_KEY
+        from octop.infra.gateway.process.turn_status import TurnStatus, classify_failure
+
+        status = TurnStatus()
+        ledger = getattr(getattr(self._agent_manager, "_repos", None), "activity_repo", None)
+        run = ""
+        if ledger is not None and user_id:
+            try:
+                key = await asyncio.to_thread(
+                    ledger.begin, user_id, agent_id, thread_id, visible_user_text or msg.text or ""
+                )
+                if isinstance(key, str) and key:
+                    run = key
+                    cfg = dict(request.get("configurable") or {})
+                    cfg["octop_run_id"] = run
+                    cfg[ROUND_KEY] = run
+                    request["configurable"] = cfg
+            except Exception:
+                logger.warning("Could not start turn metering")
         try:
             async for chunk in actor_stream(
                 iter_with_session_auto_approve(
@@ -1576,6 +1597,7 @@ class GlobalProcessor:
                 current_vault_actor()[1],
             ):
                 usage_tracker.observe(chunk)
+                status.observe(chunk)
                 if coordinator is not None:
                     from octop.infra.tasks.coordinator_turn import coordinator_history_chunk
 
@@ -1654,6 +1676,7 @@ class GlobalProcessor:
                 yield _maybe_stamp_team_host(chunk, agent_id, team_host)
             stream_ok = True
         except Exception as exc:
+            status.state = classify_failure(str(exc))
             await self._record_stream_error(
                 user_id=user_id, agent_id=agent_id, thread_id=thread_id, exc=exc
             )
@@ -1663,6 +1686,34 @@ class GlobalProcessor:
             failure_saved = True
             yield _maybe_stamp_team_host(payload, agent_id, team_host)
         finally:
+            if stream_ok or usage_tracker.usage:
+                await asyncio.to_thread(
+                    self._record_turn_usage,
+                    agent_id=agent_id,
+                    user_id=user_id,
+                    thread_id=thread_id,
+                    usage=usage_tracker.usage,
+                    source="task" if meta.get("task_id") else "chat",
+                )
+            if run and ledger is not None:
+                try:
+                    steer = getattr(self._gateway, "steer", None)
+                    if (
+                        steer is not None
+                        and getattr(steer.get_state(thread_id), "phase", "") == "cancelling"
+                    ):
+                        status.state = "stopped"
+                    await asyncio.to_thread(
+                        ledger.finish,
+                        run,
+                        status.outcome(stream_ok),
+                        len(status.calls),
+                        status.duplicates,
+                        len(status.failures),
+                        usage_tracker.usage or {},
+                    )
+                except Exception:
+                    logger.warning("Could not finish turn metering")
             self._finish_trajectory(thread_id=thread_id, usage=usage_tracker.usage, enabled=traj_on)
             if stream_ok:
                 history_tracker.note_turn_duration(_elapsed_ms(turn_started))
@@ -1674,12 +1725,6 @@ class GlobalProcessor:
                 await self._finish_history(history_tracker, completed=stream_ok)
         if stream_ok:
             self._touch_thread_after_turn(thread_id, msg.text)
-            self._record_turn_usage(
-                agent_id=agent_id,
-                user_id=user_id,
-                thread_id=thread_id,
-                usage=usage_tracker.usage,
-            )
             await self._record_turn_history(thread_id, history_tracker)
         yield _maybe_stamp_team_host(
             self._done_chunk(
@@ -1699,6 +1744,11 @@ class GlobalProcessor:
         decisions: list[dict[str, Any]],
     ) -> AsyncIterator[dict[str, Any]]:
         """Resume a dashboard HITL turn with the normal history bookkeeping."""
+        from octop.infra.gateway.process.turn_status import TurnStatus, classify_failure
+
+        ledger = getattr(getattr(self._agent_manager, "_repos", None), "activity_repo", None)
+        prior = await asyncio.to_thread(ledger.latest, user_id, thread_id) if ledger else None
+        status = TurnStatus()
         usage_tracker = UsageTracker()
         history_tracker = await self._begin_history(agent_id, thread_id, {}, resume=True)
         turn_started = time.perf_counter()
@@ -1722,6 +1772,7 @@ class GlobalProcessor:
                 ),
             ):
                 usage_tracker.observe(chunk)
+                status.observe(chunk)
                 history_tracker.observe(chunk)
                 from octop.infra.history.recorder import flush_tracker  # noqa: PLC0415
 
@@ -1745,6 +1796,7 @@ class GlobalProcessor:
                 yield _maybe_stamp_team_host(chunk, agent_id, team_host)
             completed = True
         except Exception as exc:
+            status.state = classify_failure(str(exc))
             await self._record_stream_error(
                 user_id=user_id, agent_id=agent_id, thread_id=thread_id, exc=exc
             )
@@ -1759,6 +1811,8 @@ class GlobalProcessor:
             failure_saved = True
             yield _maybe_stamp_team_host(payload, agent_id, team_host)
         finally:
+            if ledger and isinstance(prior, dict) and prior.get("outcome") == "approval":
+                await asyncio.to_thread(ledger.phase, prior["run_id"], status.outcome(completed))
             self._finish_trajectory(thread_id=thread_id, usage=usage_tracker.usage, enabled=traj_on)
             if completed:
                 history_tracker.note_turn_duration(_elapsed_ms(turn_started))
@@ -1817,6 +1871,8 @@ class GlobalProcessor:
         )
 
         message_kwargs: dict[str, Any] = meeting_evidence_kwargs(msg, media_backend)
+        if meta.get(STEER_CONTINUATION_KEY) is True:
+            message_kwargs[STEER_CONTINUATION_KEY] = True
         composer = meta.get(COMPOSER_CTX_KEY)
         if isinstance(composer, dict) and composer:
             message_kwargs[COMPOSER_CTX_KEY] = composer
@@ -2250,6 +2306,7 @@ class GlobalProcessor:
         user_id: int,
         thread_id: str,
         usage: dict[str, Any] | None,
+        source: str = "chat",
     ) -> None:
         if self._usage_repo is None or not usage:
             return
@@ -2259,6 +2316,7 @@ class GlobalProcessor:
             user_id=user_id,
             thread_id=thread_id,
             usage=usage,
+            source=source,
         )
 
     async def _persist_incomplete_turn(

@@ -133,6 +133,25 @@ export function useChatComposerResources(
     agentId: string | null;
     options: ChatConnectorOption[];
   } | null>(null);
+  const [connectorCatalog, setConnectorCatalog] = useState<{
+    agentId: string | null | undefined;
+    ready: boolean;
+  } | null>(null);
+  const connectorsReady =
+    !agentsLoading &&
+    (teamHost ||
+      (connectorCatalog !== null &&
+        connectorCatalog.agentId === (resolvedAgentId ?? null) &&
+        connectorCatalog.ready));
+  const sessionSourceRef = useRef<{
+    agentId: string | null | undefined;
+    isNew: boolean;
+    promotedThreadId: string | null;
+  }>({
+    agentId: resolvedAgentId,
+    isNew: isNewSession,
+    promotedThreadId: null,
+  });
   const [modelCatalog, setModelCatalog] = useState<{
     agentId: string | null | undefined;
     models: ResolvedModel[];
@@ -177,6 +196,7 @@ export function useChatComposerResources(
     composerTouchedRef.current = false;
     knowledgeCatalogRef.current = null;
     connectorCatalogRef.current = null;
+    setConnectorCatalog(null);
     // Selections are remembered per expert (localStorage below); never carry
     // the previous expert's catalog or in-memory selection across the switch.
     setSelectedKnowledgeBaseIds([]);
@@ -186,8 +206,31 @@ export function useChatComposerResources(
   }, [resolvedAgentId]);
 
   useEffect(() => {
+    const prev = sessionSourceRef.current;
+    if (prev.agentId !== resolvedAgentId || isNewSession) {
+      sessionSourceRef.current = {
+        agentId: resolvedAgentId,
+        isNew: isNewSession,
+        promotedThreadId: null,
+      };
+    } else if (prev.isNew && !isNewSession && activeThreadId) {
+      // Sending the first turn promotes a new chat (null / __pending__) into a
+      // real thread id. Keep the new chat's applied expert defaults instead of
+      // reverting to stale per-agent localStorage on turn 2.
+      sessionSourceRef.current = {
+        agentId: resolvedAgentId,
+        isNew: false,
+        promotedThreadId: activeThreadId,
+      };
+    } else if (prev.promotedThreadId !== activeThreadId) {
+      sessionSourceRef.current = {
+        agentId: resolvedAgentId,
+        isNew: false,
+        promotedThreadId: null,
+      };
+    }
     if (isNewSession) composerTouchedRef.current = false;
-  }, [isNewSession]);
+  }, [resolvedAgentId, activeThreadId, isNewSession]);
 
   // No thread override: show the expert default. A local account preference
   // fills Auto only for experts on this Octop. A remote Auto stays unset so
@@ -281,12 +324,19 @@ export function useChatComposerResources(
     const agentKey = resolvedAgentId ?? null;
     const applyConnectorOptions = (options: ChatConnectorOption[]) => {
       connectorCatalogRef.current = { agentId: agentKey, options };
+      setConnectorCatalog((current) =>
+        current && current.agentId === agentKey && current.ready
+          ? current
+          : { agentId: agentKey, ready: true },
+      );
       setChatConnectors((current) => (current === options ? current : options));
       const allowed = new Set(options.map((o) => o.mcp_server_name));
       const defaults = withDefaultOpenKnowledgeBases(
         options.filter((o) => o.default_open).map((o) => o.mcp_server_name),
-        expertMcpServers ?? [],
+        expertMcpKey ? expertMcpKey.split("\0") : [],
       );
+      const ignoreSaved =
+        isNewSession || sessionSourceRef.current.promotedThreadId !== null;
       setSelectedConnectors((prev) => {
         const next = resolveInitialConnectors({
           prev,
@@ -300,7 +350,7 @@ export function useChatComposerResources(
           // once before the expert row exists; that partial result must
           // not block expert / default-open picks when they arrive.
           ignorePrev: !composerTouchedRef.current,
-          ignoreSaved: isNewSession,
+          ignoreSaved,
           preferPrev: composerTouchedRef.current,
         });
         return sameIds(prev, next) ? prev : next;
@@ -342,6 +392,10 @@ export function useChatComposerResources(
                 : i.default_open === true && i.owner_user_id === currentUserId,
             }));
           applyConnectorOptions(options);
+        })
+        .catch(() => {
+          // Leave connectorsReady false on load error so turns omit
+          // payload.mcp_servers and fall back to server-side agent defaults.
         });
     };
     loadConnectors();
@@ -396,8 +450,12 @@ export function useChatComposerResources(
         : ownedDefaults;
       const defaults = withDefaultOpenKnowledgeBases(
         bridgeDefaults,
-        (expertKnowledgeBaseIds ?? []).filter((id) => allowed.has(id)),
+        (expertKbKey ? expertKbKey.split("\0") : []).filter((id) =>
+          allowed.has(id),
+        ),
       );
+      const ignoreSaved =
+        isNewSession || sessionSourceRef.current.promotedThreadId !== null;
       setSelectedKnowledgeBaseIds((previous) => {
         const base = resolveInitialConnectors({
           // resolver is selection-generic (string ids)
@@ -411,7 +469,7 @@ export function useChatComposerResources(
           defaults,
           allowed,
           ignorePrev: !composerTouchedRef.current,
-          ignoreSaved: isNewSession,
+          ignoreSaved,
           preferPrev: composerTouchedRef.current,
         });
         const next =
@@ -557,6 +615,7 @@ export function useChatComposerResources(
         return;
       }
       composerTouchedRef.current = true;
+      setConnectorCatalog({ agentId: resolvedAgentId ?? null, ready: true });
       setSelectedConnectors(names);
       if (resolvedAgentId) saveConnectors(resolvedAgentId, names);
     },
@@ -741,6 +800,7 @@ export function useChatComposerResources(
     hitlPolicy,
     handleHitlPolicyChange,
     selectedConnectors,
+    connectorsReady,
     selectedKnowledgeBaseIds,
     chatConnectors,
     chatKnowledgeBases,

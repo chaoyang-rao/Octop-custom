@@ -7,6 +7,7 @@ import io
 import os
 import shutil
 import zipfile
+import zlib
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -16,11 +17,16 @@ from octop.infra.agents.builtin_skills import (
     OCTOP_BUILTIN_SKILLS_ROOT,
     is_octop_builtin_skills_path,
 )
+from octop.infra.errors import ErrorCode, OctopError
 
 if TYPE_CHECKING:
     from octop_harness.backends.workspace import BackendWorkspace
 
 WorkspaceImportMode = Literal["merge", "replace"]
+
+_MAX_ZIP_ENTRIES = 10_000
+_MAX_ZIP_UNCOMPRESSED_BYTES = 500 * 1024 * 1024
+_ZIP_READ_CHUNK = 64 * 1024
 
 _SKIP_DIR_NAMES = frozenset({".git", "__pycache__", ".venv", "node_modules"})
 
@@ -163,14 +169,48 @@ def _clear_local_workspace(workspace_dir: Path) -> None:
 
 def _iter_zip_entries(data: bytes) -> list[tuple[str, bytes]]:
     out: list[tuple[str, bytes]] = []
-    with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            safe = _safe_zip_name(info.filename)
-            if safe is None:
-                continue
-            out.append((safe, zf.read(info)))
+    try:
+        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > _MAX_ZIP_ENTRIES:
+                raise OctopError(ErrorCode.SLASH_BAD_ARGS, "workspace archive has too many entries")
+            if sum(info.file_size for info in infos) > _MAX_ZIP_UNCOMPRESSED_BYTES:
+                raise OctopError(
+                    ErrorCode.SLASH_BAD_ARGS, "workspace archive uncompressed size too large"
+                )
+
+            total = 0
+            for info in infos:
+                if info.is_dir():
+                    continue
+                safe = _safe_zip_name(info.filename)
+                if not safe or info.filename.startswith(("/", "\\")) or ":" in safe.split("/")[0]:
+                    raise OctopError(ErrorCode.SLASH_BAD_ARGS, "invalid workspace archive path")
+                if info.flag_bits & 1:
+                    raise OctopError(ErrorCode.SLASH_BAD_ARGS, "encrypted workspace archive")
+                chunks: list[bytes] = []
+                entry_size = 0
+                with zf.open(info) as source:
+                    while chunk := source.read(
+                        min(
+                            _ZIP_READ_CHUNK,
+                            info.file_size - entry_size + 1,
+                            _MAX_ZIP_UNCOMPRESSED_BYTES - total + 1,
+                        )
+                    ):
+                        entry_size += len(chunk)
+                        total += len(chunk)
+                        if entry_size > info.file_size or total > _MAX_ZIP_UNCOMPRESSED_BYTES:
+                            raise OctopError(
+                                ErrorCode.SLASH_BAD_ARGS,
+                                "workspace archive uncompressed size too large",
+                            )
+                        chunks.append(chunk)
+                if entry_size != info.file_size:
+                    raise OctopError(ErrorCode.SLASH_BAD_ARGS, "incomplete workspace archive entry")
+                out.append((safe, b"".join(chunks)))
+    except (zipfile.BadZipFile, NotImplementedError, EOFError, zlib.error) as exc:
+        raise OctopError(ErrorCode.SLASH_BAD_ARGS, "invalid workspace ZIP archive") from exc
     return out
 
 
@@ -240,11 +280,11 @@ async def import_workspace_zip(
     local_workspace_dir: Path | None = None,
 ) -> dict[str, int | str | list[str]]:
     """Import a zip archive into the workspace."""
-    entries = _iter_zip_entries(data)
+    entries = await asyncio.to_thread(_iter_zip_entries, data)
     warnings: list[str] = []
 
     if mode == "replace" and local_workspace_dir is not None:
-        _clear_local_workspace(local_workspace_dir)
+        await asyncio.to_thread(_clear_local_workspace, local_workspace_dir)
     elif mode == "replace":
         warnings.append(
             "replace mode cleared only the local harness workspace; remote-only files may remain"

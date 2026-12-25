@@ -29,7 +29,18 @@ import type { AgentSubagentSummary } from "../../../api/modules/subagents";
 import MentionPickerMenu from "./MentionPickerMenu";
 import ChatInputPreviewBar from "./ChatInputPreviewBar";
 import ChatInputActionsRow from "./ChatInputActionsRow";
+import { useVoiceComposer } from "../../../components/VoiceStage/voiceComposer";
 import ChatQueuedMessages from "./ChatQueuedMessages";
+import { useBusinessDictation } from "../../../components/VoiceStage/useBusinessDictation";
+import {
+  localInput,
+  hasBusinessInput,
+} from "../../../components/VoiceStage/localInput";
+import {
+  preferences,
+  speechProfile,
+} from "../../../components/VoiceStage/preferences";
+import { cachedActiveVoice } from "../../../hooks/useVoiceConfig";
 import { useVoiceInput } from "../../../hooks/useVoiceInput";
 import { useChatAttachments } from "../hooks/useChatAttachments";
 import { onSteerRestore } from "../hooks/chatStore";
@@ -72,6 +83,12 @@ export interface ChatInputHandle {
 }
 
 interface ChatInputProps {
+  wakeContext?: {
+    owner: number;
+    expert: string;
+    busy: boolean;
+    paused: boolean;
+  };
   onSend: (text: string, attachments?: ChatAttachment[]) => void;
   onEditBoard?: (prompt: string) => void;
   /** Queue a message while the current turn is still streaming. */
@@ -149,6 +166,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
   function ChatInput(
     {
       onSend,
+      wakeContext,
       onEditBoard,
       onQueue,
       queuedItems = [],
@@ -265,7 +283,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       [onUserInput],
     );
     const {
-      recording,
+      recording: standardRecording,
       transcribing,
       realtime: realtimeVoice,
       start: startVoice,
@@ -278,6 +296,38 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       onInterim: applyVoiceText,
       onText: applyVoiceText,
     });
+    const speechConnectors = availableConnectors
+      ?.filter((item) => selectedConnectors.includes(item.mcp_server_name))
+      .map((item) => item.label);
+    const dictation = useBusinessDictation(
+      JSON.stringify([wakeContext?.owner, agentId, threadId]),
+      text,
+      (value) => {
+        setComposerText(value);
+        onUserInput?.();
+      },
+      () => antMessage.error(t("voice.realtimeFailed")),
+    );
+    const recording = standardRecording || dictation.recording;
+    const dictate = () => {
+      if (dictation.recording) return void dictation.stop();
+      const profile = preferences(wakeContext?.owner);
+      if (
+        !standardRecording &&
+        wakeContext &&
+        hasBusinessInput() &&
+        profile.engine !== "legacy" &&
+        (cachedActiveVoice()?.stt ?? "browser") === "browser"
+      ) {
+        void dictation.start((signal, events) =>
+          localInput(
+            signal,
+            events,
+            speechProfile(profile, wakeContext.expert, speechConnectors),
+          ),
+        );
+      } else toggleVoice();
+    };
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const {
       attachments,
@@ -297,6 +347,27 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       handleDragOver,
       handleDrop,
     } = useChatAttachments(agentId);
+
+    useVoiceComposer(
+      wakeContext
+        ? {
+            owner: wakeContext.owner,
+            agentId,
+            threadId,
+            recording: recording || transcribing,
+            occupied: !!(
+              disabled ||
+              wakeContext.busy ||
+              wakeContext.paused ||
+              text.trim() ||
+              uploading ||
+              attachments.length ||
+              polishing ||
+              queuedItems.length
+            ),
+          }
+        : null,
+    );
 
     // Expose an imperative handle so the parent can push a new prefill without
     // triggering a prop change that would cause a re-render cascade.
@@ -1079,7 +1150,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             onFileSelect={handleFileSelect}
             onFolderSelect={handleFolderSelect}
             onPolish={() => void handlePolish()}
-            onToggleVoice={() => toggleVoice()}
+            onToggleVoice={dictate}
             onCancel={onCancel}
             onSubmit={submitMessage}
           />

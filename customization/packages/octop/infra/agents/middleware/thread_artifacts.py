@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -18,6 +19,7 @@ from octop.infra.agents.threads.artifact import (
     extract_artifact_paths,
     is_artifact_tool_name,
 )
+from octop.infra.agents.versions import Capture, begin_capture
 
 logger = logging.getLogger(__name__)
 
@@ -67,11 +69,37 @@ class ThreadArtifactsMiddleware(AgentMiddleware[Any, Any]):
         thread_repo: ArtifactThreadStore,
         workspace_dir: Path,
         agent_id: str = "",
+        versions: Any = None,
+        workspace: Any = None,
+        owner_id: int | None = None,
     ) -> None:
         super().__init__()
         self._threads = thread_repo
+        self._versions = versions
+        self._workspace = workspace
+        self._owner = owner_id
         self._workspace_dir = workspace_dir.expanduser()
         self._agent_id = (agent_id or "").strip()
+
+    def _capture(self, request: ToolCallRequest) -> Capture | None:
+        if self._versions is None or not self._owner:
+            return None
+        try:
+            cfg = get_config().get("configurable") or {}
+        except RuntimeError:
+            return None
+        user = cfg.get("octop_authenticated_user_id") or cfg.get("user")
+        if user and str(user) != str(self._owner):
+            return None
+        return begin_capture(
+            self._versions,
+            self._workspace,
+            self._agent_id,
+            self._owner,
+            str(cfg.get("thread_id") or ""),
+            str(cfg.get("octop_run_id") or ""),
+            dict(request.tool_call),
+        )
 
     def wrap_tool_call(
         self,
@@ -79,7 +107,12 @@ class ThreadArtifactsMiddleware(AgentMiddleware[Any, Any]):
         handler: Callable[[ToolCallRequest], ToolMessage | Command[Any]],
     ) -> ToolMessage | Command[Any]:
         request = self._rewrite_plan_path(request)
-        result = handler(request)
+        capture = self._capture(request)
+        try:
+            result = handler(request)
+        finally:
+            if capture:
+                capture.finish()
         self._record(request, result)
         return result
 
@@ -89,7 +122,12 @@ class ThreadArtifactsMiddleware(AgentMiddleware[Any, Any]):
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
         request = self._rewrite_plan_path(request)
-        result = await handler(request)
+        capture = await asyncio.to_thread(self._capture, request)
+        try:
+            result = await handler(request)
+        finally:
+            if capture:
+                await asyncio.to_thread(capture.finish)
         self._record(request, result)
         return result
 

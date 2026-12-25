@@ -56,6 +56,8 @@ class MonitorInput(BaseModel):
     intervalMinutes: int = Field(ge=1, strict=True)
     enabled: bool
     notifyRecovery: bool
+    deliveryMode: Literal["immediate", "summary"] = "immediate"
+    severity: Literal["normal", "urgent"] = "normal"
 
     @model_validator(mode="after")
     def validate_source(self) -> Self:
@@ -88,6 +90,11 @@ class MonitorEvent(BaseModel):
     channel: Literal["feishu", "app"] = "app"
     at: datetime
     read: bool = False
+    value: FiniteFloat | None = None
+    threshold: FiniteFloat | None = None
+    comparison: Literal["gt", "gte", "lt", "lte"] | None = None
+    unit: str = ""
+    delivered: bool = True
 
 
 class Reading(BaseModel):
@@ -152,7 +159,16 @@ class BoardMonitor(MonitorInput):
             count=self.streak,
             time=now.strftime("%Y-%m-%d %H:%M %Z"),
         )
-        event = MonitorEvent(kind=kind, message=message, at=now)
+        event = MonitorEvent(
+            kind=kind,
+            message=message,
+            at=now,
+            value=self.value,
+            threshold=self.threshold,
+            comparison=self.comparison,
+            unit=self.unit,
+            delivered=False,
+        )
         self.events = [event, *self.events[:49]]
         return event
 

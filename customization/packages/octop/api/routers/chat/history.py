@@ -41,7 +41,7 @@ from octop.infra.gateway.threads import ThreadRegistry, thread_row_has_messages
 from octop.infra.history.conversations import completed_thread_replies
 from octop.infra.history.service import HistoryArchive
 from octop.infra.history.trajectory.service import TrajectoryService
-from octop.infra.tasks.conversations import conversation_statuses
+from octop.infra.tasks.conversations import conversation_statuses, delegation_pending
 from octop.infra.users.resource_policy import (
     POLICY_WORKSPACE_ROOT_DIR,
     effective_workspace_root_dir,
@@ -602,6 +602,7 @@ async def get_thread_history(
         "history_retry_after_ms": 1500 if history_loading else 0,
         "turn_active": server.app_runtime.gateway.ws_hub.is_turn_active(thread_id),
         "collaboration": collaboration,
+        "delegation_pending": await delegation_pending(server, effective_uid, thread_id),
         "hitl_pending": hitl_pending,
         **thread_artifacts_payload(
             row.artifacts,

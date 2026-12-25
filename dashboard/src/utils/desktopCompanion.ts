@@ -9,7 +9,9 @@ export function companionLaunchURL(search: string): string {
   // Only UI actions cross the app boundary. Never forward arbitrary URLs,
   // credentials, paths, backend addresses, or parameters to a native process.
   const action = new URLSearchParams(search).get("action");
-  return action === "size"
-    ? "octop-companion://size"
-    : "octop-companion://open";
+  const scheme =
+    import.meta.env.VITE_OCTOP_PERSONAL_TRIAL === "1"
+      ? "octop-companion-trial1225"
+      : "octop-companion";
+  return scheme + (action === "size" ? "://size" : "://open");
 }

@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { useBusinessDictation } from "../../dashboard/src/components/VoiceStage/useBusinessDictation";
+import { HandsFree, PetVoiceSettings, petSource } from "./HandsFree";
+import { preferences } from "../../dashboard/src/components/VoiceStage/preferences";
 import { UpdateNotice } from "./UpdateNotice";
 import {
   ArrowUp,
@@ -9,6 +12,7 @@ import {
   ChevronDown,
   ChevronLeft,
   Copy,
+  Crop,
   ImagePlus,
   LoaderCircle,
   LogIn,
@@ -26,6 +30,7 @@ import {
 } from "lucide-react";
 import { api, isNative, native, type NativeEvent } from "./bridge";
 import { useChatScroll } from "./useChatScroll";
+import { completeVoiceTurn, type VoiceTurn } from "./voiceTurn";
 import {
   acceptsRoomEvent,
   asList,
@@ -49,6 +54,15 @@ import {
 } from "./core";
 import "./styles.css";
 import ApprovalCard from "./ApprovalCard";
+import { CapturePreview } from "./CapturePreview";
+import {
+  captureCopy,
+  captureLocale,
+  createCaptureSession,
+  decodeCaptureImage,
+  shouldDiscardCapture,
+  type CaptureIdentity,
+} from "./capture";
 import TeamSettings from "./TeamSettings";
 import ExpertPicker from "./ExpertPicker";
 import {
@@ -85,6 +99,7 @@ type Room = {
   conversationId: string;
   threadId?: string;
   messages: Message[];
+  voiceTurn?: VoiceTurn;
   draft: string;
   files: Attachment[];
   busy: boolean;
@@ -190,6 +205,7 @@ function InlineImage({
 }
 
 function MessageCard({
+  owner,
   message,
   agentId,
   onResend,
@@ -197,6 +213,7 @@ function MessageCard({
   onWithdraw,
   disabled,
 }: {
+  owner?: number;
   message: Message;
   agentId: string;
   onResend: () => void;
@@ -352,7 +369,10 @@ function MessageCard({
             title="朗读回答"
             aria-label="朗读回答"
             onClick={() =>
-              void native("speak", { text: plainSpeech(message.text) })
+              void native("speak", {
+                text: plainSpeech(message.text),
+                voice: preferences(owner).voice,
+              })
             }
           >
             <Volume2 size={14} />
@@ -385,8 +405,14 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [voice, setVoice] = useState(true);
   const [speaking, setSpeaking] = useState(false);
-  const [listening, setListening] = useState(false);
+  const [handsFree, setHandsFree] = useState(false);
+  const [systemListening, setListening] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [capturing, setCapturing] = useState(false);
+  const [capturePreview, setCapturePreview] = useState<{
+    source: string;
+    session: CaptureIdentity;
+  } | null>(null);
   const [notice, setNotice] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -394,6 +420,12 @@ function App() {
   const roomsRef = useRef(rooms);
   const activeRef = useRef(active);
   const voiceRef = useRef(voice);
+  const realtimeRef = useRef(false);
+  const voiceRequest = useRef<string>();
+  const toggleHandsFree = React.useCallback((enabled: boolean) => {
+    if (!enabled) voiceRequest.current = undefined;
+    setHandsFree(enabled);
+  }, []);
   const agentsRef = useRef(agents);
   const userRef = useRef<User>();
   const voiceDraft = useRef<{
@@ -422,6 +454,19 @@ function App() {
   agentsRef.current = agents;
   userRef.current = status.user;
   const room = rooms[active];
+  const dictation = useBusinessDictation(
+    JSON.stringify([
+      ownerKey,
+      active,
+      room.conversationId,
+      room.binding.agentId,
+    ]),
+    room.draft,
+    (draft) => updateRoom(active, { draft }),
+    () =>
+      setNotice("本机转写未连接，请检查麦克风权限或在功能与设置的转写与业务词中选择原版。"),
+  );
+  const listening = systemListening || dictation.recording;
   if (active !== "team") lastSoloBoardRef.current = active;
   const { spacerRef: replySpaceRef, prepareSend } = useChatScroll(
     scrollRef,
@@ -430,6 +475,9 @@ function App() {
     status.authenticated,
   );
   const board = boards.find((value) => value.id === active)!;
+  const voiceTurn = room.voiceTurn?.requestId === voiceRequest.current
+    ? room.voiceTurn
+    : undefined;
   const selectedTeam = teams.find((t) => t.agent_id === room.binding.agentId);
   const experts = agents.filter((a) => !a.is_team);
   const selectedResources = room.binding.knowledgeBases;
@@ -606,6 +654,7 @@ function App() {
       .map((value) => pendingApproval(value, item.binding.agentId))
       .filter((a): a is Approval => !!a);
     updateRoom(id, {
+      voiceTurn: undefined,
       messages: historyMessages(history, item.binding.agentId).map(
         (message) => ({
           ...message,
@@ -926,11 +975,17 @@ function App() {
         else void openSetting("logout");
         return;
       }
+      if (detail.type === "wakeStopped") {
+        setShowSettings(false);
+        return;
+      }
       if (detail.type === "authChanged") {
+        setShowSettings(false);
         teamRoomsRef.current = {};
         expertRoomsRef.current = {};
         teamsRef.current = [];
         setTeams([]);
+        setCapturePreview(null);
         void refresh();
         return;
       }
@@ -944,6 +999,7 @@ function App() {
         voiceDraft.current.owner = null;
         setListening(false);
         setSpeaking(false);
+        setCapturePreview(null);
         setLoading(false);
         setStatus((value) => ({
           ...value,
@@ -1008,6 +1064,7 @@ function App() {
                 : a,
             ),
             resumingId: undefined,
+            voiceTurn: value.voiceTurn && { ...value.voiceTurn, reply: null },
             error: detail.error || "与专家的连接已断开，请重试。",
           }));
         return;
@@ -1104,6 +1161,9 @@ function App() {
           return;
         updateRoom(id, {
           busy: false,
+          ...(current.voiceTurn && (frame.failed || frame.hitl_paused || current.stopping)
+            ? { voiceTurn: { ...current.voiceTurn, reply: null } }
+            : {}),
           awaitingApproval: frame.hitl_paused === true,
           activeTurnId: frame.hitl_paused ? current.activeTurnId : undefined,
           stopping: false,
@@ -1236,9 +1296,14 @@ function App() {
         }));
         return;
       }
-      const speakerId = String(
-        frame.speaker_agent_id ?? frame.agent_id ?? frame.agent ?? "",
-      );
+      if (
+        current.voiceTurn &&
+        id !== "team" &&
+        current.activeTurnId &&
+        frame.turn_id &&
+        frame.turn_id !== current.activeTurnId
+      )
+        return;
       const turnOwner = String(
         frame.turn_owner_agent_id ?? frame.agent_id ?? frame.agent ?? "",
       );
@@ -1300,14 +1365,38 @@ function App() {
           ),
           resumingId: undefined,
         }));
-      if (finished && voiceRef.current && activeRef.current === id) {
-        const last = current.messages
-          .filter((item) => item.role === "assistant" && item.text)
-          .at(-1);
-        if (last)
-          void native("speak", { text: plainSpeech(last.text) }).catch(
-            (error) => setNotice(errorText(error)),
-          );
+      const messages = consumeFrame(
+        current.messages,
+        frame,
+        (agentId) =>
+          speakerName(
+            agentId,
+            id === "team" ? current.binding.agentId : undefined,
+          ),
+        current.binding.agentId,
+      );
+      const completed = completeVoiceTurn(
+        current.voiceTurn,
+        messages,
+        frame,
+        current.binding.agentId,
+        id === "team"
+          ? team?.primary_agent_id || current.binding.agentId
+          : undefined,
+      );
+      // VoiceStage owns voice requests even if the user hangs up before done.
+      if (
+        completed !== current.voiceTurn &&
+        completed?.reply &&
+        !completed.viaVoice &&
+        voiceRef.current &&
+        !realtimeRef.current &&
+        activeRef.current === id
+      ) {
+        void native("speak", {
+          text: plainSpeech(completed.reply.text),
+          voice: preferences(userRef.current?.id).voice,
+        }).catch((error) => setNotice(errorText(error)));
       }
       updateRoom(id, (value) => ({
         ...value,
@@ -1328,16 +1417,8 @@ function App() {
                 : value.controlStatus,
             }
           : {}),
-        messages: consumeFrame(
-          value.messages,
-          frame,
-          (agentId) =>
-            speakerName(
-              agentId,
-              id === "team" ? value.binding.agentId : undefined,
-            ),
-          value.binding.agentId,
-        ),
+        messages,
+        voiceTurn: completed,
       }));
       if (finished || frame.type === "error")
         void native("petState", {
@@ -1359,6 +1440,7 @@ function App() {
     queued?: QueuedInput,
     delivery: "follow_up" | "steer" = "follow_up",
     id: BoardId = active,
+    viaVoice = false,
   ) {
     const current = roomsRef.current[id];
     const request = queued || {
@@ -1454,6 +1536,7 @@ function App() {
     updateRoom(id, (value) => ({
       ...value,
       messages: [...value.messages, message],
+      voiceTurn: { requestId: request.id, viaVoice },
       ...(!queued ? { draft: "", files: [] } : {}),
       queue: value.queue.filter((item) => item.id !== request.id),
       busy: true,
@@ -1492,6 +1575,7 @@ function App() {
         updateRoom(id, (value) => ({
           ...value,
           busy: steering && value.busy,
+          voiceTurn: value.voiceTurn?.requestId === request.id ? undefined : value.voiceTurn,
           queuePaused: true,
           error: errorText(error),
           draft: value.draft || request.text,
@@ -1594,6 +1678,7 @@ function App() {
     updateRoom(active, (value) => ({
       ...value,
       stopping: true,
+      voiceTurn: undefined,
       queuePaused: true,
       cancelVersion: (value.cancelVersion || 0) + 1,
       resumingId: undefined,
@@ -1784,7 +1869,66 @@ function App() {
     }
   }
 
+  function captureIdentity(): CaptureIdentity {
+    return {
+      owner: ownerRef.current,
+      board: activeRef.current,
+      conversationId: roomsRef.current[activeRef.current].conversationId,
+      agentId: roomsRef.current[activeRef.current].binding.agentId,
+    };
+  }
+
+  async function startRegionCapture() {
+    const copy = captureCopy(captureLocale());
+    if (!isNative()) {
+      setNotice(copy.needNative);
+      return;
+    }
+    if (!status.authenticated || !room.binding.agentId) {
+      setNotice("请先登录并选择当前板块的专家。");
+      return;
+    }
+    if (uploading || capturing || capturePreview) return;
+    const session = createCaptureSession(captureIdentity());
+    setCapturing(true);
+    setNotice("");
+    try {
+      const result = await native<{
+        cancelled?: boolean;
+        mimeType?: string;
+        base64?: string;
+      }>("captureRegion");
+      if (shouldDiscardCapture(session, captureIdentity())) return;
+      if (result.cancelled || !result.base64 || !result.mimeType) return;
+      setCapturePreview({
+        source: decodeCaptureImage(result.base64, result.mimeType),
+        session,
+      });
+    } catch (error) {
+      setNotice(errorText(error) || copy.failed);
+    } finally {
+      setCapturing(false);
+    }
+  }
+
   async function toggleMic() {
+    if (dictation.recording) return dictation.stop();
+    if (
+      !systemListening &&
+      status.user?.id &&
+      window.webkit?.messageHandlers?.companion &&
+      preferences(status.user.id).engine !== "legacy"
+    ) {
+      setNotice("");
+      await native("stopSpeaking");
+      return dictation.start(
+        petSource(
+          status.user.id,
+          agents.find((a) => a.id === room.binding.agentId)?.name ?? "",
+          board.name,
+        ),
+      );
+    }
     if (listening) {
       await native("stopListening");
       setListening(false);
@@ -1825,6 +1969,7 @@ function App() {
       binding,
       conversationId: crypto.randomUUID(),
       threadId: undefined,
+      voiceTurn: undefined,
       messages: [],
       files: [],
       error: undefined,
@@ -1908,6 +2053,24 @@ function App() {
   useEffect(() => {
     if (!status.authenticated) setShowSettings(false);
   }, [status.authenticated]);
+  useEffect(() => {
+    if (!capturePreview) return;
+    if (
+      shouldDiscardCapture(capturePreview.session, {
+        owner: ownerKey,
+        board: active,
+        conversationId: room.conversationId,
+        agentId: room.binding.agentId,
+      })
+    )
+      setCapturePreview(null);
+  }, [
+    capturePreview,
+    ownerKey,
+    active,
+    room.conversationId,
+    room.binding.agentId,
+  ]);
 
   function chooseBoard(id: BoardId) {
     if (listening) {
@@ -2003,6 +2166,7 @@ function App() {
             title={showSettings ? "返回聊天" : "功能与设置"}
             onClick={() => {
               if (!showSettings && listening) {
+                dictation.cancel();
                 void native("stopListening");
                 setListening(false);
               }
@@ -2053,6 +2217,9 @@ function App() {
         </div>
         {status.authenticated && status.companionAllowed !== false && (
           <>
+            {showSettings && status.user?.id && (
+              <PetVoiceSettings key={ownerKey} owner={status.user.id} />
+            )}
             <nav className="boards" aria-label="选择问答板块">
               {boards
                 .filter((item) => item.id === "knowledge" || item.id === "team")
@@ -2190,6 +2357,7 @@ function App() {
           >
             {room.messages.map((message) => (
               <MessageCard
+                owner={status.user?.id}
                 key={message.id}
                 message={message}
                 agentId={room.binding.agentId}
@@ -2370,12 +2538,88 @@ function App() {
               )}
             </button>
             <button
+              aria-label={captureCopy(captureLocale()).button}
+              title={captureCopy(captureLocale()).button}
+              disabled={
+                !status.authenticated ||
+                status.companionAllowed === false ||
+                uploading ||
+                capturing ||
+                !!capturePreview ||
+                room.files.length >= 4
+              }
+              onClick={() => void startRegionCapture()}
+            >
+              {capturing ? (
+                <LoaderCircle size={18} className="spin" />
+              ) : (
+                <Crop size={18} />
+              )}
+            </button>
+            <HandsFree
+              topic={board.name}
+              owner={status.user?.id ?? 0}
+              key={JSON.stringify([
+                ownerKey,
+                active,
+                room.conversationId,
+                room.binding.agentId,
+              ])}
+              disabled={
+                !status.authenticated ||
+                status.companionAllowed === false ||
+                !room.binding.agentId ||
+                showSettings ||
+                listening ||
+                capturing ||
+                !!capturePreview ||
+                uploading ||
+                !!room.files.length ||
+                !!room.draft ||
+                !!room.awaitingApproval ||
+                room.approvals.some(
+                  (a) => a.status === "pending" || a.status === "submitting",
+                ) ||
+                loading
+              }
+              blocked={
+                !!switchingLocked ||
+                !!room.awaitingApproval ||
+                (active === "team" &&
+                  !!voiceTurn &&
+                  voiceTurn.reply === undefined)
+              }
+              speaking={speaking}
+              onChange={toggleHandsFree}
+              onRealtime={(active) => { realtimeRef.current = active; }}
+              expert={
+                agents.find((item) => item.id === room.binding.agentId)?.name ||
+                selectedTeam?.name ||
+                "小通"
+              }
+              readAloud={voice}
+              onSound={setVoice}
+              reply={voiceTurn?.reply?.text}
+              replyId={voiceTurn?.reply?.id}
+              onSpeak={(text) => {
+                void native("speak", { text: plainSpeech(text), voice: 0 })
+                  .catch((error) => setNotice(errorText(error)));
+              }}
+              onSend={(text) => {
+                const id = crypto.randomUUID();
+                voiceRequest.current = id;
+                void send({ id, text, files: [] }, "follow_up", active, true);
+              }}
+            />
+            <button
               aria-label={listening ? "结束语音输入" : "开始语音输入"}
               title={listening ? "结束录音，文字保留在输入框" : "语音输入"}
               aria-pressed={listening}
               className={listening ? "recording" : ""}
               disabled={
-                !status.authenticated || status.companionAllowed === false
+                handsFree ||
+                !status.authenticated ||
+                status.companionAllowed === false
               }
               onClick={() =>
                 void toggleMic().catch((e) => setNotice(errorText(e)))
@@ -2395,6 +2639,8 @@ function App() {
             <span>
               {listening
                 ? "正在聆听 · 再次点击结束"
+                : capturing
+                ? captureCopy(captureLocale()).capturing
                 : uploading
                 ? "正在上传图片…"
                 : ""}
@@ -2470,6 +2716,18 @@ function App() {
           }}
         />
       </section>
+      {capturePreview && (
+        <CapturePreview
+          source={capturePreview.source}
+          onCancel={() => setCapturePreview(null)}
+          onConfirm={(file) => {
+            const session = capturePreview.session;
+            setCapturePreview(null);
+            if (shouldDiscardCapture(session, captureIdentity())) return;
+            void addFiles([file]);
+          }}
+        />
+      )}
     </main>
   );
 }

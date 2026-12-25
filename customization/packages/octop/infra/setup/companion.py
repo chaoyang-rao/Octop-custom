@@ -13,6 +13,7 @@ import subprocess
 import sys
 import uuid
 import zipfile
+from os import getenv
 from pathlib import Path
 from typing import Any, Literal
 
@@ -66,6 +67,49 @@ def installed_version(path: Path) -> tuple[int, ...] | None:
         return tuple(int(part) for part in value["CFBundleShortVersionString"].split("."))
     except (ValueError, KeyError, plistlib.InvalidFileException):
         return None
+
+
+def _open_trial(app: Path, action: Literal["open", "size"]) -> dict[str, Any]:
+    """The private desktop build always opens its own signed sibling, never a public updater."""
+    try:
+        if (
+            not app.is_absolute()
+            or app.name != "哆啦 个人体验版.app"
+            or app.resolve(strict=True) != app
+        ):
+            raise ValueError
+        info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+        if (
+            info.get("CFBundleIdentifier") != "com.chaoyangrao.octop.companion.trial1225"
+            or info.get("OctopPersonalTrial") is not True
+        ):
+            raise ValueError
+        subprocess.run(
+            ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+        subprocess.run(
+            ["/usr/bin/open", "-a", str(app), "octop-companion-trial1225://" + action],
+            check=True,
+            capture_output=True,
+            timeout=15,
+        )
+        return {
+            "opened": True,
+            "installed": False,
+            "update_pending": False,
+            "version": info["CFBundleShortVersionString"],
+        }
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        plistlib.InvalidFileException,
+        subprocess.SubprocessError,
+    ) as exc:
+        raise OctopError.localized(ErrorCode.COMPANION_INSTALL_FAILED) from exc
 
 
 class CompanionLauncher:
@@ -212,6 +256,9 @@ class CompanionLauncher:
                 raise OctopError.localized(ErrorCode.COMPANION_ACCESS_DENIED)
             client = client_for(self.server)
             assert client is not None
+            trial = getenv("OCTOP_PERSONAL_TRIAL_PET")
+            if trial:
+                return await asyncio.to_thread(_open_trial, Path(trial), action)
             state = await asyncio.to_thread(client._state, user.id)
             metadata = CompanionInstaller.model_validate(
                 await client._remote(
