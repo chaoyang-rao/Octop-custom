@@ -178,3 +178,24 @@ async def test_group_context_uses_anonymous_labels_instead_of_raw_ids() -> None:
     assert "[群成员2] 你怎么看？" in content
     assert "1468FCD" not in content
     assert "BD552189" not in content
+
+
+@pytest.mark.asyncio
+async def test_group_message_without_group_context_prefixes_verified_sender_name() -> None:
+    group_msg = InboundMessage(
+        channel_id="feishu-1",
+        channel_type="feishu",
+        channel_subject=ChannelSubject(subject_id="oc_group_1", chat_type="group"),
+        content=[TextContent(text="帮我看下本周数据")],
+        metadata={"chat_type": "group", "sender_name": "Alice"},
+    )
+    assert await build_content_from_message(group_msg, locale="zh") == "[Alice] 帮我看下本周数据"
+
+    dm_msg = InboundMessage(
+        channel_id="feishu-1",
+        channel_type="feishu",
+        channel_subject=ChannelSubject(subject_id="ou_1", chat_type="direct"),
+        content=[TextContent(text="你好")],
+        metadata={"chat_type": "p2p", "sender_name": "Alice"},
+    )
+    assert await build_content_from_message(dm_msg, locale="zh") == "你好"

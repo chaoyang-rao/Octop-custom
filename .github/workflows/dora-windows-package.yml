@@ -36,6 +36,8 @@ jobs:
           python-version: "3.12"
           enable-cache: false
       - run: |
+          npm ci --prefix dashboard
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm ci --prefix desktop-companion
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm ci --prefix desktop-companion/windows

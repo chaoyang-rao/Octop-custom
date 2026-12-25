@@ -105,11 +105,17 @@ class EnterpriseProfile(BaseModel):
 class FeishuSender(BaseModel):
     union_id: str = Field(min_length=1, max_length=128, description="Feishu event sender Union ID.")
     tenant_key: str = Field(min_length=1, max_length=128, description="Feishu event sender tenant.")
+    allow_tenant_member: bool = Field(
+        default=False,
+        description="When true (Feishu group colleague mode), also admit other active employees verified in the same company tenant.",
+    )
 
 
 class FeishuSenderVerification(BaseModel):
     verified: bool
     subject: str
+    is_owner: bool | None = None
+    sender_name: str | None = None
 
 
 class CompanyDevice(BaseModel):
@@ -359,6 +365,7 @@ async def revoke_session(
 @router.post(
     "/enterprise/im/feishu/verify",
     response_model=FeishuSenderVerification,
+    response_model_exclude_none=True,
     summary="Verify a Feishu sender against this company device owner",
     description="Requires a live identity-only enterprise device grant. Does not grant permissions or bind another member.",
 )
@@ -375,6 +382,7 @@ async def verify_feishu_sender(
         extract_raw_token(authorization=authorization) or "",
         body.union_id,
         body.tenant_key,
+        allow_tenant_member=body.allow_tenant_member,
     )
 
 

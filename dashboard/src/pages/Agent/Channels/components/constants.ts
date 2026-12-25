@@ -299,6 +299,12 @@ export const CHANNEL_FIELDS: Partial<Record<ChannelKey, ChannelField[]>> = {
       label: "Verification Token",
       type: "password",
     },
+    {
+      name: "group_colleague_mode",
+      label: "channels.feishuGroupColleagueMode",
+      type: "switch",
+      helpKey: "channels.feishuGroupColleagueModeHelp",
+    },
   ],
   dingtalk: [
     {

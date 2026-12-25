@@ -1,6 +1,13 @@
 import { request } from "../request";
 
-export type MemoryScope = "auto" | "user" | "project" | "expert" | "session";
+export type MemoryScope =
+  | "auto"
+  | "user"
+  | "project"
+  | "expert"
+  | "session"
+  | "group"
+  | "team";
 export interface ScopedMemorySource {
   thread_id: string;
   agent_id: string;

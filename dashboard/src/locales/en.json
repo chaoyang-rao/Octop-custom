@@ -3706,7 +3706,9 @@
     "feishuCopyFailed": "Could not copy. Use Open authorization page to continue.",
     "feishuResultMissing": "The flow ended without complete credentials. Check whether the app was created in the developer console before retrying or entering credentials manually.",
     "feishuFlowStopped": "The creation flow stopped. Generate a new QR code.",
-    "feishuPollUnavailable": "Cannot read the creation result yet; retrying. You can continue on the authorization page. Check this computer’s network."
+    "feishuPollUnavailable": "Cannot read the creation result yet; retrying. You can continue on the authorization page. Check this computer’s network.",
+    "feishuGroupColleagueMode": "Group AI colleague mode",
+    "feishuGroupColleagueModeHelp": "Allow verified employees from the same company Feishu tenant to @mention this bot in group chats, sharing group and team memory while keeping private personal memory isolated."
   },
   "tokenUsage": {
     "title": "Token Usage Analytics",
@@ -8989,7 +8991,9 @@
       "user": "User preferences: your experts",
       "project": "Project: conversations in this project",
       "expert": "Expert: this expert only",
-      "session": "Session: temporary information"
+      "session": "Session: temporary information",
+      "group": "Group: shared in this Feishu group",
+      "team": "Team: shared across groups for this AI colleague"
     },
     "search": "Search memories",
     "includeOld": "Show replaced or retired memories",

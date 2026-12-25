@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from octop.api.deps import current_user, get_server, require_permission
 
-Scope = Literal["auto", "user", "project", "expert", "session"]
+Scope = Literal["auto", "user", "project", "expert", "session", "group", "team"]
 router = APIRouter(dependencies=[Depends(require_permission("memory"))])
 _BASE = "/agents/{agent_id}/threads/{thread_id}/memory"
 

@@ -3706,7 +3706,9 @@
     "feishuCopyFailed": "复制未成功，请点击“打开飞书授权页”继续。",
     "feishuResultMissing": "创建流程已结束，但未收到完整凭证。请先在飞书开放平台确认应用是否已创建，再决定重试或手动填写。",
     "feishuFlowStopped": "创建流程已停止，请重新生成二维码。",
-    "feishuPollUnavailable": "暂时无法读取创建结果，正在重试。可打开授权页继续；请检查电脑端网络。"
+    "feishuPollUnavailable": "暂时无法读取创建结果，正在重试。可打开授权页继续；请检查电脑端网络。",
+    "feishuGroupColleagueMode": "群聊 AI 同事模式",
+    "feishuGroupColleagueModeHelp": "开启后，同企业已登录飞书的同事可在群里 @ 该机器人协作，默认仅在被 @ 时回复并启用群记忆与团队记忆，同时隔离你的个人私密记忆。"
   },
   "tokenUsage": {
     "title": "Token 消耗统计",
@@ -8989,7 +8991,9 @@
       "user": "用户偏好：自己的专家共用",
       "project": "项目共享：同项目会话共用",
       "expert": "专家经验：仅当前专家",
-      "session": "当前会话：临时信息"
+      "session": "当前会话：临时信息",
+      "group": "群共享：当前飞书群内共用",
+      "team": "团队共享：该 AI 同事跨群共用"
     },
     "search": "搜索记忆",
     "includeOld": "显示已替换或停用的记忆",
