@@ -27,6 +27,7 @@ def main() -> None:
     parser.add_argument("--personal-trial", action="store_true",help="Isolate storage, disable URL takeover and omit the update channel")
     parser.add_argument("--skip-web", action="store_true")
     parser.add_argument("--engine-dir", type=Path, default=ROOT / "build/engine")
+    parser.add_argument("--reader-dir", type=Path, default=None)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist")
     args = parser.parse_args()
     args.output_dir = args.output_dir.resolve()
@@ -96,6 +97,11 @@ def main() -> None:
     shutil.copytree(args.engine_dir, resources / "Engine")
     if (build / "voice-macos").is_dir():
         shutil.copytree(build / "voice-macos", resources / "voice")
+    if args.reader_dir is not None and args.reader_dir.is_dir():
+        for subdir in ("Helpers", "Frameworks", "Resources"):
+            src_sub = args.reader_dir / subdir
+            if src_sub.is_dir():
+                shutil.copytree(src_sub, contents / subdir, dirs_exist_ok=True)
     shutil.copy2(ROOT / "scripts/engine_entry.py", resources / "engine_entry.py")
     shutil.copy2(ROOT / "HELP.html", resources / "HELP.html")
     shutil.copy2(ROOT / "macos/KuroCat/LICENSE", resources / "KuroCat-LICENSE.txt")

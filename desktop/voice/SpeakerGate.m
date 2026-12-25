@@ -34,6 +34,22 @@ typedef NS_ENUM(NSInteger, SpeakerGateState) {
     SpeakerGateRejected = 3,
 };
 
+static NSString *ensureSpeakerStateDir(void) {
+    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@".octop-assistant-trial-1225"];
+    (void)mkdir(dir.fileSystemRepresentation, 0700);
+    return dir;
+}
+
+static BOOL isDesktopSpeakerBundle(NSString *bundle) {
+    return [bundle isEqual:@"com.chaoyangrao.octopcustom"] ||
+           [bundle isEqual:@"com.chaoyangrao.octopcustom.assistanttrial1225"];
+}
+
+static BOOL isCompanionSpeakerBundle(NSString *bundle) {
+    return [bundle isEqual:@"com.chaoyangrao.octop.companion"] ||
+           [bundle isEqual:@"com.chaoyangrao.octop.companion.trial1225"];
+}
+
 static NSString *speakerProfilePath(NSNumber *owner) {
     NSString *name = [NSString stringWithFormat:@".octop-assistant-trial-1225/speaker-%@.json", owner];
     return [NSHomeDirectory() stringByAppendingPathComponent:name];
@@ -108,7 +124,7 @@ static BOOL writeSpeakerProfile(NSNumber *owner, NSDictionary *profile) {
     NSData *data = [NSJSONSerialization dataWithJSONObject:profile options:0 error:nil];
     if (!data || data.length == 0 || data.length > kMaxProfileBytes) return NO;
     NSString *path = speakerProfilePath(owner);
-    NSString *dirPath = path.stringByDeletingLastPathComponent;
+    NSString *dirPath = ensureSpeakerStateDir();
     int dir = open(dirPath.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
     if (dir < 0) return NO;
     NSString *tmpName = [NSString stringWithFormat:@".speaker-%@.%d.%@.tmp",
@@ -142,7 +158,7 @@ static BOOL deleteSpeakerProfile(NSNumber *owner) {
 
 // Metadata-only local diagnostic log (0600, bounded, O_NOFOLLOW). Never logs audio, text or IDs.
 static void logSpeakerDecision(NSString *action, float score, int32_t samples, float threshold) {
-    BOOL pet = [NSBundle.mainBundle.bundleIdentifier isEqual:@"com.chaoyangrao.octop.companion.trial1225"];
+    BOOL pet = isCompanionSpeakerBundle(NSBundle.mainBundle.bundleIdentifier);
     NSDictionary *row = @{
         @"time": @((long long)NSDate.date.timeIntervalSince1970),
         @"client": pet ? @"dora" : @"octop",
@@ -154,7 +170,7 @@ static void logSpeakerDecision(NSString *action, float score, int32_t samples, f
     NSMutableData *line = [[NSJSONSerialization dataWithJSONObject:row options:0 error:nil] mutableCopy];
     if (!line) return;
     [line appendBytes:"\n" length:1];
-    NSString *dirPath = [NSHomeDirectory() stringByAppendingPathComponent:@".octop-assistant-trial-1225"];
+    NSString *dirPath = ensureSpeakerStateDir();
     int dir = open(dirPath.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
     if (dir < 0) return;
     int fd = openat(dir, "speaker-gate.jsonl", O_CREAT | O_WRONLY | O_APPEND | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
@@ -960,9 +976,9 @@ static NSString *encodeFloatAsPCM16Base64(const float *samples, int32_t count, i
 
 void OctopSpeakerAttach(WKWebView *web, NSURL *origin) {
     NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
-    BOOL main = [bundle isEqual:@"com.chaoyangrao.octopcustom.assistanttrial1225"] &&
+    BOOL main = isDesktopSpeakerBundle(bundle) &&
         [origin.host isEqual:@"127.0.0.1"] && [origin.scheme isEqual:@"http"];
-    BOOL pet = [bundle isEqual:@"com.chaoyangrao.octop.companion.trial1225"] && origin.isFileURL;
+    BOOL pet = isCompanionSpeakerBundle(bundle) && origin.isFileURL;
     if (!main && !pet) return;
     WKUserContentController *controller = web.configuration.userContentController;
     OctopSpeakerHandler *handler = [OctopSpeakerHandler new];

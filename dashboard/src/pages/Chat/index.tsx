@@ -2040,7 +2040,7 @@ function ChatPageInner() {
               ref={chatInputRef}
               onSend={wrappedHandleSend}
               wakeContext={
-                import.meta.env.VITE_OCTOP_PERSONAL_TRIAL === "1" &&
+                import.meta.env.VITE_OCTOP_PERSONAL_TRIAL !== "0" &&
                 user &&
                 resolvedAgentId &&
                 !isMobile

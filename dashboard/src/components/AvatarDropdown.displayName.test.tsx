@@ -205,7 +205,25 @@ describe("personal trial voice settings", () => {
       }
     },
   );
-  it("hides personal voice access in the standard build", async () => {
+  it("exposes voice settings by default when the native bridge is available", async () => {
+    const postMessage = vi
+      .fn()
+      .mockResolvedValue({ configured: true, voice: "Maia", spent: 0 });
+    vi.stubGlobal("webkit", {
+      messageHandlers: { octopRealtime: { postMessage } },
+    });
+    try {
+      const view = userEvent.setup();
+      render(<AvatarDropdown user={user} placement="sidebar" />);
+      await view.click(screen.getByRole("button", { name: /Ada/ }));
+      expect(
+        screen.getByRole("button", { name: "account.voiceSettings" }),
+      ).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("hides personal voice access when explicitly disabled", async () => {
     vi.stubEnv("VITE_OCTOP_PERSONAL_TRIAL", "0");
     vi.stubGlobal("webkit", {
       messageHandlers: { octopRealtime: { postMessage: vi.fn() } },

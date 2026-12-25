@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261225.1"
+        default: "custom-1.0.3b3-20261226.1"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261225.1' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261226.1' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -376,6 +376,20 @@ jobs:
       - name: Stamp the pinned enterprise desktop updater
         run: python scripts/custom/client_update_package.py stamp --version "$CUSTOM_VERSION" --authority "$ENTERPRISE_AUTHORITY_URL"
 
+      - name: Cache Apple Silicon native voice models
+        if: matrix.plat == 'darwin-arm64'
+        continue-on-error: true
+        uses: actions/cache@v5
+        with:
+          path: .cache/voice-reader
+          key: octop-voice-reader-v1
+
+      - name: Build Apple Silicon native voice stack (Qwen realtime, SpeakerID, X-ASR, local TTS)
+        if: matrix.plat == 'darwin-arm64'
+        run: |
+          rm -rf dist/reader-bundle
+          python desktop/voice/build_reader.py --cache .cache/voice-reader --output dist/reader-bundle
+
       - name: Package the custom desktop client with the customized runtime
         working-directory: desktop/src
         run: >-
@@ -383,6 +397,7 @@ jobs:
           ARCH=${{ matrix.arch }}
           VERSION=${{ env.CUSTOM_VERSION }}
           PORTABLE_ZIP=../../dist/Octop-portable-${{ matrix.plat }}-${{ env.CUSTOM_VERSION }}.zip
+          ${{ matrix.plat == 'darwin-arm64' && 'READER_BUNDLE=../../dist/reader-bundle' || '' }}
 
       - name: Archive the verified native update payload
         run: python scripts/custom/client_update_package.py archive --platform "${{ matrix.plat }}" --version "$CUSTOM_VERSION"
@@ -407,6 +422,11 @@ jobs:
               info = plistlib.loads(Path("desktop/src/bin/OctopCustom.app/Contents/Info.plist").read_bytes())
               assert info["CFBundleIdentifier"] == "com.chaoyangrao.octopcustom"
               assert info.get("NSMicrophoneUsageDescription") and info.get("NSSpeechRecognitionUsageDescription")
+              if os.environ["CUSTOM_PLATFORM"] == "darwin-arm64":
+                  contents = Path("desktop/src/bin/OctopCustom.app/Contents")
+                  assert (contents / "Helpers/OctopReader").is_file()
+                  assert (contents / "Frameworks/libOctopASR.dylib").is_file()
+                  assert (contents / "Resources/SpeakerID/speaker.onnx").is_file()
           else:
               assert package.read_bytes()[:2] == b"MZ", "Windows installer is not a PE file"
           shutil.copy2(package, Path("dist") / name)
@@ -512,11 +532,11 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 122501
+          Octop Custom 122601 / 哆啦 0.10.30
 
-          - 新增飞书「群聊 AI 同事模式」：在飞书渠道显式开启后，支持同企业已登录飞书的同事在群聊中 @机器人协作并复用已授权的企业 MCP 与飞书连接器；默认仅被 @ 时回复并带入发言人与近期群上下文，私聊仍严格仅限 owner 本人。
-          - 新增群聊与团队双层共享记忆（`group` / `team`），按飞书群隔离项目上下文并支持跨群沉淀团队记忆，同时彻底隔离 owner 的个人与旧版记忆。
-          - 合并 122401 与 1225 批量优化（会议待办/知识库检索优化、团队附件与助手增强、企业 MCP 域名回退等），并修复三端构建测试与伴侣端依赖检查问题。
+          - 完整语音能力正式上线：桌面端与哆啦桌宠正式开放「语音对话」入口、内置离线 Vosk 语音识别，并在 Apple Silicon Mac 正式版集成千问实时语音（56 音色与连续对话）、本地声纹识别（只听我的声音）、X-ASR 中英混合识别与本地 Kokoro/MeloTTS 朗读，Windows 桌宠同步内置离线 Vosk 唤醒。
+          - 保留 122501 的飞书「群聊 AI 同事模式」MVP 与双层团队共享记忆（`group` / `team`）。
+          - 优化阿里云 OSS 镜像发布：优先上传增量更新包，支持已存在对象校验跳过与断点续传重试。
 
           EOF
             gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft --prerelease --title "Octop Custom $RELEASE_TAG" --notes-file release-notes.md

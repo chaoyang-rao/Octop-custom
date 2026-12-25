@@ -367,7 +367,7 @@ export function VoiceSettingsPanel() {
 
   return (
     <>
-      {import.meta.env.VITE_OCTOP_PERSONAL_TRIAL === "1" && owner && (
+      {import.meta.env.VITE_OCTOP_PERSONAL_TRIAL !== "0" && owner && (
         <LocalOptions owner={owner} />
       )}
       <p className={styles.intro}>{t("voice.description")}</p>

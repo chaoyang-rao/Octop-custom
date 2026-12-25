@@ -530,7 +530,7 @@ export default function Sidebar({
   ]);
 
   const personalVoice =
-    import.meta.env.VITE_OCTOP_PERSONAL_TRIAL === "1" && !isMobile;
+    import.meta.env.VITE_OCTOP_PERSONAL_TRIAL !== "0" && !isMobile;
   const brandInner = (
     <>
       <img

@@ -143,8 +143,7 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKS
         chatWindow.contentView = chatMaterial(content:chatView)
         let web = resources.appendingPathComponent("web")
         let index = web.appendingPathComponent("index.html")
-        if Bundle.main.object(forInfoDictionaryKey: "OctopPersonalTrial") as? Bool == true,
-           let lib = Bundle.main.privateFrameworksURL?.appendingPathComponent("libOctopASR.dylib"),
+        if let lib = Bundle.main.privateFrameworksURL?.appendingPathComponent("libOctopASR.dylib"),
            let module = dlopen(lib.path, RTLD_NOW | RTLD_LOCAL),
            let entry = dlsym(module, "OctopQwenAttach") {
             typealias Attach = @convention(c) (WKWebView, NSURL) -> Void

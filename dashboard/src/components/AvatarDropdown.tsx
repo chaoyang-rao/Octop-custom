@@ -110,7 +110,7 @@ export default function AvatarDropdown({
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const trialVoice =
-    import.meta.env.VITE_OCTOP_PERSONAL_TRIAL === "1" &&
+    import.meta.env.VITE_OCTOP_PERSONAL_TRIAL !== "0" &&
     !isMobile &&
     !!user &&
     supportsQwen();

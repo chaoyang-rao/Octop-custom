@@ -776,7 +776,7 @@ export default function SessionList({
             src={isDark ? "/logo_mark_white.png" : "/logo_mark_dark.png"}
             alt="Octop"
           />
-          {import.meta.env.VITE_OCTOP_PERSONAL_TRIAL === "1" && railOpen && (
+          {import.meta.env.VITE_OCTOP_PERSONAL_TRIAL !== "0" && railOpen && (
             <div className={styles.sessionVoice}>
               <ChatWake />
             </div>

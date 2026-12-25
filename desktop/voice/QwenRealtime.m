@@ -39,8 +39,21 @@ static BOOL validConfig(NSString *workspace, NSString *key) {
         [key rangeOfString:@"\\A[!-~]{12,512}\\z" options:NSRegularExpressionSearch].location!=NSNotFound;
 }
 
+static NSString *ensureVoiceStateDir(void) {
+    NSString *dir=[NSHomeDirectory() stringByAppendingPathComponent:@".octop-assistant-trial-1225"];
+    (void)mkdir(dir.fileSystemRepresentation,0700);
+    return dir;
+}
+static BOOL isDesktopVoiceBundle(NSString *bundle) {
+    return [bundle isEqual:@"com.chaoyangrao.octopcustom"] ||
+           [bundle isEqual:@"com.chaoyangrao.octopcustom.assistanttrial1225"];
+}
+static BOOL isCompanionVoiceBundle(NSString *bundle) {
+    return [bundle isEqual:@"com.chaoyangrao.octop.companion"] ||
+           [bundle isEqual:@"com.chaoyangrao.octop.companion.trial1225"];
+}
 // Preferences are not secrets. Do not rewrite a Keychain item (or its ACL)
-// whenever the user changes a voice in either of the two trial applications.
+// whenever the user changes a voice between Octop and Dora.
 static NSString *voicePath(NSNumber *owner) {
     NSString *name=[NSString stringWithFormat:@".octop-assistant-trial-1225/qwen-%@.voice",owner];
     return [NSHomeDirectory() stringByAppendingPathComponent:name];
@@ -70,6 +83,7 @@ static NSString *currentVoice(NSNumber *owner, NSDictionary *config) {
     return knownVoice(config[@"voice"]) ? config[@"voice"] : @"Maia";
 }
 static BOOL saveVoice(NSNumber *owner, NSString *voice) {
+    (void)ensureVoiceStateDir();
     return knownVoice(voice) && [voice writeToFile:voicePath(owner) atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
@@ -88,8 +102,8 @@ static double monthly(NSNumber *owner, double fee) {
     format.locale=[NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
     format.timeZone=[NSTimeZone timeZoneWithName:@"Asia/Shanghai"];
     format.dateFormat=@"yyyyMM";
-    NSString *name=[NSString stringWithFormat:@".octop-assistant-trial-1225/qwen-%@-%@.usage",owner,[format stringFromDate:NSDate.date]];
-    NSString *file=[NSHomeDirectory() stringByAppendingPathComponent:name];
+    NSString *dir=ensureVoiceStateDir();
+    NSString *file=[dir stringByAppendingPathComponent:[NSString stringWithFormat:@"qwen-%@-%@.usage",owner,[format stringFromDate:NSDate.date]]];
     int fd=open(file.fileSystemRepresentation,O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
     if (fd<0) return -1;
     double total=0;
@@ -174,13 +188,13 @@ static void appendDiagnostic(NSString *directory, NSData *line) {
 static BOOL diagnostic(NSString *phase, NSString *reason, NSNumber *attempt,
                        NSInteger http, NSInteger ws, NSInteger code) {
     if (!validDiagnostic(phase,reason,attempt)) return NO;
-    BOOL pet=[NSBundle.mainBundle.bundleIdentifier isEqual:@"com.chaoyangrao.octop.companion.trial1225"];
+    BOOL pet=isCompanionVoiceBundle(NSBundle.mainBundle.bundleIdentifier);
     NSDictionary *row=@{@"time":@((long long)NSDate.date.timeIntervalSince1970),
                         @"client":pet?@"dora":@"octop", @"phase":phase, @"reason":reason,
                         @"attempt":@(attempt.integerValue), @"http":@(http), @"ws":@(ws), @"code":@(code)};
     NSMutableData *data=[[NSJSONSerialization dataWithJSONObject:row options:0 error:nil] mutableCopy];
     [data appendBytes:"\n" length:1];
-    appendDiagnostic([NSHomeDirectory() stringByAppendingPathComponent:@".octop-assistant-trial-1225"],data);
+    appendDiagnostic(ensureVoiceStateDir(),data);
     return YES;
 }
 
@@ -388,9 +402,9 @@ static BOOL diagnostic(NSString *phase, NSString *reason, NSNumber *attempt,
 
 void OctopQwenAttach(WKWebView *web, NSURL *origin) {
     NSString *bundle=NSBundle.mainBundle.bundleIdentifier;
-    BOOL main=[bundle isEqual:@"com.chaoyangrao.octopcustom.assistanttrial1225"] &&
+    BOOL main=isDesktopVoiceBundle(bundle) &&
         [origin.host isEqual:@"127.0.0.1"] && [origin.scheme isEqual:@"http"];
-    BOOL pet=[bundle isEqual:@"com.chaoyangrao.octop.companion.trial1225"] && origin.isFileURL;
+    BOOL pet=isCompanionVoiceBundle(bundle) && origin.isFileURL;
     if (!main && !pet) return;
     WKUserContentController *controller=web.configuration.userContentController;
     QwenConnection *handler=[QwenConnection new];
