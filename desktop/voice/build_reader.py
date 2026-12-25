@@ -138,6 +138,8 @@ def build(cache: Path, folder: Path) -> None:
             "-framework",
             "AppKit",
             "-framework",
+            "AVFoundation",
+            "-framework",
             "Security",
             str(Path(__file__).with_name("Transcriber.m")),
             str(Path(__file__).with_name("QwenRealtime.m")),
