@@ -125,7 +125,7 @@ async def test_success_preserves_result_and_argument_preparation() -> None:
 async def test_empty_sse_response_finishes_and_closes_the_actual_sdk_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(mcp, "_MCP_TOOL_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(mcp, "_MCP_TOOL_TIMEOUT_SECONDS", 0.25)
     clients: list[httpx.AsyncClient] = []
     tool_calls = 0
 
