@@ -505,9 +505,19 @@ export default function ToolsPanel({
                           {tool.label}
                         </div>
                         {tool.available === false ? (
-                          <Tooltip title={t("toolSettings.unavailableHint")}>
+                          <Tooltip
+                            title={t(
+                              tool.name === "acp_runner"
+                                ? "toolSettings.acpDelegationDisabledHint"
+                                : "toolSettings.builtinUnavailableHint",
+                            )}
+                          >
                             <span className={styles.unavailableBadge}>
-                              {t("toolSettings.unavailable")}
+                              {t(
+                                tool.name === "acp_runner"
+                                  ? "toolSettings.acpDelegationDisabled"
+                                  : "toolSettings.unavailable",
+                              )}
                             </span>
                           </Tooltip>
                         ) : null}

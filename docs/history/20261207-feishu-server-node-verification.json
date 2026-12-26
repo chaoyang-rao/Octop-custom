@@ -1,0 +1,98 @@
+{
+  "model_chat": {
+    "reply": "服务器小通就绪",
+    "duration_seconds": 4.93,
+    "thread_id": "thr_01M97QSXZ62XRD4EH3NFFVKQAD",
+    "frame_types": {
+      "turn.started": 1,
+      "thread_title": 1,
+      "state_snapshot": 7,
+      "state_update": 14,
+      "token": 5,
+      "usage": 1,
+      "done": 1
+    }
+  },
+  "meeting_knowledge": {
+    "access": {
+      "enabled": true,
+      "kb_id": "QBFS10",
+      "name": "部门会议知识库"
+    },
+    "document_count": 4,
+    "search_context_chars": 5833
+  },
+  "channel": [
+    {
+      "id": "01M64FBDRRBBHKNG8V07T6ZR86",
+      "agent_id": "9EZGCC",
+      "kind": "feishu",
+      "name": "feishu",
+      "enabled": true,
+      "runtime": {
+        "connected": true,
+        "error": null,
+        "updated_at": 1796629856
+      }
+    }
+  ],
+  "agent_state": "running",
+  "device_expires_at": 1799221037,
+  "verified_at": "2026-12-07T15:53:53+08:00",
+  "server": "120.79.0.171",
+  "bot_name": "饶半仙儿",
+  "app_id": "cli_a971a06844b81cb0",
+  "service": "octop-feishu.service",
+  "system_user": "octop-feishu",
+  "home": "/var/lib/octop-feishu-node",
+  "runtime_packages": "/opt/octop-feishu-node/packages",
+  "listen": "127.0.0.1:18188",
+  "systemd": {
+    "MainPID": "1958834",
+    "NRestarts": "0",
+    "MemoryCurrent": "501264384",
+    "ActiveState": "active",
+    "SubState": "running",
+    "UnitFileState": "enabled"
+  },
+  "restart_recovery_verified": true,
+  "feishu_websocket_handshake_verified": true,
+  "prompt_hashes_match_after_restart": {
+    "AGENTS.md": true,
+    "PROACTIVE.md": true,
+    "SOUL.md": true,
+    "USER.md": true,
+    "MEMORY.md": true
+  },
+  "custom_skills": 86,
+  "listed_skills": 110,
+  "database_quick_check": "ok",
+  "device_expires_at_shanghai": "2027-01-06T15:37:17+08:00",
+  "cloud_search_retry": "One upstream embeddings HTTP 503 during restart verification; subsequent real search returned 5833 characters and the model check passed.",
+  "new_live_meeting_transcription_verified": false,
+  "scope": "Independent server execution of this one bot; source desktop expert and history preserved; no client release.",
+  "local_final": {
+    "channels": [
+      {
+        "channel_id": "01M5V9MMVD2FA90WG31FNVBJYX",
+        "agent_id": "main",
+        "enabled": false,
+        "app_id": "cli_a971a06844b81cb0"
+      },
+      {
+        "channel_id": "01M64FBDRRBBHKNG8V07T6ZR86",
+        "agent_id": "9EZGCC",
+        "enabled": false,
+        "app_id": "cli_a971a06844b81cb0"
+      },
+      {
+        "channel_id": "01M8X9A1VA1NG52RGZ42T5EXD1",
+        "agent_id": "cer_2a48f3ddfc898fd168c2",
+        "enabled": true,
+        "app_id": "cli_ab9bb766ef389bfa"
+      }
+    ],
+    "agent_configuration_unchanged": true
+  },
+  "project_history_tool": "Root .project-history.json missing; standalone entry and receipt saved, historical checkpoints untouched."
+}

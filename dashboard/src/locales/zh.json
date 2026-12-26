@@ -2842,6 +2842,9 @@
     "requiredBadge": "必需",
     "unavailable": "未挂载",
     "unavailableHint": "插件未全局启用或未加载，请先在「插件管理」中启用该插件。",
+    "builtinUnavailableHint": "当前专家配置或运行环境尚未启用此内置工具，请检查对应设置。",
+    "acpDelegationDisabled": "未启用委派",
+    "acpDelegationDisabledHint": "当前专家尚未启用 ACP 向外委派，请在本专家的「ACP 协作工具」页开启。",
     "pluginToolCount": "{{count}} 个工具",
     "tabs": {
       "builtin": "内置工具",

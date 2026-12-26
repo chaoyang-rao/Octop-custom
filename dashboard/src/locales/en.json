@@ -2842,6 +2842,9 @@
     "requiredBadge": "Required",
     "unavailable": "Not loaded",
     "unavailableHint": "This plugin is not enabled globally. Enable it under Plugins first.",
+    "builtinUnavailableHint": "This built-in tool is not enabled by the expert configuration or runtime. Check its settings.",
+    "acpDelegationDisabled": "Delegation disabled",
+    "acpDelegationDisabledHint": "Enable outbound ACP delegation in this expert's ACP tools tab.",
     "pluginToolCount": "{{count}} tools",
     "tabs": {
       "builtin": "Built-in tools",

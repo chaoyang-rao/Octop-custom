@@ -96,3 +96,42 @@ async def test_acp_tool_allowed_for_scoped_root_dir(env) -> None:
     )
     assert r.status_code == 200
     assert r.json()["tool_enabled"] is True
+
+
+@pytest.mark.parametrize("tool_enabled", [False, True])
+async def test_owned_runners_preserve_tool_toggle_and_user_isolation(
+    env, tool_enabled: bool
+) -> None:
+    from tests.support.auth import create_agent, create_user
+
+    c, _srv, admin_auth, other_agent = env
+    alice_auth = await create_user(c, admin_auth, username="alice")
+    alice_agent = await create_agent(c, alice_auth, name="alice-acp", config={})
+    path = f"/api/agents/{alice_agent}/acp-runners"
+    admin_before = (await c.get("/api/acp", headers=admin_auth)).json()
+    r = await c.put(
+        f"/api/agents/{alice_agent}/acp/tool",
+        headers=alice_auth,
+        json={"tool_enabled": tool_enabled},
+    )
+    assert r.status_code == 200
+    r = await c.put(
+        path,
+        headers=alice_auth,
+        json={"runners": {"mine": {"command": "my-acp", "env": {"PERSONAL": "alice"}}}},
+    )
+    assert r.status_code == 200
+    assert r.json()["runners"]["mine"]["env"] == {"PERSONAL": "alice"}
+    assert (await c.get(path, headers=alice_auth)).json() == r.json()
+    r = await c.get(f"/api/agents/{alice_agent}/acp", headers=alice_auth)
+    assert r.json()["tool_enabled"] is tool_enabled
+    assert (await c.get("/api/acp", headers=admin_auth)).json() == admin_before
+    for method in ("GET", "PUT"):
+        kwargs = {"json": {"runners": {}}} if method == "PUT" else {}
+        r = await c.request(method, "/api/acp", headers=alice_auth, **kwargs)
+        assert r.status_code == 403
+        r = await c.request(
+            method, f"/api/agents/{other_agent}/acp-runners", headers=alice_auth, **kwargs
+        )
+        assert r.status_code == 403
+    assert (await c.get("/api/acp", headers=admin_auth)).json() == admin_before
