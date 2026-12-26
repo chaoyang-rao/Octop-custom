@@ -819,6 +819,7 @@ class EnterpriseClient:
             "token": ("POST", "/vault-token"),
             "revoke": ("POST", "/vault-token/revoke"),
             "search": ("POST", "/search"),
+            "graph": ("GET", "/graph"),
         }[operation]
         await self.authorize(user, force=True)
         state = await asyncio.to_thread(self._state, user.id)

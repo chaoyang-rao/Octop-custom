@@ -1,0 +1,79 @@
+{
+  "verified_at": "2026-12-07T18:21:19.222420+08:00",
+  "scope": "Obsidian-style meeting note graph; local isolated worktree only",
+  "branch": "codex/meeting-auto-relations",
+  "base_commit": "909b2a3e96b1386989c5c4a34194fbb4d727f51b",
+  "deployment": {
+    "merged": false,
+    "committed": false,
+    "published": false,
+    "production_changed": false
+  },
+  "behavior": [
+    "whole authorized library",
+    "explicit wiki and relative Markdown links",
+    "frontmatter and inline tags",
+    "same-meeting transcript-summary connections",
+    "search, drag, pan, zoom, open original note",
+    "30-second refresh while visible"
+  ],
+  "preview": {
+    "url": "http://127.0.0.1:5178/.cache/meeting-graph-preview/index.html",
+    "data": "four existing authorized meeting Markdown notes",
+    "notes": 4,
+    "nodes": 6,
+    "edges": 10,
+    "authentication": "isolated read-only preview dependency override; production authorization verified separately in ASGI tests"
+  },
+  "checks": {
+    "make_all": {
+      "result": "passed",
+      "passed": 6544,
+      "skipped": 41,
+      "warnings": 33,
+      "seconds": 376.86,
+      "command": "UV_NO_SYNC=1 PYTHONPATH=src:customization/packages PYTEST_ADDOPTS='--basetemp=/tmp/octop-note-graph-all-20261207 -x -o faulthandler_timeout=90' make all PYTEST_JOBS=8"
+    },
+    "path_sensitive_retry": "The first attempt used a Chinese repository-relative temporary directory. Two unrelated path assertions failed; both passed with system temporary paths, followed by the full green run. No test or business-code change was made for these assertions.",
+    "backend_targeted": {
+      "passed": 26
+    },
+    "frontend_build": "make build-frontend passed (tsc -b and Vite)",
+    "frontend_tests": {
+      "graph": 3,
+      "existing_admin": 2,
+      "result": "passed"
+    },
+    "eslint": "zero errors; existing MeetingRemoteLibrary cleanup-ref warning remains",
+    "source_freeze": {
+      "changed": 0,
+      "files": 1369
+    },
+    "dashboard_freeze": {
+      "verified": true,
+      "files": 824
+    },
+    "browser": [
+      "dark and light themes",
+      "canvas note click opens real original text",
+      "search and keyboard selection opens note",
+      "hide tags, zoom and fit controls",
+      "node drag",
+      "automatic GET refresh observed",
+      "375px viewport: page width 375px, canvas 279px",
+      "graph page console: zero errors and warnings",
+      "Scalar API docs: typed NoteGraph response visible"
+    ],
+    "content_safety": "Canvas text labels; library HTML tooltips disabled; graph response omits note bodies",
+    "permission": "member scope, revocation, current document reads, and GET-only device grant covered by tests"
+  },
+  "sha256": {
+    "src/octop/infra/knowledge/meeting_graph.py": "f7b673bb342aef954f0fbcf3e7220e292eca5b29670c8e114be21eb59608f944",
+    "src/octop/infra/knowledge/meeting_vault.py": "d120e5052b2de31ae8b7afec7e615e768c2d76a8603bbc3f82137bd7aa4d2b0c",
+    "src/octop/api/routers/meeting_knowledge.py": "e384dde57d762912fc119a03087e544781a7794192f6a0bd16c603e950d5fc0a",
+    "dashboard/src/pages/KnowledgeBases/MeetingGraphView.tsx": "fbc609ff7a4bd8ea7fb5c7c04963fe3775984175a36909f4df5d30e4ad2033ba",
+    "dashboard/src/pages/KnowledgeBases/NoteGraphCanvas.tsx": "29c890100db777414c4942ad22ee63adf5ecbbb916061ad5006df67677162534",
+    "customization/tracked-program-manifest.json": "7244e4999292c1b48cb86bce8e3a81047a078b63bdb2b4fb86ccec5f393b0d08",
+    "customization/frontend/source-asset-release.json": "281ec6c00de6f4f323863d0a278539c054f15a469614598cb45323116d88d9af"
+  }
+}

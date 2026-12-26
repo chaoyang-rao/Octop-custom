@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from octop.api.deps import current_user, get_server
 from octop.infra.auth.enterprise import client_for
+from octop.infra.knowledge.meeting_graph import NoteGraph
 from octop.infra.knowledge.meeting_obsidian import plugin_archive
 from octop.infra.knowledge.meeting_todos import meeting_todos_for
 from octop.infra.knowledge.meeting_vault import MeetingVault, read_company_meeting_library
@@ -100,6 +101,22 @@ class MeetingAccess(BaseModel):
 
 class MeetingDocument(BaseModel):
     text: str
+
+
+@router.get(
+    "/enterprise/meeting-knowledge/graph",
+    response_model=NoteGraph,
+    summary="Read the current note graph of the authorized meeting library",
+    description="Connects visible Markdown notes using wiki links, relative note links, tags and shared meeting identifiers. Rechecks member access on each read and does not return note bodies.",
+)
+async def meeting_graph(
+    response: Response, user: User = Depends(current_user), server: Any = Depends(get_server)
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    client = client_for(server)
+    if client is not None:
+        return await client.meeting_vault_request(user, "graph")
+    return await asyncio.to_thread(MeetingVault(server).graph, user)
 
 
 class TodoExtract(BaseModel):
