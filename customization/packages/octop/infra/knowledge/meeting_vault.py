@@ -7,6 +7,7 @@ import json
 import logging
 import secrets
 import time
+from collections.abc import Iterator
 from typing import Any
 from urllib.parse import quote
 
@@ -15,6 +16,7 @@ import httpx
 from octop.infra.auth.enterprise import EnterpriseClient, center_for
 from octop.infra.enterprise_resources.models import canonical, digest
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.knowledge.meeting_graph import GraphDocument, build_note_graph
 from octop.infra.knowledge.meetings import meetings_for, user_identity
 from octop.infra.users.identity import User
 
@@ -141,3 +143,19 @@ class MeetingVault:
             )
         except LookupError:
             raise OctopError.localized(ErrorCode.KNOWLEDGE_NOT_FOUND) from None
+
+    def graph(self, user: User) -> dict[str, Any]:
+        config = self.meetings.allowed(user)
+
+        def documents() -> Iterator[GraphDocument]:
+            for row in self.services.knowledge_repo.list_documents(config.kb_id):
+                if row.is_dir or row.content_type != "text/markdown":
+                    continue
+                text = self.meetings.knowledge.read_text_document(
+                    config.kb_id, row.id, actor_user_id=user.id
+                )["text"]
+                yield GraphDocument(id=row.id, path=row.path, text=text)
+
+        # Read the current bodies: edits may precede asynchronous index hashes.
+        # Only the small graph is returned, not all note text.
+        return build_note_graph(documents(), kb_id=config.kb_id, name=config.name).model_dump()

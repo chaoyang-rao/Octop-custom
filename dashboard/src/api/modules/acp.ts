@@ -1,5 +1,6 @@
 import { request } from "../request";
 import type { ACPConfig, ACPRunnerConfig } from "../types/acp";
+import { isBridgeAgentId } from "../../utils/remoteExpert";
 
 function agentPath(agentId: string, suffix = ""): string {
   return `/agents/${encodeURIComponent(agentId)}/acp${suffix}`;
@@ -13,22 +14,35 @@ function optionalAgentHeaders(
   return { "X-Octop-Agent-Id": id };
 }
 
+function runnersPath(agentId?: string | null): string {
+  const id = (agentId ?? "").trim();
+  return id && !isBridgeAgentId(id)
+    ? `/agents/${encodeURIComponent(id)}/acp-runners`
+    : "/acp";
+}
+
 export const acpApi = {
   /** Global runner definitions (shared by all agents for the current user). */
   getGlobalRunners: (agentId?: string | null) =>
-    request<{ runners: Record<string, ACPRunnerConfig> }>("/acp", {
-      headers: optionalAgentHeaders(agentId),
-    }),
+    request<{ runners: Record<string, ACPRunnerConfig> }>(
+      runnersPath(agentId),
+      {
+        headers: optionalAgentHeaders(agentId),
+      },
+    ),
 
   updateGlobalRunners: (
     runners: Record<string, ACPRunnerConfig>,
     agentId?: string | null,
   ) =>
-    request<{ runners: Record<string, ACPRunnerConfig> }>("/acp", {
-      method: "PUT",
-      body: JSON.stringify({ runners }),
-      headers: optionalAgentHeaders(agentId),
-    }),
+    request<{ runners: Record<string, ACPRunnerConfig> }>(
+      runnersPath(agentId),
+      {
+        method: "PUT",
+        body: JSON.stringify({ runners }),
+        headers: optionalAgentHeaders(agentId),
+      },
+    ),
 
   getRunner: (runnerName: string) =>
     request<ACPRunnerConfig>(`/acp/${encodeURIComponent(runnerName)}`),

@@ -1,0 +1,234 @@
+{
+  "schema": "2.0",
+  "config": {
+    "update_multi": true,
+    "width_mode": "default",
+    "summary": {
+      "content": "机大侠隐私报价评估"
+    },
+    "style": {
+      "color": {
+        "minutes-title": {
+          "light_mode": "rgba(36,77,150,1)",
+          "dark_mode": "rgba(20,39,72,1)"
+        },
+        "minutes-background": {
+          "light_mode": "rgba(240,244,255,1)",
+          "dark_mode": "rgba(30,41,65,1)"
+        },
+        "minutes-conclusions": {
+          "light_mode": "rgba(255,249,227,1)",
+          "dark_mode": "rgba(58,50,29,1)"
+        },
+        "minutes-task": {
+          "light_mode": "rgba(247,248,250,1)",
+          "dark_mode": "rgba(40,43,50,1)"
+        }
+      }
+    }
+  },
+  "body": {
+    "direction": "vertical",
+    "padding": "12px",
+    "vertical_spacing": "12px",
+    "elements": [
+      {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "background_style": "minutes-title",
+        "columns": [
+          {
+            "tag": "column",
+            "width": "weighted",
+            "weight": 1,
+            "padding": "12px",
+            "vertical_spacing": "8px",
+            "elements": [
+              {
+                "tag": "markdown",
+                "content": "<font color='white'>**机大侠隐私报价评估**</font>",
+                "text_size": "heading-0"
+              },
+              {
+                "tag": "markdown",
+                "content": "<text_tag color='yellow'>报价评估中</text_tag>",
+                "text_size": "notation"
+              },
+              {
+                "tag": "markdown",
+                "content": "<font color='white'>会议时间：2026-12-09 18:40–18:58（北京时间）</font>",
+                "text_size": "normal"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "background_style": "minutes-background",
+        "columns": [
+          {
+            "tag": "column",
+            "width": "weighted",
+            "weight": 1,
+            "padding": "12px",
+            "vertical_spacing": "8px",
+            "elements": [
+              {
+                "tag": "markdown",
+                "content": "**一、会议背景**",
+                "text_size": "heading-2"
+              },
+              {
+                "tag": "markdown",
+                "content": "华为渠道的竞拍回收设备要求先在机大侠指定仓完成隐私清除，再发给商家。现由维修团队在东莞仓承接，业务希望评估多仓承接以提升时效。本次会议核对仓内操作要求，并评估报价所需的工时口径。会上口头反馈当前日量约 500–600 台。",
+                "text_size": "normal"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "background_style": "minutes-conclusions",
+        "columns": [
+          {
+            "tag": "column",
+            "width": "weighted",
+            "weight": 1,
+            "padding": "12px",
+            "vertical_spacing": "8px",
+            "elements": [
+              {
+                "tag": "markdown",
+                "content": "**二、会议结论 2项**",
+                "text_size": "heading-2"
+              },
+              {
+                "tag": "markdown",
+                "content": "**1 | 仓内操作**",
+                "text_size": "heading-3"
+              },
+              {
+                "tag": "markdown",
+                "content": "- 按机大侠 SOP 使用其系统和清除工具。收货拆包、核对订单和设备信息并打标，完成清除后关联报告，再打包发货。\n- 拆包按 SOP 录像，监控记录保存 1 个月。现行 SOP 覆盖手机、平板。",
+                "text_size": "normal"
+              },
+              {
+                "tag": "markdown",
+                "content": "**2 | 物流费用**",
+                "text_size": "heading-3"
+              },
+              {
+                "tag": "markdown",
+                "content": "- 发货调用机大侠系统的物流接口，供应链无需承担物流费用。",
+                "text_size": "normal"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "background_style": "default",
+        "columns": [
+          {
+            "tag": "column",
+            "width": "weighted",
+            "weight": 1,
+            "padding": "12px",
+            "vertical_spacing": "8px",
+            "elements": [
+              {
+                "tag": "markdown",
+                "content": "**三、会议待办 3项**",
+                "text_size": "heading-2"
+              },
+              {
+                "tag": "column_set",
+                "flex_mode": "none",
+                "background_style": "minutes-task",
+                "columns": [
+                  {
+                    "tag": "column",
+                    "width": "weighted",
+                    "weight": 1,
+                    "padding": "12px",
+                    "vertical_spacing": "8px",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "**1 | 反馈是否重测工时**",
+                        "text_size": "heading-3"
+                      },
+                      {
+                        "tag": "markdown",
+                        "content": "- 事项：结合维修团队现有样本和操作视频，判断沿用样本还是按机大侠流程复测。\n- 负责人：庞守聚（身份待确认）\n- 截止时间：2026-12-10 上午前\n- 来源：参考截图（未提供原始转录）",
+                        "text_size": "normal"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "column_set",
+                "flex_mode": "none",
+                "background_style": "minutes-task",
+                "columns": [
+                  {
+                    "tag": "column",
+                    "width": "weighted",
+                    "weight": 1,
+                    "padding": "12px",
+                    "vertical_spacing": "8px",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "**2 | 确认报价工时口径**",
+                        "text_size": "heading-3"
+                      },
+                      {
+                        "tag": "markdown",
+                        "content": "- 事项：与仓端确认用于报价的工时；若沿用维修样本，核清标准工时的计算口径。\n- 负责人：庞守聚（身份待确认）\n- 截止时间：对外输出前\n- 来源：参考截图（未提供原始转录）",
+                        "text_size": "normal"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "column_set",
+                "flex_mode": "none",
+                "background_style": "minutes-task",
+                "columns": [
+                  {
+                    "tag": "column",
+                    "width": "weighted",
+                    "weight": 1,
+                    "padding": "12px",
+                    "vertical_spacing": "8px",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "**3 | 确认成本与报价方案**",
+                        "text_size": "heading-3"
+                      },
+                      {
+                        "tag": "markdown",
+                        "content": "- 事项：结合仓端确认的工时和单台成本测算结果，由经务确认报价方案。\n- 负责人：许亮（身份待确认）\n- 截止时间：待确认\n- 来源：参考截图（未提供原始转录）",
+                        "text_size": "normal"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

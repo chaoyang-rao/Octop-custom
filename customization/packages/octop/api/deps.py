@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import Depends, Header, Query, Request
 
+from octop.infra.auth.enterprise import SHARED_MEETING_INTAKE_PATH, SHARED_MEETING_SUMMARY_PATH
 from octop.infra.auth.tokens import (
     PURPOSE_ACCESS,
     token_mfa_version,
@@ -96,6 +97,10 @@ def is_jwt_exempt_request(request: Request) -> bool:
     ):
         return True
     # These routes validate their own narrowly scoped capability credentials.
+    if request.method in {"GET", "POST"} and path == SHARED_MEETING_INTAKE_PATH:
+        return True
+    if request.method == "POST" and path == SHARED_MEETING_SUMMARY_PATH:
+        return True
     if request.method == "POST" and re.fullmatch(r"/api/task-hooks/[0-9A-HJKMNP-TV-Z]{26}", path):
         return True
     if request.method in {"GET", "HEAD"} and re.fullmatch(

@@ -72,6 +72,7 @@ async def test_legacy_external_sender_remains_untrusted():
 @pytest.mark.parametrize("allowed", [True, False])
 async def test_unverified_stop_cannot_cancel_the_owners_turn(allowed):
     gateway = object.__new__(Gateway)
+    gateway._shared_feishu_meetings = None
     gateway._repos = SimpleNamespace(
         agent_repo=SimpleNamespace(get=Mock(return_value=SimpleNamespace(user_id=7)))
     )

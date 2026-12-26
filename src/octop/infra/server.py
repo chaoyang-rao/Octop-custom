@@ -678,6 +678,7 @@ class OctopServer:
             im_actor_resolver=enterprise.authorize_feishu_sender
             if enterprise is not None
             else None,
+            shared_feishu_meetings=config.shared_feishu_meetings,
         )
         await gateway.boot(
             serve_background=self._serve_background and not self._client_update_pending

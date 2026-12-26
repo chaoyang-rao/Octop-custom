@@ -13,7 +13,15 @@ Both use **stdio** JSON-RPC today. Octop does not expose an HTTP ACP endpoint.
 
 ## Dashboard: outbound runners
 
-Open **ACP** in the sidebar (`/acp`).
+For an expert you own, open **Experts → More → Tools → ACP tools**. Members with
+the tools permission can configure their own runners here, including after enterprise
+sign-in. Administrators can also open **ACP** in the sidebar (`/acp`).
+
+The owned-expert entry uses `/api/agents/{agent_id}/acp-runners` to read or replace
+the current user's runner definitions. Ownership is checked first; another member's
+expert does not provide access to their runners or credentials. Saving runner
+definitions does not change the expert's delegation toggle. The global `/api/acp`
+endpoint remains administrator-only.
 
 ### What is global vs per-agent
 
@@ -40,8 +48,8 @@ Install the CLI on the host where `octop run` executes, ensure it is on `PATH` (
 
 ### Enable delegation in chat
 
-1. Configure and enable at least one runner on `/acp`.
-2. Switch agent in the top bar and turn on **Enable acp_runner tool** for that agent.
+1. Open your expert's **ACP tools** tab and configure and enable at least one runner.
+2. Turn on **Enable acp_runner tool** for that expert.
 3. In chat, ask the agent to use `acp_runner`, or let it delegate when appropriate.
 
 ### `acp_runner` tool workflow

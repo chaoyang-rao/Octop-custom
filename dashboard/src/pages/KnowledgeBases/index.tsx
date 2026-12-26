@@ -69,7 +69,7 @@ import {
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useHref, useNavigate, useSearchParams } from "react-router-dom";
 import cx from "classnames";
 
 import { useCurrentUser } from "../../hooks/useCurrentUser";
@@ -83,6 +83,7 @@ import {
   type KnowledgeDocument,
   type KnowledgeOnnxModel,
 } from "../../api/modules/knowledgeBases";
+import { meetingKnowledgeApi } from "../../api/modules/meetingKnowledge";
 import {
   isUploadedAvatarUrl,
   KNOWLEDGE_AVATAR_PRESETS,
@@ -284,7 +285,11 @@ function ReadinessRow({
   );
 }
 
-export default function KnowledgeBasesPage() {
+export default function KnowledgeBasesPage({
+  enterprisePortal = false,
+}: {
+  enterprisePortal?: boolean;
+}) {
   const { t } = useTranslation();
   const { modal, message } = App.useApp();
   const navigate = useNavigate();
@@ -293,6 +298,29 @@ export default function KnowledgeBasesPage() {
   const isMobile = useIsMobile();
   const timeZone = useServerTimezone();
   const user = useCurrentUser();
+  const managedMeetingSettingsHref = useHref(
+    "/enterprise/admin?tab=meeting-knowledge",
+  );
+  const [managedMeetingBase, setManagedMeetingBase] = useState<{
+    userId: number;
+    kbId: string;
+  } | null>(null);
+  const adminId = enterprisePortal && user?.role === "admin" ? user.id : null;
+  useEffect(() => {
+    if (adminId === null) return;
+    let current = true;
+    void meetingKnowledgeApi
+      .admin()
+      .then(({ config }) => {
+        if (current && config.owner_user_id === adminId) {
+          setManagedMeetingBase({ userId: adminId, kbId: config.kb_id });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [adminId]);
   const canConfigureKb = userCan(user, "knowledge_settings");
   const { viewMode, setViewMode, showCardView } = useCardTableView(
     loadDocsViewMode(),
@@ -1800,8 +1828,11 @@ export default function KnowledgeBasesPage() {
   useEffect(() => {
     const kb = searchParams.get("kb");
     const doc = searchParams.get("doc");
-    if (!kb || !doc) return;
-    const key = `${kb}:${doc}`;
+    if (!kb) {
+      deepLinkConsumedRef.current = null;
+      return;
+    }
+    const key = `${kb}:${doc ?? ""}`;
     if (deepLinkConsumedRef.current === key) return;
     if (bases.length === 0) return;
 
@@ -1822,6 +1853,12 @@ export default function KnowledgeBasesPage() {
 
     if (selected?.id !== kb) {
       selectBase(base);
+      return;
+    }
+
+    if (!doc) {
+      deepLinkConsumedRef.current = key;
+      clearDeepLinkParams();
       return;
     }
 
@@ -2115,6 +2152,16 @@ export default function KnowledgeBasesPage() {
       fill
       actions={
         <Space wrap>
+          {adminId !== null &&
+            managedMeetingBase?.userId === adminId &&
+            selected?.id === managedMeetingBase.kbId && (
+              <Button
+                href={managedMeetingSettingsHref}
+                icon={<Settings size={15} />}
+              >
+                {t("meetingKnowledge.manageSharing")}
+              </Button>
+            )}
           <MeetingRemoteLibrary />
           <MeetingTodos />
           <MeetingVaultAccess />

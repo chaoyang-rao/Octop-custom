@@ -17,7 +17,7 @@ from weakref import WeakValueDictionary
 
 import aiohttp
 
-from octop_gateway.channels.feishu_transcripts import MeetingTranscriptArchive
+from octop_gateway.channels.feishu_transcripts import MeetingTranscriptArchive, meeting_topic
 from octop_gateway.models import ChannelSubject, InboundMessage, MessageEventType, TextContent
 from octop_gateway.utils import close_event_stream
 
@@ -90,6 +90,13 @@ class MeetingSession:
     meeting_started_at: float = 0.0
     stopped_at: float = 0.0
     end_reason: str = ""
+    topic: str = ""
+
+    def set_topic(self, value: object) -> None:
+        topic = meeting_topic(value)
+        if topic and topic != self.topic:
+            self.topic = topic
+            self.revision += 1
 
 
 class FeishuMeetingRuntime:
@@ -161,9 +168,12 @@ class FeishuMeetingRuntime:
         for session in sessions:
             await self.persist(session)
 
-    def end_for_app(self, meeting_id: str) -> None:
+    def end_for_app(self, meeting_id: str, topic: object = None) -> None:
         owner = self._owners.get((self.channel._config.app_id, meeting_id))
         if owner is not None:
+            session = owner.sessions.get(meeting_id)
+            if session is not None:
+                session.set_topic(topic)
             owner.end(meeting_id, reason="meeting_ended_event")
 
     async def _poll(self, session: MeetingSession) -> None:
@@ -246,6 +256,7 @@ class FeishuMeetingRuntime:
             meeting = payload.get("meeting") or {}
             if str(meeting.get("id") or "") != session.meeting_id:
                 continue
+            session.set_topic(meeting.get("topic"))
             start = _timestamp(meeting.get("start_time"))
             if start > 0 and session.meeting_started_at != start:
                 session.meeting_started_at = start
@@ -318,7 +329,8 @@ class FeishuMeetingRuntime:
                     while len(session.context) > 40:
                         session.context.popitem(last=False)
                     if (
-                        terminal_reason
+                        self.channel._shared_meetings
+                        or terminal_reason
                         or key in session.asked
                         or line.timestamp < session.started_at - 2
                         or not self._addressed(text)
@@ -340,6 +352,7 @@ class FeishuMeetingRuntime:
             "app_id": self.channel._config.app_id,
             "inviter_id": session.inviter_id,
             "meeting_id": session.meeting_id,
+            "topic": session.topic,
             "joined_at": session.first_joined_at or session.started_at,
             "meeting_started_at": session.meeting_started_at or session.started_at,
             "stopped_at": session.stopped_at,
@@ -352,7 +365,8 @@ class FeishuMeetingRuntime:
         }
 
     async def persist(self, session: MeetingSession) -> None:
-        backend = self.channel.media_backend
+        shared = self.channel._shared_meetings
+        backend = shared.options.archive_backend if shared else self.channel.media_backend
         if backend is None or not session.inviter_id:
             return
         try:
@@ -367,6 +381,8 @@ class FeishuMeetingRuntime:
                         session.first_joined_at = float(previous["joined_at"])
                         if not session.meeting_started_at:
                             session.meeting_started_at = float(previous["meeting_started_at"])
+                        if not session.topic:
+                            session.set_topic(previous.get("topic"))
                     session.archive_loaded = True
                 if session.revision != session.saved_revision:
                     revision = session.revision
@@ -399,6 +415,13 @@ class FeishuMeetingRuntime:
             if backend is not None:
                 async with self._archive_lock:
                     evidence = await self._archive.recent(backend, inviter)
+                    for entry in evidence[:5]:
+                        if "participants" not in entry:
+                            stored = await self._archive.load(backend, inviter, str(entry.get("meeting_id") or ""))
+                            if stored:
+                                summary = self._archive.summary(stored)
+                                entry["participants"] = summary["participants"]
+                                entry["participant_source"] = summary["participant_source"]
         except Exception:
             logger.warning("Feishu meeting transcript lookup failed")
         ids = {row["meeting_id"] for row in live}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -122,6 +123,22 @@ class CapabilitiesConfig:
 
 
 @dataclass(frozen=True)
+class SharedFeishuKnowledgeIntake:
+    inviter_open_id: str
+    enterprise_subject: str
+    completed_after: int
+
+
+@dataclass(frozen=True)
+class SharedFeishuMeetingsConfig:
+    channel_id: str
+    app_id: str
+    tenant_key: str
+    model_ref: str
+    knowledge_intake: SharedFeishuKnowledgeIntake | None = None
+
+
+@dataclass(frozen=True)
 class OctopConfig:
     bind_host: str = "127.0.0.1"
     port: int = 8088
@@ -137,6 +154,7 @@ class OctopConfig:
     require_setup_password: bool = True
     enterprise_center_enabled: bool = False
     enterprise_authority_url: str = ""
+    shared_feishu_meetings: SharedFeishuMeetingsConfig | None = None
     database: DatabaseConfig = field(default_factory=DatabaseConfig)
     # False when config.json omits ``database`` (use PathLayout.db unless env overrides).
     database_in_file: bool = False
@@ -159,6 +177,39 @@ def _defaults_for_file() -> dict[str, Any]:
     db.pop("url", None)
     data["database"] = db
     return data
+
+
+def _parse_shared_feishu_meetings(raw: object) -> SharedFeishuMeetingsConfig | None:
+    if raw is None:
+        return None
+    keys = ("channel_id", "app_id", "tenant_key", "model_ref")
+    if (
+        not isinstance(raw, dict)
+        or set(raw) - (set(keys) | {"knowledge_intake"})
+        or any(not isinstance(raw.get(key), str) or not raw[key].strip() for key in keys)
+    ):
+        raise ValueError(
+            "config.shared_feishu_meetings requires channel_id, app_id, tenant_key and model_ref"
+        )
+    intake = raw.get("knowledge_intake")
+    if intake is not None and (
+        not isinstance(intake, dict)
+        or set(intake) != {"inviter_open_id", "enterprise_subject", "completed_after"}
+        or not isinstance(intake["inviter_open_id"], str)
+        or re.fullmatch(r"ou_[a-f0-9]{32}", intake["inviter_open_id"]) is None
+        or not isinstance(intake["enterprise_subject"], str)
+        or not intake["enterprise_subject"].strip()
+        or type(intake["completed_after"]) is not int
+        or intake["completed_after"] <= 0
+    ):
+        raise ValueError("config.shared_feishu_meetings.knowledge_intake is invalid")
+    return SharedFeishuMeetingsConfig(
+        channel_id=raw["channel_id"].strip(),
+        app_id=raw["app_id"].strip(),
+        tenant_key=raw["tenant_key"].strip(),
+        model_ref=raw["model_ref"].strip(),
+        knowledge_intake=SharedFeishuKnowledgeIntake(**intake) if intake is not None else None,
+    )
 
 
 def _parse_tls_section(raw: object) -> TlsConfig:
@@ -627,6 +678,7 @@ def load_config(path: Path) -> OctopConfig:
         enterprise_authority_url=str(
             os.environ.get("OCTOP_ENTERPRISE_AUTHORITY_URL", merged["enterprise_authority_url"])
         ).strip(),
+        shared_feishu_meetings=_parse_shared_feishu_meetings(merged["shared_feishu_meetings"]),
         database=parse_database_config(merged_db),
         database_in_file=database_in_file,
         tls=_parse_tls_section(raw.get("tls")),

@@ -1,0 +1,25 @@
+{
+  "id": "20261211-shared-feishu-title-list",
+  "date": "2026-12-11T12:03:13.082726+08:00",
+  "kind": "会议列表与标题领取",
+  "summary": [
+    "会议列表显示标题、开始时间及 ID，支持按标题领取，同名时要求使用会议 ID。",
+    "补齐历史9场标题，其中7场用飞书原主题、2场由原转录整理。新收录会读取飞书事件主题，原邀请人隔离保持。"
+  ],
+  "validation": "网关935项和 Octop 相关788项通过，线上证实列表显示本人7场标题，按标题返回纪要卡片，飞书长连接恢复。",
+  "status": "已部署",
+  "evidence": [
+    "/opt/octop-meeting-minutes/20261211/meeting-title-list/deployment.json",
+    "docs/custom/feishu-shared-meetings.md"
+  ],
+  "files": {
+    "customization/packages/octop/i18n/zh.json": "66f4fcf7a6fa9666fb58c9f845baf628f7bd7ee0a3b9b2dd51a52f9afb732da4",
+    "customization/packages/octop/i18n/en.json": "48729d35fe10b360b8e2c60999dd2b16a835d9c08cadf7e0a74464264ee6ba75",
+    "customization/packages/octop/infra/knowledge/shared_feishu_meetings.py": "d10a17a6964230db04f99dbaf7df5ca3444a55b72d8625a4f5f6504938c5364e",
+    "customization/packages/octop/infra/gateway/gateway.py": "11d66cda81bada32bda23451a6270959fbbcb8506f5be302c03b64b8fc550cf9",
+    "customization/packages/octop_gateway/channels/feishu.py": "ca4dad3b93b19a54567313fe88a93de7e75c8726ff401f01f0f89892e10c1a02",
+    "customization/packages/octop_gateway/channels/feishu_meetings.py": "f1931f8cbd461e798f84b7a00cfb81d04e19964273130854ab0395e27cb8a791",
+    "customization/packages/octop_gateway/channels/feishu_transcripts.py": "fa63accad17e358627bb55c714064257337a864382d6e25edb9d10103692db87",
+    "customization/packages/octop_gateway/channels/feishu_shared_meetings.py": "26aab9004f5bafa49d08f50c1ef6ad7e8c27f80248815d72bd2acd1e5a5de73d"
+  }
+}

@@ -220,7 +220,7 @@ function ThemedApp() {
                     <AgentProvider disabled>
                       <Suspense fallback={<OctopSpinner />}>
                         <div style={{ height: "100dvh" }}>
-                          <EnterpriseKnowledge />
+                          <EnterpriseKnowledge enterprisePortal />
                         </div>
                       </Suspense>
                     </AgentProvider>

@@ -2,7 +2,7 @@
  * ToolsTabs — three-tab tools surface for Personalization:
  *   1. Built-in tools
  *   2. Plugin tools
- *   3. ACP tools (admin only)
+ *   3. ACP tools (owned expert or admin)
  */
 
 import { useMemo, useState } from "react";
@@ -10,7 +10,9 @@ import { Puzzle, Share2, Wrench } from "lucide-react";
 import cx from "classnames";
 import TabBar, { type TabBarItem } from "../../../components/TabLabel/TabBar";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
-import { canAccessKeys } from "../../../utils/permissions";
+import { useAgent } from "../../../context/AgentContext";
+import { canAccessKeys, PERM } from "../../../utils/permissions";
+import { isRemoteShadowAgent } from "../../../utils/remoteExpert";
 import { ACPPanel } from "../ACP";
 import ToolsPanel from "./ToolsPanel";
 import styles from "./ToolsTabs.module.less";
@@ -29,7 +31,15 @@ interface ToolsTabsProps {
 
 export default function ToolsTabs({ agentId }: ToolsTabsProps) {
   const user = useCurrentUser();
-  const canAcp = canAccessKeys(user, "admin");
+  const { agents } = useAgent();
+  const agent = agents.find((item) => item.agent_id === agentId);
+  const canAcp =
+    canAccessKeys(user, "admin") ||
+    Boolean(
+      agent?.is_owner &&
+        !isRemoteShadowAgent(agent) &&
+        canAccessKeys(user, PERM.tools),
+    );
   const [activeTab, setActiveTab] = useState<ToolsTab>("builtin");
 
   const tabs = useMemo(

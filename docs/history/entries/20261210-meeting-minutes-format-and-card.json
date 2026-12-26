@@ -1,0 +1,44 @@
+{
+  "id": "20261210-meeting-minutes-format-and-card",
+  "date": "2026-12-10T17:06:03.655183+08:00",
+  "kind": "本地模板与飞书卡片",
+  "modules": [
+    "会议知识整理",
+    "会议整理专家",
+    "飞书网关"
+  ],
+  "reason": "按用户参考截图统一每场会议的正文结构和飞书卡片样式。",
+  "summary": [
+    "固定会议背景、会议结论、会议待办三段式；事项保留负责人、截止时间和原句引用，未知信息标待确认，分段合并去重后重新计数。",
+    "自动整理在已发布专家业务规则之后追加当前格式要求；保留原文、索引及成员授权流程，不重写既有纪要。",
+    "在独立 octop-gateway 工作区实现原生 Card JSON 2.0 纪要卡片，并同步定制副本。沿用现有回复路由，不新增会后主动群发；卡片被拒时回退原文。",
+    "提供来自参考截图的本地样式示例、示例纪要与原生卡片 JSON 下载。"
+  ],
+  "validation": "主程序 make all 6562 passed/41 skipped；网关 make all 915 passed/13 integration deselected；专项及i18n 110 passed；桌面与375px移动端、模板展开和JSON下载核对通过。",
+  "status": "独立本地实现；未提交、合并、部署、发布或向飞书群发送。飞书真实渲染和新会议现场验收尚未执行。",
+  "evidence": [
+    "docs/custom/meeting-minutes-format.md",
+    "docs/custom/meeting-minutes-preview.html",
+    "docs/custom/meeting-minutes-card.json",
+    "docs/history/20261210-meeting-minutes-format-verification.json"
+  ],
+  "files": {
+    "src/octop/infra/knowledge/meetings.py": "7fc085728b6b44a7e17f1c9f5faa01bc6f661af0583c02a9d63e0abbfab7ccc6",
+    "src/octop/infra/enterprise_resources/expert_templates/meeting-organizer.md": "ff9ce1b7fb8017049545b37116f3ab521ac16b6896971456668650cc24b6888d",
+    "src/octop/i18n/zh.json": "610dfcc34a16c0cb8a5b751f8bb791cc9df7c3b797b7fb0ab1c67312d122049a",
+    "src/octop/i18n/en.json": "0c776190c8440024519873ac4ef7652542cd91aa2ab4003bf2139d53d8a89872",
+    "customization/packages/octop/infra/knowledge/meetings.py": "7fc085728b6b44a7e17f1c9f5faa01bc6f661af0583c02a9d63e0abbfab7ccc6",
+    "customization/packages/octop/infra/enterprise_resources/expert_templates/meeting-organizer.md": "ff9ce1b7fb8017049545b37116f3ab521ac16b6896971456668650cc24b6888d",
+    "customization/packages/octop/i18n/zh.json": "610dfcc34a16c0cb8a5b751f8bb791cc9df7c3b797b7fb0ab1c67312d122049a",
+    "customization/packages/octop/i18n/en.json": "0c776190c8440024519873ac4ef7652542cd91aa2ab4003bf2139d53d8a89872",
+    "customization/packages/octop_gateway/channels/feishu.py": "d720b9e7810359b0209f999562c3eac32dda64a6ff7c9b56e97d67d90cceaf6d",
+    "customization/packages/octop_gateway/channels/feishu_minutes_card.py": "bf163fe9053e4cd1178f7f2ee2e4d4b6c8cde6fdccb0cbacf5026e668b78d6e7",
+    "customization/tracked-program-manifest.json": "052acf43f2bb0f58aae9766da6067c81784312166b4b6104913766028b56d861",
+    "tests/unit/enterprise_resources/test_meeting_knowledge.py": "643aa81a5e6477c16238b0621c33334ab6af4288426529b8bdce73ad1b7e35a3",
+    "tests/unit/gateway/test_feishu_minutes_card.py": "4f8948cc09ed694dd20395f10d85224d77480768f9b5de1a9c7857371214ee32",
+    "docs/custom/meeting-minutes-preview.html": "3b9300bc8c37b871177c188b363dc19b1aae8b11b836d3d3678db669fb604ec0",
+    "docs/custom/meeting-minutes-card.json": "783266c89a50b6fa96dcc514705bab46cfee3e64647e34f4feb2335b0e9a5191",
+    "docs/custom/meeting-minutes-example.md": "52eac5eb27727632cf913a51454d16f8bdc1d5b6e353923d197309d52b4edafe",
+    "docs/custom/meeting-minutes-format.md": "fa93241ef3892bf6a0e13d4a61af327269b80244cf136f79c3435a74fa2557d8"
+  }
+}

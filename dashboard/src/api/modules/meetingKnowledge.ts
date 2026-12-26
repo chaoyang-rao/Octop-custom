@@ -28,6 +28,26 @@ export interface MeetingLibrary {
   name: string;
   files: { id: string; path: string }[];
 }
+export interface MeetingNoteNode {
+  id: string;
+  kind: "note" | "tag" | "unresolved";
+  label: string;
+  document_id: string | null;
+  path: string | null;
+}
+export interface MeetingNoteEdge {
+  source: string;
+  target: string;
+  kind: "link" | "tag" | "meeting";
+}
+export interface MeetingNoteGraph {
+  kb_id: string;
+  name: string;
+  revision: string;
+  note_count: number;
+  nodes: MeetingNoteNode[];
+  edges: MeetingNoteEdge[];
+}
 export interface MeetingTodo {
   id: string;
   title: string;
@@ -62,6 +82,7 @@ export const meetingKnowledgeApi = {
   library: () => request<MeetingLibrary>(`${root}/library`),
   document: (id: string) =>
     request<{ text: string }>(`${root}/library/${encodeURIComponent(id)}`),
+  graph: () => request<MeetingNoteGraph>(`${root}/graph`),
   todos: () => request<MeetingTodoList>(`${root}/todos`),
   todoSummaries: () =>
     request<{

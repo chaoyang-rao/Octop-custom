@@ -1,0 +1,31 @@
+{
+  "id": "20261211-shared-feishu-server-deployed",
+  "date": "2026-12-11T10:00:21.437385+08:00",
+  "kind": "集团会议助手服务端部署",
+  "modules": [
+    "飞书会议助手独立节点"
+  ],
+  "reason": "用户授权部署新版服务端。",
+  "summary": [
+    "向运行会议助手的飞书节点部署已验收的10个程序文件，校验部署基线和文件哈希，保留代码回滚副本。",
+    "部署时没有正在收录的会议。生产配置、员工授权、原有会议记录和知识库摘要校验一致；企业中心服务进程保持运行。"
+  ],
+  "validation": "飞书节点健康检查和长连接恢复。服务器上的新版通过员工会议归档隔离、纪要卡片生成和重复请求缓存的模拟用例。",
+  "status": "代码上线；集团共享频道待绑定，飞书可用范围待管理员配置。",
+  "evidence": [
+    "/opt/octop-meeting-minutes/20261211/group-shared-server/deployment.json",
+    "docs/custom/feishu-shared-meetings.md"
+  ],
+  "files": {
+    "customization/packages/octop/config.py": "ff351e6c999eb2260c66d9636ea61a04a5da806f93a5be27fac0de9ade80e952",
+    "customization/packages/octop/i18n/zh.json": "4e8030138bd98777bb372f7d3b4c2c34e2597285e5c03c367af87cc0c11df7cf",
+    "customization/packages/octop/i18n/en.json": "d52f0db648cf12091e6773080017c21088d4cbd42e57623a907b602cc8b696a8",
+    "customization/packages/octop/infra/server.py": "04976bc77abd1d08bc16d32871c09709a9b8ce16405e9397d3c9d8acab171037",
+    "customization/packages/octop/infra/gateway/gateway.py": "e17b92eb723a720cf3f5e53a09e38336c28946859682a47be86500bee9d343de",
+    "customization/packages/octop/infra/knowledge/meetings.py": "80e8450cac7e9ac3ffdf1516a481e08819e49232de17ace8192154dbab127f28",
+    "customization/packages/octop/infra/knowledge/shared_feishu_meetings.py": "4d8440b261c1c1c1694ca99724210b4318b42bf2679ea24c8439053419b7acf3",
+    "customization/packages/octop_gateway/channels/feishu.py": "8dd523309ba4bfc3ebb06c254ef3505ab52bf6a09ecc7deb41f012c626fd566d",
+    "customization/packages/octop_gateway/channels/feishu_meetings.py": "96d598d10bbacb32387d1be7f995d44700211b6528c3350c197b6ddf64d54143",
+    "customization/packages/octop_gateway/channels/feishu_shared_meetings.py": "6575ec226afd19892d6c970be0a552add818a743f69de3c6645912765c2e2f0b"
+  }
+}

@@ -231,6 +231,37 @@ async def get_acp_config(
     return _combined_acp_view(registry=registry, user_id=user.id, agent_cfg=cfg)
 
 
+@router.get(
+    "/agents/{agent_id}/acp-runners",
+    response_model=ACPRunnersBody,
+    summary="Get own ACP runners through an owned agent",
+)
+async def get_owned_acp_runners(
+    agent_id: str,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    """Read the caller's shared runners after checking agent ownership."""
+    _agent_row(server, agent_id, user)
+    return {"runners": _registry(server).acp_settings.load_runners(user.id)}
+
+
+@router.put(
+    "/agents/{agent_id}/acp-runners",
+    response_model=ACPRunnersBody,
+    summary="Update own ACP runners through an owned agent",
+)
+async def put_owned_acp_runners(
+    agent_id: str,
+    body: ACPRunnersBody,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    """Update the caller's shared runners without changing any agent's tool toggle."""
+    _agent_row(server, agent_id, user)
+    return await put_global_acp_runners(body, user=user, server=server)
+
+
 @router.put("/agents/{agent_id}/acp", summary="Update ACP config")
 async def put_acp_config(
     agent_id: str,

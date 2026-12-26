@@ -10,11 +10,17 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from octop.api.deps import current_user, get_server
-from octop.infra.auth.enterprise import client_for
+from octop.infra.auth.enterprise import (
+    SHARED_MEETING_INTAKE_PATH,
+    SHARED_MEETING_SUMMARY_PATH,
+    client_for,
+)
+from octop.infra.knowledge.meeting_graph import NoteGraph
 from octop.infra.knowledge.meeting_obsidian import plugin_archive
 from octop.infra.knowledge.meeting_todos import meeting_todos_for
 from octop.infra.knowledge.meeting_vault import MeetingVault, read_company_meeting_library
 from octop.infra.knowledge.meetings import MeetingConfig, MeetingSubmission, meetings_for
+from octop.infra.knowledge.shared_feishu_intake import SharedMeetingIntake
 from octop.infra.users.identity import User
 
 router = APIRouter()
@@ -47,6 +53,75 @@ class AdminState(BaseModel):
 class IntakeResult(BaseModel):
     id: str
     status: str
+
+
+class SharedMeetingIntakeAccess(BaseModel):
+    inviter_open_ids: list[str]
+    kb_id: str
+    completed_after: int
+    summary_push_after: int = 0
+
+
+class SharedMeetingSummaryRequest(BaseModel):
+    meeting_id: str = Field(pattern=r"^[0-9]{1,40}$")
+    inviter_open_id: str = Field(pattern=r"^ou_[a-f0-9]{32}$")
+    recipient_open_id: str = Field(pattern=r"^ou_[a-f0-9]{32}$")
+
+
+class SharedMeetingSummary(BaseModel):
+    summary: str | None = None
+
+
+@router.get(
+    SHARED_MEETING_INTAKE_PATH.removeprefix("/api"),
+    response_model=SharedMeetingIntakeAccess,
+    summary="Check department meeting intake for a dedicated Feishu capture node",
+    description="Requires the capture node's meeting-only bearer credential.",
+)
+async def shared_intake_access(
+    response: Response,
+    authorization: str | None = Header(None),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return await asyncio.to_thread(SharedMeetingIntake(server).access, authorization)
+
+
+@router.post(
+    SHARED_MEETING_INTAKE_PATH.removeprefix("/api"),
+    response_model=IntakeResult,
+    summary="Submit a finished recording from a dedicated Feishu capture node",
+    description="Requires a meeting-only credential bound to the app and department. Rechecks the inviter's department access.",
+)
+async def submit_shared_intake(
+    body: MeetingSubmission,
+    authorization: str | None = Header(None),
+    server: Any = Depends(get_server),
+) -> dict[str, str]:
+    return await asyncio.to_thread(SharedMeetingIntake(server).submit, authorization, body)
+
+
+@router.post(
+    SHARED_MEETING_SUMMARY_PATH.removeprefix("/api"),
+    response_model=SharedMeetingSummary,
+    summary="Read the ready meeting summary for an authorized recipient",
+    description="Requires the capture node credential and checks the inviter and recipient against the current meeting-library permissions.",
+)
+async def shared_intake_summary(
+    body: SharedMeetingSummaryRequest,
+    response: Response,
+    authorization: str | None = Header(None),
+    server: Any = Depends(get_server),
+) -> dict[str, str | None]:
+    response.headers["Cache-Control"] = "no-store"
+    summary = await asyncio.to_thread(
+        SharedMeetingIntake(server).summary_for,
+        authorization,
+        body.meeting_id,
+        body.inviter_open_id,
+        body.recipient_open_id,
+    )
+    return {"summary": summary}
 
 
 class MeetingQuery(BaseModel):
@@ -100,6 +175,22 @@ class MeetingAccess(BaseModel):
 
 class MeetingDocument(BaseModel):
     text: str
+
+
+@router.get(
+    "/enterprise/meeting-knowledge/graph",
+    response_model=NoteGraph,
+    summary="Read the current note graph of the authorized meeting library",
+    description="Connects visible Markdown notes using wiki links, relative note links, tags and shared meeting identifiers. Rechecks member access on each read and does not return note bodies.",
+)
+async def meeting_graph(
+    response: Response, user: User = Depends(current_user), server: Any = Depends(get_server)
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    client = client_for(server)
+    if client is not None:
+        return await client.meeting_vault_request(user, "graph")
+    return await asyncio.to_thread(MeetingVault(server).graph, user)
 
 
 class TodoExtract(BaseModel):

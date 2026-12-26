@@ -4,9 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any
 
 from octop_gateway.media import MediaBackend
+
+
+def meeting_topic(value: object) -> str:
+    """Normalize meeting titles for one-line, non-interactive Feishu text."""
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split()).replace("<", "[").replace(">", "]")[:180]
 
 
 class MeetingTranscriptArchive:
@@ -39,7 +47,9 @@ class MeetingTranscriptArchive:
     def summary(self, record: dict[str, Any]) -> dict[str, Any]:
         fields = [
             "meeting_id",
+            "topic",
             "joined_at",
+            "meeting_started_at",
             "stopped_at",
             "status",
             "admitted",
@@ -49,6 +59,18 @@ class MeetingTranscriptArchive:
         ]
         result = {name: record.get(name) for name in fields}
         result["sentence_count"] = len(record["lines"])
+        people = {}
+        for line in record.get("lines", []) if record.get("app_id") == self.app_id else []:
+            name, identifier = str(line.get("sender_name") or "").strip(), str(line.get("sender_id") or "")
+            if name and re.fullmatch(r"ou_[0-9a-f]{32}", identifier):
+                people[(name, identifier)] = {
+                    "name": name,
+                    "open_id": identifier,
+                    "app_id": self.app_id,
+                    "verified": True,
+                }
+        result["participants"] = list(people.values())
+        result["participant_source"] = "captured_speakers"
         result["transcript_key"] = self.key(record["inviter_id"], record["meeting_id"], "transcript.txt")
         return result
 
@@ -86,12 +108,12 @@ class MeetingTranscriptArchive:
             index_key,
         )
 
-    async def recent(self, backend: MediaBackend, inviter: str) -> list[dict[str, Any]]:
+    async def recent(self, backend: MediaBackend, inviter: str, *, limit: int = 5) -> list[dict[str, Any]]:
         index = await self._read(backend, self._directory(inviter) + "/index.json")
         if not index or index.get("app_id") != self.app_id or index.get("inviter_id") != inviter:
             return []
         results = []
-        for row in (index.get("recent") or [])[:5]:
+        for row in (index.get("recent") or [])[:limit]:
             meeting_id = str(row.get("meeting_id") or "")
             if not meeting_id.isascii() or not meeting_id.isdigit():
                 continue
@@ -99,7 +121,9 @@ class MeetingTranscriptArchive:
                 key: row.get(key)
                 for key in [
                     "meeting_id",
+                    "topic",
                     "joined_at",
+                    "meeting_started_at",
                     "stopped_at",
                     "status",
                     "admitted",
