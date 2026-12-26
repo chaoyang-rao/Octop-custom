@@ -425,3 +425,56 @@ def test_shuchao_upstream_cannot_be_redirected_to_an_arbitrary_host(gateway):
     target = CatalogEntry(entry_id="shuchao", display_name="数巢", url="https://wrong.example/mcp")
     with pytest.raises(OctopError):
         gateway.service.configure(gateway.company.admin, [*gateway.targets, target])
+
+
+@pytest.mark.parametrize("entry_id", ["standard-operations", "training-platform"])
+async def test_project_mcp_gateway_uses_server_bound_delegate_session(
+    gateway, entry_id, monkeypatch
+):
+    origin = "https://company.example"
+    target = CatalogEntry(
+        entry_id=entry_id,
+        display_name=entry_id,
+        url=origin + "/team-mcp/" + entry_id,
+        auth_kind="bearer",
+    )
+    entry = target.model_copy(update={"url": gateway_url(origin, entry_id), "auth_kind": "none"})
+    raw = gateway.company.center.services.settings_repo.get(module.TARGETS_KEY)
+    current = json.loads(raw or "[]")
+    gateway.company.center.services.settings_repo.set(
+        module.TARGETS_KEY, json.dumps([*current, target.model_dump(mode="json")])
+    )
+    state = gateway.catalog.get_admin(gateway.company.admin)
+    draft = gateway.catalog.save_draft(gateway.company.admin, [*gateway.entries, entry], state.etag)
+    gateway.catalog.publish(gateway.company.admin, draft.etag)
+    gateway.entries = [*gateway.entries, entry]
+
+    session = "A" * 43 if entry_id == "standard-operations" else "training-session-token"
+    monkeypatch.setattr(
+        gateway.service,
+        "_project_upstream_headers",
+        AsyncMock(return_value={"Authorization": "Bearer " + session}),
+    )
+    upstream_calls: list[httpx.Request] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        upstream_calls.append(request)
+        assert request.headers["authorization"] == "Bearer " + session
+        return httpx.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": 1, "result": {"tools": []}},
+            headers={"Mcp-Session-Id": "project-upstream"},
+        )
+
+    monkeypatch.setattr(
+        module, "public_http_transport", AsyncMock(return_value=httpx.MockTransport(upstream))
+    )
+    grant = await gateway.service.issue(gateway.company.alice, entry_id, "none")
+    reply = await gateway.service.forward(
+        entry_id, "POST", {"authorization": auth(grant)}, b'{"method":"tools/list"}'
+    )
+    assert reply.status == 200
+    await consume(reply)
+    assert len(upstream_calls) == 1
+    gateway.helper.assert_not_called()
+    gateway.service._project_upstream_headers.assert_awaited_once_with(entry_id)
