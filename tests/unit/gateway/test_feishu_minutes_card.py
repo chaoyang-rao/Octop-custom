@@ -32,7 +32,15 @@ def test_source_ranges_and_reference_only_lines_stay_out_of_cards():
         "- Source: [S119-S124][S139-S145]。\n- Source: S24-S26。\n- [S2](https://example.com/evidence)",
     )
     payload = json.dumps(build_meeting_minutes_card(draft), ensure_ascii=False)
-    for reference in ("[S16-S17]", "[S08–S10, S12]", "[S5 S9]", "[S119-S124]", "[S139-S145]", "S24-S26", "Source:"):
+    for reference in (
+        "[S16-S17]",
+        "[S08–S10, S12]",
+        "[S5 S9]",
+        "[S119-S124]",
+        "[S139-S145]",
+        "S24-S26",
+        "Source:",
+    ):
         assert reference not in payload
     assert "[S2](https://example.com/evidence)" in payload
 
@@ -49,7 +57,9 @@ def test_native_owner_mentions_survive_punctuation_and_action_phrases():
     )
     a, b = "ou_" + "a" * 32, "ou_" + "b" * 32
     payload = json.dumps(
-        build_meeting_minutes_card(draft, people={"饶朝洋": {"open_id": a}, "金彩婷": {"open_id": b}}),
+        build_meeting_minutes_card(
+            draft, people={"饶朝洋": {"open_id": a}, "金彩婷": {"open_id": b}}
+        ),
         ensure_ascii=False,
     )
     assert f"<at id={a}></at>。" in payload
@@ -60,7 +70,9 @@ def test_native_owner_mentions_survive_punctuation_and_action_phrases():
 
 def test_exact_verified_display_name_wins_when_a_name_contains_parentheses():
     short, full = "ou_" + "a" * 32, "ou_" + "b" * 32
-    draft = MINUTES.replace("Owner: Pending confirmation", "Owner: 张三（配件）。\n- Owner: 张三（待确认）")
+    draft = MINUTES.replace(
+        "Owner: Pending confirmation", "Owner: 张三（配件）。\n- Owner: 张三（待确认）"
+    )
     card = build_meeting_minutes_card(
         draft,
         people={"张三": {"open_id": short}, "张三（配件）": {"open_id": full}},

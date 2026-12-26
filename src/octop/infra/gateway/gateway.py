@@ -117,6 +117,8 @@ class Gateway:
     by ``InboundMessage.tenant_id`` (== agent ULID) via GlobalProcessor.
     """
 
+    _shared_feishu_meetings: SharedFeishuMeetingsConfig | None = None
+
     def __init__(
         self,
         *,

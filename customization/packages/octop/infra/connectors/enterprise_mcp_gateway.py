@@ -34,9 +34,14 @@ from octop.infra.utils.ssrf_guard import public_http_transport
 
 TARGETS_KEY = "enterprise.mcp.gateway.targets.v1"
 SUPPORTED = frozenset({"aftersales-quality", "quota-workbench", "negative-profit", "shuchao"})
+PROJECT_ENTRY_IDS = frozenset({"standard-operations", "training-platform"})
 SHUCHAO_SECRET_KEY = "enterprise.mcp.gateway.shuchao.bridge"
 _GRANT_PREFIX = "enterprise.mcp.gateway.grant."
 _TTL = 30 * 86400
+_PROJECT_TOKEN = {
+    "standard-operations": re.compile(r"[A-Za-z0-9_-]{43}"),
+    "training-platform": re.compile(r"[A-Za-z0-9._~-]{1,4096}"),
+}
 
 
 def _denied() -> OctopError:
@@ -147,7 +152,7 @@ class EnterpriseMcpGateway:
 
     async def choices(self, user: User, entry_id: str) -> dict[str, Any]:
         await asyncio.to_thread(self._visible, user, entry_id)
-        if entry_id in {"negative-profit", "shuchao"}:
+        if entry_id in {"negative-profit", "shuchao", *PROJECT_ENTRY_IDS}:
             return {"identity_name": user.label, "accounts": []}
         result = await BusinessAccountAuth(self.server)._helper(user, entry_id, "list")
         return {
@@ -176,7 +181,7 @@ class EnterpriseMcpGateway:
         managed = await asyncio.to_thread(lambda: access_for(self.server).configured)
         if managed:
             account_id = ""
-        if entry_id not in {"negative-profit", "shuchao"} and not managed:
+        if entry_id not in {"negative-profit", "shuchao", *PROJECT_ENTRY_IDS} and not managed:
             choices = (await self.choices(user, entry_id))["accounts"]
             if not account_id and len(choices) == 1:
                 account_id = choices[0]["account_id"]
@@ -260,6 +265,65 @@ class EnterpriseMcpGateway:
             raise _denied()
         return user, target, record, digest
 
+    async def _project_upstream_headers(self, entry_id: str) -> dict[str, str]:
+        prefix = "OCTOP_PROJECT_AUTH_" + entry_id.upper().replace("-", "_")
+        origin = os.environ.get(prefix + "_ORIGIN", "").rstrip("/")
+        secret = os.environ.get(prefix + "_DELEGATION_SECRET", "")
+        subject = os.environ.get("OCTOP_PROJECT_MCP_SERVICE_SUBJECT", "").strip().lower()
+        pattern = _PROJECT_TOKEN.get(entry_id)
+        if (
+            not origin.startswith("https://")
+            or len(secret) < 32
+            or not secret.isascii()
+            or not re.fullmatch(r"[0-9a-f]{64}", subject)
+            or pattern is None
+        ):
+            raise OctopError.localized(ErrorCode.ENTERPRISE_UNAVAILABLE)
+        key = (0, entry_id, "service")
+        async with self._locks.setdefault(key, asyncio.Lock()):
+            cached = self._delegates.get(key)
+            if cached and cached[0] > time.monotonic():
+                return cached[1]
+            now = int(time.time())
+            claims = {
+                "iss": "octop-enterprise",
+                "aud": entry_id,
+                "sub": subject,
+                "scope": "mcp.readonly",
+                "exp": now + 25,
+                "jti": secrets.token_urlsafe(16),
+            }
+            proof = (
+                base64.urlsafe_b64encode(json.dumps(claims, separators=(",", ":")).encode())
+                .decode()
+                .rstrip("=")
+            )
+            signature = hmac.new(secret.encode(), proof.encode(), hashlib.sha256).hexdigest()
+            try:
+                async with httpx.AsyncClient(
+                    timeout=9, trust_env=False, follow_redirects=False
+                ) as client:
+                    response = await client.post(
+                        origin + "/api/octop-mcp/delegate",
+                        json={"proof": proof, "signature": signature},
+                    )
+                    response.raise_for_status()
+                    result = response.json()
+                session, expires = result["session"], result["expires_at"]
+                if (
+                    not isinstance(session, str)
+                    or not pattern.fullmatch(session)
+                    or not isinstance(expires, int)
+                    or not now + 15 < expires <= now + 122
+                ):
+                    raise ValueError
+            except (httpx.HTTPError, KeyError, TypeError, ValueError):
+                raise OctopError.localized(ErrorCode.ENTERPRISE_UNAVAILABLE) from None
+            headers = {"Authorization": "Bearer " + session}
+            ttl = max(1.0, min(60.0, float(expires - now - 20)))
+            self._delegates[key] = (time.monotonic() + ttl, headers)
+            return headers
+
     async def _upstream_headers(
         self, user: User, target: CatalogEntry, record: dict[str, Any]
     ) -> dict[str, str]:
@@ -273,6 +337,9 @@ class EnterpriseMcpGateway:
                 return {"Authorization": "Bearer " + token}
 
             return await asyncio.to_thread(bridge_header)
+
+        if target.entry_id in PROJECT_ENTRY_IDS:
+            return await self._project_upstream_headers(target.entry_id)
 
         from octop.infra.enterprise_resources.member_access import access_for
 

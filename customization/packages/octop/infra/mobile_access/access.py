@@ -54,6 +54,7 @@ def authorize_device_path(
                     in {
                         "/api/enterprise/session",
                         "/api/enterprise/meeting-knowledge/access",
+                        "/api/enterprise/meeting-knowledge/graph",
                         "/api/enterprise/mcp/catalog",
                         "/api/enterprise/resources/catalog",
                         "/api/enterprise/resources/board-templates/catalog",

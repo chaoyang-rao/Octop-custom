@@ -6,10 +6,17 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
+from octop_gateway.channels.feishu_minutes_sections import (
+    MINUTES_FOOTER,
+    has_strategy_content,
+    is_strategy_heading,
+)
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from octop.i18n import tr
@@ -26,6 +33,7 @@ from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.knowledge.citations import strip_citations_marker
 from octop.infra.knowledge.gate import assert_knowledge_usable
 from octop.infra.knowledge.jobs import enqueue_index_document
+from octop.infra.knowledge.meeting_materials import MeetingSupplement, annotate_summary
 from octop.infra.knowledge.meeting_scope import CONFIG_KEY, meeting_base_scope
 from octop.infra.knowledge.retrieve import retrieve_context
 from octop.infra.knowledge.service import KnowledgeService
@@ -34,6 +42,149 @@ from octop.infra.users.identity import User
 
 logger = logging.getLogger(__name__)
 NAMESPACE = "meeting_knowledge"
+
+
+class _SummaryBudgetExceeded(ValueError):
+    """The model could not complete a summary within its output budget."""
+
+
+def _recount_summary_items(text: str) -> str:
+    """Keep model-generated counts consistent with the actual numbered topics."""
+    pattern = re.compile(
+        r"^(##[ \t]+(?:二、会议结论|三、会议待办|四、(?:会议)?策略|2\. Meeting conclusions|3\. Meeting action items|4\. Meeting strategy)"
+        r"[ \t]*[\uff08(])(\d+|N)([ \t]*)(项|items?)([\uff09)])[ \t]*$"
+    )
+    headings = list(re.finditer(r"^##[ \t]+.+$", text, re.M))
+    for index in range(len(headings) - 1, -1, -1):
+        heading = headings[index]
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
+        if index >= 3 and is_strategy_heading(heading[0][2:]):
+            body = text[heading.end() : end]
+            if not has_strategy_content(body):
+                links = "".join(m[0] + "\n" for m in MINUTES_FOOTER.finditer(body))
+                text = text[: heading.start()] + links + text[end:]
+                continue
+        match = pattern.fullmatch(heading[0])
+        if match is None:
+            continue
+        count = len(
+            re.findall(r"^###[ \t]+\d+[ \t]*[|\uff5c][ \t]*\S", text[heading.end() : end], re.M)
+        )
+        if not count:
+            continue
+        unit = match[4]
+        if unit.startswith("item"):
+            unit = unit[:4] + ("s" if count != 1 else "")
+        replacement = f"{match[1]}{count}{match[3]}{unit}{match[5]}"
+        text = text[: heading.start()] + replacement + text[heading.end() :]
+    return text
+
+
+def _merge_completed_parts(parts: list[str], locale: str) -> str:
+    labels = tr("knowledge.meetings.fallback_sections", locale).split("\n")
+    background, conclusions, actions, no_conclusions, no_actions = labels
+    headings = re.compile(r"^##[ \t]+(.+)$", re.M)
+    items = re.compile(r"^###[ \t]+\d+[ \t]*[|｜][ \t]*", re.M)
+    preamble = ""
+    bodies: list[list[str]] = [[], [], [], []]
+    for part in parts:
+        source = part.strip()
+        if source.startswith(("```", "~~~")) and source.endswith(source[:3]):
+            source = source.partition("\n")[2][:-3].strip()
+        sections = list(headings.finditer(source))
+        if len(sections) < 3 or not all(
+            section[1].startswith(label)
+            for section, label in zip(sections[:3], labels[:3], strict=True)
+        ):
+            raise _SummaryBudgetExceeded("meeting summary sections could not be merged")
+        if not preamble:
+            candidate = source[: sections[0].start()].strip()
+            if candidate.startswith("# ") and len(candidate.encode()) <= 1000:
+                preamble = candidate
+        for index, section in enumerate(sections):
+            stop = sections[index + 1].start() if index + 1 < len(sections) else len(source)
+            body = source[section.end() : stop].strip()
+            if index < 3:
+                bodies[index].append(body)
+            elif is_strategy_heading(section[1]) and has_strategy_content(body):
+                bodies[3].append(MINUTES_FOOTER.sub("", body).strip())
+
+    def collect(section_bodies: list[str], budget: int) -> str:
+        groups = [items.split(body)[1:] for body in section_bodies]
+        selected: dict[str, None] = {}
+        # Keep whole entries and give each portion of a long meeting space in the card.
+        for position in range(max(map(len, groups), default=0)):
+            for group in groups:
+                if position >= len(group):
+                    continue
+                item = group[position].strip()
+                size = len(item.encode()) + 22
+                if item and item not in selected and len(selected) < 16 and size <= budget:
+                    selected[item] = None
+                    budget -= size
+        return "\n\n".join(f"### {number} | {item}" for number, item in enumerate(selected, 1))
+
+    context = next(
+        (
+            paragraph
+            for body in bodies[0]
+            for paragraph in body.split("\n\n")
+            if paragraph and len(paragraph.encode()) <= 1600
+        ),
+        "",
+    )
+    if not preamble or not context:
+        raise _SummaryBudgetExceeded("meeting summary background could not be merged")
+    decisions = collect(bodies[1], 6900)
+    tasks = collect(bodies[2], 5200)
+    result = (
+        f"{preamble}\n\n## {background}\n{context}\n\n"
+        f"## {conclusions}\n{decisions or no_conclusions}\n\n"
+        f"## {actions}\n{tasks or no_actions}"
+    )
+    if bodies[3]:
+        strategy = tr("knowledge.meetings.strategy_heading", locale)
+        numbered = collect(bodies[3], 2400)
+        plain = list(dict.fromkeys(body for body in bodies[3] if not items.search(body)))
+        content = "\n\n".join(filter(None, [numbered, *plain]))
+        if content:
+            result += f"\n\n## {strategy}\n{content}"
+    return result
+
+
+async def summarize_transcript(
+    text: str, complete: Callable[[str], Awaitable[str]], locale: str
+) -> str:
+    chunks = [text[i : i + 14000] for i in range(0, len(text), 14000)]
+    if not chunks:
+        raise ValueError("empty transcript")
+    parts = [
+        await complete(tr("knowledge.meetings.chunk_prompt", locale) + "\n" + chunk)
+        for chunk in chunks
+    ]
+    completed_parts = parts
+    while len(parts) > 1:
+        groups: list[str] = []
+        group = ""
+        for part in parts:
+            if group and len(group) + len(part) > 22000:
+                groups.append(group)
+                group = ""
+            group += part + "\n\n"
+        if group:
+            groups.append(group)
+        try:
+            parts = [
+                await complete(tr("knowledge.meetings.merge_prompt", locale) + "\n" + value)
+                for value in groups
+            ]
+        except _SummaryBudgetExceeded:
+            summary = _merge_completed_parts(completed_parts, locale)
+            logger.info(
+                "Meeting minutes assembled from %d complete summaries", len(completed_parts)
+            )
+            return summary
+    return _recount_summary_items(parts[0])
 
 
 class MeetingConfig(BaseModel):
@@ -79,6 +230,20 @@ class MeetingSubmission(BaseModel):
     model_config = ConfigDict(extra="forbid")
     agent_id: str = Field(min_length=1, max_length=80)
     record: TranscriptRecord
+    native: MeetingSupplement | None = None
+
+    @model_validator(mode="after")
+    def check_materials(self) -> MeetingSubmission:
+        if self.native is not None:
+            if self.native.meeting_id != self.record.meeting_id or self.record.status != "ended":
+                raise ValueError("Native materials must belong to this ended meeting")
+            if not self.native.materials and not any(
+                line.text.strip() for line in self.record.lines
+            ):
+                raise ValueError("A partial meeting requires captured speech")
+            if len(canonical(self.model_dump()).encode()) > 2 * 1024 * 1024:
+                raise ValueError("Combined meeting evidence exceeds the intake limit")
+        return self
 
 
 def user_identity(row: Any) -> User:
@@ -211,12 +376,18 @@ class MeetingKnowledge:
                 )
         return sorted(result, key=lambda row: row.get("updated_at") or 0, reverse=True)
 
-    def submit(self, user: User, submission: MeetingSubmission) -> dict[str, str]:
+    def submit(
+        self, user: User, submission: MeetingSubmission, *, expected_kb_id: str = ""
+    ) -> dict[str, str]:
         config = self.allowed(user)
+        if expected_kb_id and config.kb_id != expected_kb_id:
+            raise OctopError.localized(ErrorCode.FORBIDDEN)
         tenant = self.settings.get("enterprise.tenant_key") or ""
         key = digest([tenant, config.kb_id, submission.record.meeting_id])
         source_key = digest([user.id, submission.agent_id, submission.record.app_id])
         source = submission.record.model_dump()
+        if submission.native is not None:
+            source["native"] = submission.native.model_dump()
         # Volatile timestamps do not schedule another model call for identical sentences.
         content_digest = digest({k: v for k, v in source.items() if k != "saved_at"})
         # Unique immutable paths make retiring the previous full snapshot safe,
@@ -240,6 +411,7 @@ class MeetingKnowledge:
                 "user_id": user.id,
                 "member": user.label,
                 "agent_id": submission.agent_id,
+                "has_native": submission.native is not None,
             }
             state = {
                 **state,
@@ -274,6 +446,19 @@ class MeetingKnowledge:
         )
         return text, len(ordered), closed
 
+    def _native_materials(
+        self, state: dict[str, Any], locale: str
+    ) -> tuple[MeetingSupplement | None, str]:
+        for source in sorted(
+            state["sources"].values(), key=lambda row: row["saved_at"], reverse=True
+        ):
+            if source.get("has_native"):
+                record = json.loads(self.files.get(NAMESPACE, state["id"], source["path"]) or b"{}")
+                native = MeetingSupplement.model_validate(record["native"])
+                coverage = native.describe(record, locale, self.services.config.default_timezone)
+                return native, coverage
+        return None, ""
+
     async def _summarize(self, user: User, text: str) -> str:
         service = inference_for(self.server)
         profile = await asyncio.to_thread(service.profile, user)
@@ -291,6 +476,12 @@ class MeetingKnowledge:
             bundle = await asyncio.to_thread(ResourceCatalog(self.server)._bundle, entry.digest)
             prompt = bundle.content_files().get("SOUL.md", prompt.encode()).decode("utf-8")
 
+        # Published expert instructions keep their business rules; every chunk
+        # and reduction still uses the current shared presentation contract.
+        format_prompt = tr("knowledge.meetings.format_prompt", user.locale)
+        format_prompt += "\n\n" + tr("knowledge.meetings.native.merge_rule", user.locale)
+        prompt += "\n\n" + format_prompt
+
         model = next(
             (dict(m) for m in profile.get("models", []) if m.get("id") == profile["default_model"]),
             {"id": profile["default_model"]},
@@ -307,54 +498,52 @@ class MeetingKnowledge:
         }
 
         async def complete(content: str) -> str:
-            reply = await service.open(
-                user,
-                "chat/completions",
-                {
-                    "model": profile["default_model"],
-                    "stream": False,
-                    "max_tokens": 8192,
-                    "messages": [
-                        {"role": "system", "content": prompt},
-                        {"role": "user", "content": content},
-                    ],
-                    **completion_options,
-                },
+            retry_content = (
+                tr("knowledge.meetings.compact_retry_prompt", user.locale) + "\n\n" + content
             )
-            value = await reply.json()
-            choice = value["choices"][0]
-            if choice.get("finish_reason") == "length":
-                raise ValueError("meeting summary exhausted its output budget")
-            content = choice["message"]["content"]
-            if not isinstance(content, str) or not content.strip():
-                raise ValueError("empty meeting summary")
-            if len(content) > 10000:
-                raise ValueError("meeting summary exceeds the reduction limit")
-            return content.strip()
+            oversized_summary = None
+            for attempt in range(3):
+                if attempt == 2:
+                    if oversized_summary is None:
+                        break
+                    system_prompt = (
+                        tr("knowledge.meetings.compact_summary_prompt", user.locale)
+                        + "\n\n"
+                        + format_prompt
+                    )
+                    material = oversized_summary
+                else:
+                    system_prompt = prompt
+                    material = content if attempt == 0 else retry_content
+                reply = await service.open(
+                    user,
+                    "chat/completions",
+                    {
+                        "model": profile["default_model"],
+                        "stream": False,
+                        "max_tokens": 8192,
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": material},
+                        ],
+                        **completion_options,
+                    },
+                )
+                value = await reply.json()
+                choice = value["choices"][0]
+                summary = choice["message"]["content"]
+                if choice.get("finish_reason") == "length":
+                    error = "meeting summary exhausted its output budget"
+                elif not isinstance(summary, str) or not summary.strip():
+                    raise ValueError("empty meeting summary")
+                elif len(summary) > 10000:
+                    error = "meeting summary exceeds the reduction limit"
+                    oversized_summary = summary
+                else:
+                    return summary.strip()
+            raise _SummaryBudgetExceeded(error)
 
-        chunks = [text[i : i + 14000] for i in range(0, len(text), 14000)]
-        if not chunks:
-            raise ValueError("empty transcript")
-        parts = [
-            await complete(tr("knowledge.meetings.chunk_prompt", user.locale) + "\n" + chunk)
-            for chunk in chunks
-        ]
-        # Bound every reduction request too; never silently truncate a long meeting.
-        while len(parts) > 1:
-            groups: list[str] = []
-            group = ""
-            for part in parts:
-                if group and len(group) + len(part) > 22000:
-                    groups.append(group)
-                    group = ""
-                group += part + "\n\n"
-            if group:
-                groups.append(group)
-            parts = [
-                await complete(tr("knowledge.meetings.merge_prompt", user.locale) + "\n" + group)
-                for group in groups
-            ]
-        return parts[0]
+        return await summarize_transcript(text, complete, user.locale)
 
     async def process_once(self) -> None:
         _, config = await asyncio.to_thread(self.config)
@@ -388,7 +577,8 @@ class MeetingKnowledge:
             ):
                 continue
             text, count, closed = await asyncio.to_thread(self._merged, state)
-            if not closed or not count:
+            native, coverage = await asyncio.to_thread(self._native_materials, state, user.locale)
+            if not closed or (not count and not native):
                 continue
             leased = {
                 **state,
@@ -426,7 +616,10 @@ class MeetingKnowledge:
                             {**current, "status": "indexing", "lease_until": 0},
                         )
                     continue
-                summary = await self._summarize(user, text)
+                evidence = native.combine(text, count, user.locale) if native else text
+                summary = await self._summarize(user, evidence)
+                if native:
+                    summary = annotate_summary(summary, coverage)
                 current_raw, current = await asyncio.to_thread(self._state, key)
                 _, latest_config = await asyncio.to_thread(self.config)
                 if (
@@ -444,7 +637,8 @@ class MeetingKnowledge:
                         "meeting_id": state["meeting_id"],
                         "source_members": sorted({s["member"] for s in state["sources"].values()}),
                         "input_digest": state["input_digest"],
-                        "captured_only": True,
+                        "captured_only": not (native and native.materials),
+                        "native_sources": list(native.materials) if native else [],
                     }
                 )
                 heading = (
@@ -456,7 +650,11 @@ class MeetingKnowledge:
                 )
                 note = (
                     "\n\n> "
-                    + tr("knowledge.meetings.captured_note", user.locale)
+                    + (
+                        tr("knowledge.meetings.native.archive_note", user.locale)
+                        if native
+                        else tr("knowledge.meetings.captured_note", user.locale)
+                    )
                     + "\n\n"
                     + tr("knowledge.meetings.source_label", user.locale)
                     + ": `"
@@ -465,7 +663,11 @@ class MeetingKnowledge:
                 )
                 documents = {}
                 for kind, title, content in [
-                    ("transcript", tr("knowledge.meetings.transcript_title", user.locale), text),
+                    (
+                        "transcript",
+                        tr("knowledge.meetings.transcript_title", user.locale),
+                        text or tr("knowledge.meetings.native.no_live", user.locale),
+                    ),
                     ("summary", tr("knowledge.meetings.summary_title", user.locale), summary),
                 ]:
                     name = f"{state['meeting_id']}-{title}-{state['input_digest'][:16]}.md"
