@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import MeetingKnowledgeAdmin from "./MeetingKnowledgeAdmin";
 import { meetingKnowledgeApi } from "../../api/modules/meetingKnowledge";
@@ -75,6 +76,14 @@ const state = {
     },
   ],
 };
+function renderAdmin() {
+  return render(
+    <MemoryRouter>
+      <MeetingKnowledgeAdmin />
+    </MemoryRouter>,
+  );
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(meetingKnowledgeApi.admin).mockResolvedValue(state);
@@ -83,8 +92,11 @@ beforeEach(() => {
 
 it("renders epoch seconds in the server timezone and saves selected scope with its original etag", async () => {
   vi.mocked(meetingKnowledgeApi.save).mockResolvedValue(state);
-  render(<MeetingKnowledgeAdmin />);
+  renderAdmin();
   await screen.findByDisplayValue("Department");
+  expect(
+    screen.getByRole("link", { name: "meetingKnowledge.openLinkedBase" }),
+  ).toHaveAttribute("href", "/enterprise/knowledge?kb=kb");
   expect(screen.getByText(/2026/)).toBeInTheDocument();
   expect(screen.queryByText(/58894/)).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("meetingKnowledge.name"), {
@@ -101,7 +113,7 @@ it("renders epoch seconds in the server timezone and saves selected scope with i
 
 it("keeps saving disabled when department choices cannot load", async () => {
   vi.mocked(userGroupsApi.list).mockRejectedValue(new Error("unavailable"));
-  render(<MeetingKnowledgeAdmin />);
+  renderAdmin();
   await screen.findByText("request failed");
   expect(screen.getByRole("button", { name: "common.save" })).toBeDisabled();
   expect(meetingKnowledgeApi.save).not.toHaveBeenCalled();

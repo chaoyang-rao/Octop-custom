@@ -9618,6 +9618,8 @@
     "serverHint": "Only selected members and groups may submit or read meetings. Transcripts are retained; completion requires indexing. Model usage is billed to the organizing administrator.",
     "prepareBase": "Enable knowledge indexing and create a dedicated knowledge base on the server first.",
     "openBase": "Configure server knowledge",
+    "openLinkedBase": "Open department meeting library",
+    "manageSharing": "Manage department sharing",
     "obsidian": "Connect Obsidian",
     "obsidianHint": "Install the plugin in .obsidian/plugins/ and enter the company HTTPS authority URL and your read-only token. It pulls server documents every minute into Octop会议, never uploads personal notes, and saves conflicts separately.",
     "plugin": "Download Obsidian plugin",

@@ -11,7 +11,9 @@ import {
   Tag,
   Typography,
 } from "antd";
+import { BookOpen } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useHref } from "react-router-dom";
 import {
   meetingKnowledgeApi,
   type MeetingAdminState,
@@ -41,6 +43,13 @@ export default function MeetingKnowledgeAdmin() {
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState("");
   const [token, setToken] = useState("");
+  const savedBaseId = state?.config.kb_id;
+  const linkedBaseHref = useHref({
+    pathname: "/enterprise/knowledge",
+    search: savedBaseId
+      ? new URLSearchParams({ kb: savedBaseId }).toString()
+      : "",
+  });
   const [form] = Form.useForm<MeetingConfig>();
   const load = useCallback(async () => {
     setBusy(true);
@@ -111,9 +120,16 @@ export default function MeetingKnowledgeAdmin() {
   };
   return (
     <Space direction="vertical" size="middle" style={{ width: "100%" }}>
-      <Typography.Title level={4}>
-        {t("meetingKnowledge.title")}
-      </Typography.Title>
+      <Space wrap style={{ width: "100%", justifyContent: "space-between" }}>
+        <Typography.Title level={4} style={{ margin: 0 }}>
+          {t("meetingKnowledge.title")}
+        </Typography.Title>
+        {savedBaseId && (
+          <Button href={linkedBaseHref} icon={<BookOpen size={15} />}>
+            {t("meetingKnowledge.openLinkedBase")}
+          </Button>
+        )}
+      </Space>
       <Alert type="info" showIcon message={t("meetingKnowledge.serverHint")} />
       {error && <Alert type="error" showIcon message={error} />}
       <Form

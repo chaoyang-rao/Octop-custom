@@ -31,6 +31,9 @@ CLIENT_PATH = "/api/auth/enterprise"
 CENTER_PATH = "/api/enterprise"
 BOARD_TEMPLATES_PATH = CENTER_PATH + "/resources/board-templates"
 FEISHU_SENDER_PATH = CENTER_PATH + "/im/feishu/verify"
+SHARED_MEETING_INTAKE_PATH = CENTER_PATH + "/meeting-knowledge/shared-intake"
+SHARED_MEETING_SUMMARY_PATH = SHARED_MEETING_INTAKE_PATH + "/summary"
+SHARED_MEETING_INTAKE_SECRET = "meeting.shared_intake.token"
 FEISHU_DIRECT_START_PATH = CENTER_PATH + "/feishu/start"
 FEISHU_DIRECT_COMPLETE_PREFIX = CENTER_PATH + "/feishu/complete?code="
 FEISHU_DIRECT_DONE_PATH = CENTER_PATH + "/feishu/done"
@@ -803,12 +806,38 @@ class EnterpriseClient:
         )
         return str(state["subject"]), snapshot, origin != self.authority
 
-    async def submit_meeting_record(self, user: User, body: dict[str, Any]) -> dict[str, Any]:
+    async def submit_meeting_record(
+        self, user: User, body: dict[str, Any], *, expected_subject: str = ""
+    ) -> dict[str, Any]:
         """Send captured meeting data using this member's revocable identity grant."""
         await self.authorize(user, force=True)
         state = await asyncio.to_thread(self._state, user.id)
+        if expected_subject and state["subject"] != expected_subject:
+            raise enterprise_error(ErrorCode.ENTERPRISE_FEISHU_SENDER_MISMATCH)
         return await self._remote(
             "POST", CENTER_PATH + "/meeting-knowledge/transcripts", token=state["token"], body=body
+        )
+
+    async def shared_meeting_intake(self, token: str) -> dict[str, Any]:
+        return await self._remote("GET", SHARED_MEETING_INTAKE_PATH, token=token)
+
+    async def submit_shared_meeting_record(
+        self, token: str, body: dict[str, Any]
+    ) -> dict[str, Any]:
+        return await self._remote("POST", SHARED_MEETING_INTAKE_PATH, token=token, body=body)
+
+    async def shared_meeting_summary(
+        self, token: str, meeting_id: str, inviter: str, recipient: str
+    ) -> dict[str, Any]:
+        return await self._remote(
+            "POST",
+            SHARED_MEETING_SUMMARY_PATH,
+            token=token,
+            body={
+                "meeting_id": meeting_id,
+                "inviter_open_id": inviter,
+                "recipient_open_id": recipient,
+            },
         )
 
     async def meeting_vault_request(

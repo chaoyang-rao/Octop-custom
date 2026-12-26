@@ -9618,6 +9618,8 @@
     "serverHint": "仅选定部门分组和成员可提交、查看会议。服务器保留原始转录；索引完成后才显示入库完成。模型消耗计入整理管理员账号。",
     "prepareBase": "请先在服务器启用知识索引并创建专用知识库，再回此处选择。",
     "openBase": "配置服务器知识库",
+    "openLinkedBase": "打开部门会议知识库",
+    "manageSharing": "管理部门授权",
     "obsidian": "连接 Obsidian",
     "obsidianHint": "会议文档保存在服务器。插件放入 Obsidian 的 .obsidian/plugins/ 后启用，填写企业授权中心 HTTPS 地址及本人只读授权。每分钟同步到“Octop会议”目录；不上传个人笔记，本地修改冲突时另存服务器版本。",
     "plugin": "下载 Obsidian 插件",

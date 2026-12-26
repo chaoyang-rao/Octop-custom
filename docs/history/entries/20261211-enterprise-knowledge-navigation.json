@@ -1,0 +1,15 @@
+{
+  "id": "20261211-enterprise-knowledge-navigation",
+  "date": "2026-12-11T20:57:43.020316+08:00",
+  "kind": "企业授权中心与部门知识库双向跳转",
+  "summary": [
+    "从会议知识沉淀打开已配置的知识库，并通过管理部门授权回到对应页签。",
+    "企业站点位于已核对的120601前端基线。新网页在后台持续运行时完成切换。"
+  ],
+  "validation": "前端构建、类型检查及5项相关测试通过。HTTPS回读页面入口、语言文件和服务工作脚本。实测线上登录状态下两次点击完成往返，普通成员展示通过本地浏览器校验。",
+  "status": "企业网页已部署",
+  "evidence": [
+    "/opt/octop-meeting-minutes/20261211/enterprise-knowledge-navigation/deployment.json"
+  ],
+  "files": {}
+}

@@ -1,0 +1,19 @@
+{
+  "id": "20261211-feishu-all-minutes-card-rules",
+  "date": "2026-12-11T12:38:49.782159+08:00",
+  "kind": "会议纪要卡片统一规则",
+  "summary": [
+    "所有新生成和历史重新领取的飞书纪要卡片共用深蓝三段格式、隐藏来源编号和负责人原生提及逻辑。",
+    "完整显示名先匹配，带括号的真实名字不误当备注。只含裸来源编号的行同样隐藏。",
+    "本人私聊已有3张卡片均符合；全程仅重渲染验证，不改原转录及已有卡片。"
+  ],
+  "validation": "网关 make all 939通过。Octop 卡片和共享会议专项27通过。线上9场模拟首次生成、2份实际缓存重领路径及2例带括号显示名验证通过，飞书长连接恢复。",
+  "status": "已部署。",
+  "evidence": [
+    "/opt/octop-meeting-minutes/20261211/meeting-card-all-rules/deployment.json",
+    "docs/custom/meeting-minutes-format.md"
+  ],
+  "files": {
+    "customization/packages/octop_gateway/channels/feishu_minutes_card.py": "09e929dd930a8eb330a6a2ae0320a3c23cd1275275c5122b2ce22da66bf8ed5f"
+  }
+}

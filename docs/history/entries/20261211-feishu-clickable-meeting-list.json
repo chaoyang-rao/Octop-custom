@@ -1,0 +1,22 @@
+{
+  "id": "20261211-feishu-clickable-meeting-list",
+  "date": "2026-12-11T13:43:53.194525+08:00",
+  "kind": "会议列表一键领取纪要",
+  "summary": [
+    "集团会议助手的会议列表卡片为每场可领取的会议显示标题、时间和获取纪要按钮。点击以实际点击人和邀请人归档权限领取纪要。",
+    "在飞书专用服务节点启用列表按钮并恢复长连接。核对十份转录档案及切换前已有的382条会中转录均保留。",
+    "私聊实际收到了包含七场会议的列表卡片，点选后收到对应的三段纪要卡片。服务器上的文字指令处理模拟已通过，几次真实文字请求在飞书显示推送成功，服务未处理。"
+  ],
+  "validation": "网关全量验证940项、Octop相关109项通过。飞书卡片与回调已实测。文字命令到达专用服务仍待验证。",
+  "status": "已启用，文字命令入口待验证",
+  "evidence": [
+    "/opt/octop-meeting-minutes/20261211/clickable-meeting-list/deployment.json",
+    "docs/custom/feishu-shared-meetings.md"
+  ],
+  "files": {
+    "customization/packages/octop_gateway/channels/feishu.py": "fcc8a315fe0fe15f71ddab9ded6914c4c3a9fe6de4d8cea85e669fd57db2596a",
+    "customization/packages/octop_gateway/channels/feishu_shared_meetings.py": "4c77d0b0b54e2b82d19110639b8eacf48b9ca85c44ec6ecb47d9cf0c4f193f5c",
+    "customization/packages/octop/i18n/zh.json": "98a11fea693fbaab0d54238cdbf9d97f04a5a45bdd099e8e1975fb8ae6332467",
+    "customization/packages/octop/i18n/en.json": "8bd3a6fa5ef807bd7f0e5275a7f0229f50b34b17167b492f7736a2c75701f220"
+  }
+}

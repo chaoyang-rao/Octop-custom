@@ -1,0 +1,22 @@
+{
+  "id": "20261211-shared-feishu-department-knowledge-intake",
+  "date": "2026-12-11T19:20:31.041382+08:00",
+  "kind": "飞书会议补录与会后自动入库",
+  "summary": [
+    "通过已核实的邀请人和现有企业授权补录两场真实会议，分别保存130条、839条原文。两份原文和两份纪要均达到可检索状态。",
+    "限定到已验证的飞书邀请人与绑定的企业成员授权。正常结束的记录由服务器后台自动提交至原有部门会议知识库。",
+    "生产后台自动复核同两场提交，回执均送达且没有生成重复文档。企业知识库来源与共享节点原文逐条匹配。"
+  ],
+  "validation": "专用节点健康及飞书长连接通过。Ruff专项与全量类型检查通过，非线上测试6584项通过、41项跳过。全局格式检查有一处既有卡片测试文件的格式差异。",
+  "status": "已启用",
+  "evidence": [
+    "/opt/octop-meeting-minutes/20261211/knowledge-auto-intake/deployment.json",
+    "docs/custom/feishu-shared-meetings.md"
+  ],
+  "files": {
+    "customization/packages/octop/config.py": "ea5802c1e2a463648b208efca00dbdd68a45b762ca53cc5f804147b77d7a41cc",
+    "customization/packages/octop/infra/auth/enterprise.py": "b53353974a5baf0c92c139c27230ffa80563bf5e3ea8e3008ec34d4453e2701f",
+    "customization/packages/octop/infra/knowledge/meeting_node.py": "8dd81d55b645baad90958e172071ecaf64e04909e80235adf4bdcb9a3d3a99b1",
+    "customization/packages/octop/infra/knowledge/shared_feishu_meetings.py": "ecb24e4e97d59892a77ebea5c25a4a232db925125c49b1f26b5e897fb1a7fe8a"
+  }
+}

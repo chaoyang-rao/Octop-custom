@@ -1,0 +1,22 @@
+{
+  "id": "20261211-shared-feishu-history-backfill",
+  "date": "2026-12-11T11:49:04.285204+08:00",
+  "kind": "集团会议助手历史会议补录",
+  "modules": [
+    "集团会议归档",
+    "历史转录"
+  ],
+  "reason": "用户要求把此前由会议助手收录的会议纳入集团模式。",
+  "summary": [
+    "同一机器人应用的9场已结束会议按3位原邀请人复制到共享模式的独立归档。",
+    "三位均通过线上飞书应用可用名单核对。原始转录保持一致，归属不重分配。",
+    "先前已验证、原文摘要哈希一致的一份纪要随记录复制。其他历史会议可按集团模式领取并生成。"
+  ],
+  "validation": "线上数据预演、事务写入、原档比对、三位邀请人隔离、请求者列表及原生纪要卡片模拟回读均通过。",
+  "status": "已补录。",
+  "evidence": [
+    "/opt/octop-meeting-minutes/20261211/shared-history-backfill/backfill-receipt.json",
+    "docs/custom/feishu-shared-meetings.md"
+  ],
+  "files": {}
+}

@@ -1,0 +1,24 @@
+{
+  "id": "20261211-shared-feishu-multi-member-intake",
+  "date": "2026-12-11T19:48:55.036281+08:00",
+  "kind": "部门会议自动入库多成员授权",
+  "summary": [
+    "为部门库现有六名授权成员绑定会议助手应用身份，六人均通过企业权限与飞书应用可用范围核验。",
+    "专用会议凭证只允许读取授权范围及提交普通结束的会议记录。中心以实际邀请人权限收录，拒绝未绑定、撤权及超出本轮生效范围的来源。",
+    "两节点健康，飞书长连接恢复，后台多次向企业端获取授权成功；核对原有十三场的索引记录与部门授权范围。"
+  ],
+  "validation": "六名成员线上权限校验，后台轮询通过，42项相关回归、全量类型检查和6586项非线上测试通过，覆盖越权、撤权、双成员提交与去重。",
+  "status": "已上线",
+  "evidence": [
+    "/opt/octop-meeting-minutes/20261211/multi-member-intake/deployment.json",
+    "docs/custom/feishu-shared-meetings.md"
+  ],
+  "files": {
+    "customization/packages/octop/api/deps.py": "9e6e3c00b289d037839fee3858974f2d87d631e825749447cf3f8f793e783611",
+    "customization/packages/octop/api/routers/meeting_knowledge.py": "66c31dde08c11ea413d2f6eb54a94bbc779aecee0ddd15a1a4c5e57a587984f3",
+    "customization/packages/octop/infra/auth/enterprise.py": "925ada502f09bb683445daf44436b9f65d1e9b2e02891ea0c570a2d622f21e67",
+    "customization/packages/octop/infra/knowledge/meeting_node.py": "c7730a7a65b784a936a822f76dfaba9b87dcebc41262ebdc9ac66cce240f93c2",
+    "customization/packages/octop/infra/knowledge/meetings.py": "a2b1eb8158bbe9bc7c7f0dbda3354a6a09508fa1b94d674f11f9dfbd34c51c18",
+    "customization/packages/octop/infra/knowledge/shared_feishu_intake.py": "6c96ce0fdf06a55cba40a9dc8ea2742acca0c8c01ff52ee3aa366ea71d7514c4"
+  }
+}

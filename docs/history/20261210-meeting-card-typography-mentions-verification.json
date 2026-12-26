@@ -1,0 +1,235 @@
+{
+  "date": "2026-12-10T20:00:59.983831+08:00",
+  "request": "主标题放大加粗，章节标题加粗，结论正文无序列表，负责人按已验证身份生成原生@",
+  "deployment": {
+    "deployed_at": "2026-12-10T11:58:16.476743+00:00",
+    "files_per_service": 7,
+    "services": [
+      "enterprise",
+      "feishu"
+    ],
+    "protected_data_and_unrelated_config_unchanged": true,
+    "authorized_config_delta": {
+      "channel_id": "01M64FBDRRBBHKNG8V07T6ZR86",
+      "field": "minutes_people",
+      "verified_people_count": 4
+    },
+    "before": {
+      "/var/lib/octop-enterprise": {
+        "quick_check": "ok",
+        "config_sha256": "f368bfe61e4e199c432b8ff13b52ca21e1d34a856d97fe7fca29440ab129784b",
+        "users": {
+          "count": 9,
+          "digest": "ec2e8bdb0a4ce07c20ba2a4fa1b81078d6262507767171ff6c4166b395e2e226"
+        },
+        "channels": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        },
+        "providers": {
+          "count": 1,
+          "digest": "79b1d88ed60661a7205b418d3880b50664a4d6325b9d8ab1165899249fe50d36"
+        },
+        "knowledge_bases": {
+          "count": 1,
+          "digest": "f328d138ea956e745fd277fa9cb4c0fa8659f6b08e72c059345c287f264baee4"
+        },
+        "knowledge_documents": {
+          "count": 20,
+          "digest": "130de63b39e4f28f60f4f12e0d5d7c980edef04433c8b86a29c8f5ce4a373030"
+        },
+        "sso_providers": {
+          "count": 1,
+          "digest": "8e2f5df44cf385cb922207156ef0395ed2a219b5d4998ccbc9b0c7162a146a8c"
+        },
+        "meeting_scope_digest": "13725bf703076b02366797b80d42a3d5953aaeb9429ae1ba929e31dea1bdff9c"
+      },
+      "/var/lib/octop-feishu-node": {
+        "quick_check": "ok",
+        "config_sha256": "1b26f069bed2a5258fe09010995949ff026d6d05edd5a642e0f286424bdd11c3",
+        "users": {
+          "count": 1,
+          "digest": "31453110abbe5a3dd00b14b03e20420892f94a29a65c91782ea6f1ff72144dbd"
+        },
+        "channels": {
+          "count": 1,
+          "digest": "c00cf2a5544b18711ac78240893681c0448650efdcc248a325be291d47b30f65"
+        },
+        "providers": {
+          "count": 2,
+          "digest": "89263a88b6bc18fe25ea704764912b4e2c14b1c3c4c225aa25e91ccd924c3e45"
+        },
+        "knowledge_bases": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        },
+        "knowledge_documents": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        },
+        "sso_providers": {
+          "count": 1,
+          "digest": "81c8ce4dfeadb096a834bd7d41e13173913b7ab302ea9719dccad8e86d6de40b"
+        },
+        "meeting_scope_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "after": {
+      "/var/lib/octop-enterprise": {
+        "quick_check": "ok",
+        "config_sha256": "f368bfe61e4e199c432b8ff13b52ca21e1d34a856d97fe7fca29440ab129784b",
+        "users": {
+          "count": 9,
+          "digest": "ec2e8bdb0a4ce07c20ba2a4fa1b81078d6262507767171ff6c4166b395e2e226"
+        },
+        "channels": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        },
+        "providers": {
+          "count": 1,
+          "digest": "79b1d88ed60661a7205b418d3880b50664a4d6325b9d8ab1165899249fe50d36"
+        },
+        "knowledge_bases": {
+          "count": 1,
+          "digest": "f328d138ea956e745fd277fa9cb4c0fa8659f6b08e72c059345c287f264baee4"
+        },
+        "knowledge_documents": {
+          "count": 20,
+          "digest": "130de63b39e4f28f60f4f12e0d5d7c980edef04433c8b86a29c8f5ce4a373030"
+        },
+        "sso_providers": {
+          "count": 1,
+          "digest": "8e2f5df44cf385cb922207156ef0395ed2a219b5d4998ccbc9b0c7162a146a8c"
+        },
+        "meeting_scope_digest": "13725bf703076b02366797b80d42a3d5953aaeb9429ae1ba929e31dea1bdff9c"
+      },
+      "/var/lib/octop-feishu-node": {
+        "quick_check": "ok",
+        "config_sha256": "1b26f069bed2a5258fe09010995949ff026d6d05edd5a642e0f286424bdd11c3",
+        "users": {
+          "count": 1,
+          "digest": "31453110abbe5a3dd00b14b03e20420892f94a29a65c91782ea6f1ff72144dbd"
+        },
+        "channels": {
+          "count": 1,
+          "digest": "c00cf2a5544b18711ac78240893681c0448650efdcc248a325be291d47b30f65"
+        },
+        "providers": {
+          "count": 2,
+          "digest": "89263a88b6bc18fe25ea704764912b4e2c14b1c3c4c225aa25e91ccd924c3e45"
+        },
+        "knowledge_bases": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        },
+        "knowledge_documents": {
+          "count": 0,
+          "digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        },
+        "sso_providers": {
+          "count": 1,
+          "digest": "81c8ce4dfeadb096a834bd7d41e13173913b7ab302ea9719dccad8e86d6de40b"
+        },
+        "meeting_scope_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "files": {
+      "octop/i18n/zh.json": {
+        "expected_sha256": "610dfcc34a16c0cb8a5b751f8bb791cc9df7c3b797b7fb0ab1c67312d122049a",
+        "new_sha256": "6b6a431b251dff6c4a38d213b56cc085f698759ec5faddd2845d871adf1fa592"
+      },
+      "octop/i18n/en.json": {
+        "expected_sha256": "0c776190c8440024519873ac4ef7652542cd91aa2ab4003bf2139d53d8a89872",
+        "new_sha256": "4c600822cdb1b3e97dc49e3a5bb8de75d1b0cfe9fb13b4926f27e94b5f2d4084"
+      },
+      "octop/infra/enterprise_resources/expert_templates/meeting-organizer.md": {
+        "expected_sha256": "ff9ce1b7fb8017049545b37116f3ab521ac16b6896971456668650cc24b6888d",
+        "new_sha256": "057477a12d9bf20b55f50c3ee5f82bace3c401cc59e789d4b70506d93372f281"
+      },
+      "octop_gateway/channels/feishu.py": {
+        "expected_sha256": "55634771d37ac7be553501911b4004aba4e375472edbc6e3f5f4b692d09e6f67",
+        "new_sha256": "9d06418538a32af755569a093fdecc2e7ef0f71b0a8ce6f31cb4f45a2dda3076"
+      },
+      "octop_gateway/channels/feishu_minutes_card.py": {
+        "expected_sha256": "c7d10b7f56859f91bb902835f81481682d120e5d3a142236e687008f6b193a90",
+        "new_sha256": "375bb10850cbc4ba77ba3b5ddab557eba8315b9a18f9145967c0d5afb2750f16"
+      },
+      "octop_gateway/channels/feishu_transcripts.py": {
+        "expected_sha256": "04b84d8cf8932dc3f5fdca8416062596d12cb9ce7f554e634d98129794cbb311",
+        "new_sha256": "b9da0a996deff99fe8efa3e9223c693fcc19eabad811cee751d78264c7a33481"
+      },
+      "octop_gateway/channels/feishu_meetings.py": {
+        "expected_sha256": "1f68fd8d8d2c6d5995bd345a4be64673ed02bb13e734b1b22f488815809d91ec",
+        "new_sha256": "0f29b459dc63bdb08764ed184b9f76a4df1659e03289656d118120a67fde7d8c"
+      }
+    },
+    "backup": "/opt/octop-meeting-minutes/20261210/people-style/deployment/backup",
+    "success": true
+  },
+  "live_checks": {
+    "services": {
+      "octop-enterprise.service": {
+        "active": "active",
+        "pid": "1468823",
+        "feishu_websocket_connected": null,
+        "traceback_count": 0
+      },
+      "octop-feishu.service": {
+        "active": "active",
+        "pid": "1468848",
+        "feishu_websocket_connected": true,
+        "traceback_count": 0
+      }
+    },
+    "configured_verified_people": 4,
+    "resolved_names_and_aliases": 5,
+    "native_mentions_in_smoke": 4,
+    "title_size": "heading-0",
+    "section_size": "heading-2",
+    "private_card_updated": true,
+    "message_id": "om_x100b7e936449e4a0cf50eba4ab989c9",
+    "readback_msg_type": "interactive",
+    "no_new_message_created": true,
+    "visual_check": "Native Feishu desktop title, three sections, conclusion bullets and four mentions observed"
+  },
+  "private_card": {
+    "message_id": "om_x100b7e936449e4a0cf50eba4ab989c9",
+    "method": "PATCH existing message",
+    "new_message_created": false,
+    "recipients": "本人私聊",
+    "matched_owner_count": 4,
+    "alias_resolution": "美琴 -> 刘美琴",
+    "preserved_qualifier": "会上点名，具体承接待确认",
+    "attendance_verified": true,
+    "client_visual_verified": true
+  },
+  "validation": {
+    "main_make_all": "6573 passed, 41 skipped; Ruff and strict mypy passed",
+    "gateway_make_all": "924 passed, 13 integration deselected; Ruff and mypy passed",
+    "main_targeted": "782 passed",
+    "core_and_i18n_targeted": "103 passed",
+    "source_and_frozen_gateway_hashes_equal": true,
+    "original_gateway_worktree_preserved": true
+  },
+  "limitations": [
+    "转录元数据的人员仅为已收录发言者，不代表完整参会名单",
+    "已核实频道人员映射包含4人；未知或同名人员保持身份待确认",
+    "没有扩大机器人通讯录权限或复制个人OAuth凭证",
+    "未提交、合并或发行客户端；未群发；未修改既有共享纪要"
+  ],
+  "files": {
+    "src/octop/i18n/zh.json": "6b6a431b251dff6c4a38d213b56cc085f698759ec5faddd2845d871adf1fa592",
+    "src/octop/i18n/en.json": "4c600822cdb1b3e97dc49e3a5bb8de75d1b0cfe9fb13b4926f27e94b5f2d4084",
+    "src/octop/infra/enterprise_resources/expert_templates/meeting-organizer.md": "057477a12d9bf20b55f50c3ee5f82bace3c401cc59e789d4b70506d93372f281",
+    "customization/packages/octop_gateway/channels/feishu.py": "9d06418538a32af755569a093fdecc2e7ef0f71b0a8ce6f31cb4f45a2dda3076",
+    "customization/packages/octop_gateway/channels/feishu_minutes_card.py": "375bb10850cbc4ba77ba3b5ddab557eba8315b9a18f9145967c0d5afb2750f16",
+    "customization/packages/octop_gateway/channels/feishu_transcripts.py": "b9da0a996deff99fe8efa3e9223c693fcc19eabad811cee751d78264c7a33481",
+    "customization/packages/octop_gateway/channels/feishu_meetings.py": "0f29b459dc63bdb08764ed184b9f76a4df1659e03289656d118120a67fde7d8c",
+    "customization/tracked-program-manifest.json": "c1a788b20b2602939ea54265f7649e0a70c77a676b562fb393fdbeaad7daad81",
+    "tests/unit/gateway/test_feishu_minutes_card.py": "dda894643e0263086864c2a86090fdacad0993c826495c55798ff0b75e6a9809",
+    "docs/custom/meeting-minutes-format.md": "830d3366d323b3a3baba877319d385bd0fc9fb61f2870f844313ba1a483cf506",
+    "docs/custom/meeting-minutes-card.json": "75828fc0749a20e25f2350cc25787bc615f61ce11e85e5faa40ab6c8dd1612ef",
+    "docs/custom/meeting-minutes-preview.html": "4a2cf1579004edd4f81e4f43224e9341236ba77bccecb1b47eb9414aa2c3a8bf"
+  }
+}

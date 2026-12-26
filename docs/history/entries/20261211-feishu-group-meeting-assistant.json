@@ -1,0 +1,38 @@
+{
+  "id": "20261211-feishu-group-meeting-assistant",
+  "date": "2026-12-11T09:43:06.403095+08:00",
+  "kind": "集团会议助手",
+  "modules": [
+    "飞书会议节点",
+    "集团身份校验",
+    "隔离会议归档"
+  ],
+  "reason": "同一飞书组织的集团员工需要使用会议助手。",
+  "summary": [
+    "使用服务器显式绑定的专用飞书应用和频道，校验组织与员工状态。",
+    "员工可邀请入会，会后私聊领取本人邀请并由助手收录的会议纪要。",
+    "归档按组织、频道、应用和邀请人隔离，纪要模型只收到目标会议转录。"
+  ],
+  "validation": "Octop make all 6579 passed / 41 skipped。网关 make all 931 passed / 13 deselected。模拟端到端查档、模型回传、卡片私聊与重复请求均通过。",
+  "status": "本地开发与模拟验收通过，待集团应用权限发布与真实两账号验收。",
+  "evidence": [
+    "docs/custom/feishu-shared-meetings.md",
+    ".cache/group-shared-meetings/make-all-final.log"
+  ],
+  "files": {
+    "src/octop/config.py": "ff351e6c999eb2260c66d9636ea61a04a5da806f93a5be27fac0de9ade80e952",
+    "src/octop/infra/server.py": "04976bc77abd1d08bc16d32871c09709a9b8ce16405e9397d3c9d8acab171037",
+    "src/octop/infra/gateway/gateway.py": "e17b92eb723a720cf3f5e53a09e38336c28946859682a47be86500bee9d343de",
+    "src/octop/infra/knowledge/meetings.py": "80e8450cac7e9ac3ffdf1516a481e08819e49232de17ace8192154dbab127f28",
+    "src/octop/infra/knowledge/shared_feishu_meetings.py": "4d8440b261c1c1c1694ca99724210b4318b42bf2679ea24c8439053419b7acf3",
+    "src/octop/i18n/zh.json": "4e8030138bd98777bb372f7d3b4c2c34e2597285e5c03c367af87cc0c11df7cf",
+    "src/octop/i18n/en.json": "d52f0db648cf12091e6773080017c21088d4cbd42e57623a907b602cc8b696a8",
+    "customization/packages/octop_gateway/channels/feishu.py": "8dd523309ba4bfc3ebb06c254ef3505ab52bf6a09ecc7deb41f012c626fd566d",
+    "customization/packages/octop_gateway/channels/feishu_meetings.py": "96d598d10bbacb32387d1be7f995d44700211b6528c3350c197b6ddf64d54143",
+    "customization/packages/octop_gateway/channels/feishu_shared_meetings.py": "6575ec226afd19892d6c970be0a552add818a743f69de3c6645912765c2e2f0b",
+    "customization/tracked-program-manifest.json": "083db5d8738cee6d80b17bb3a545b168714b56c756d6ec259908bbd5e19b48b3",
+    "tests/unit/enterprise_resources/test_shared_feishu_meetings.py": "60d82dc1238df1b0f96b65e16cc0174cae5808d01018073a6060c389a5d80ba1",
+    "tests/unit/gateway/test_enterprise_feishu_actor.py": "160211640293b8d0bba2adca8ec081e7e17833873f35cf36c7819d442875ffff",
+    "docs/custom/feishu-shared-meetings.md": "ba3127600478559aa901e0dab53aa401cb53b8af1ab2b7b0d7294f50a462a015"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "id": "20261210-meeting-card-title-color",
+  "date": "2026-12-10T21:45:44.112809+08:00",
+  "kind": "原生飞书卡片样式调整",
+  "modules": [
+    "飞书会议纪要"
+  ],
+  "reason": "用户要求加深标题颜色并移除卡片上的来源数字编号。",
+  "summary": [
+    "标题区使用深蓝底和白字。",
+    "卡片隐藏原句编号并省略仅含编号的来源行。原始纪要继续提供原文引用。",
+    "两个服务已部署同一个网关文件。原本人私聊卡片在原位置更新。"
+  ],
+  "validation": "网关 make all 924 passed/13 deselected，主项目卡片专项 18 passed。两个服务健康，飞书节点连接恢复。飞书客户端确认标题配色、来源编号隐藏及4个负责人提及。",
+  "status": "服务器部署及原私聊更新已验证。",
+  "evidence": [
+    "/opt/octop-meeting-minutes/20261210/title-color/deployment.json",
+    "原私聊消息 om_x100b7e936449e4a0cf50eba4ab989c9"
+  ],
+  "files": {
+    "customization/packages/octop_gateway/channels/feishu_minutes_card.py": "67614e804445eec1d5e688e27dfc17140e80c98a3a9ebf2e5a11a82c3de8413a",
+    "customization/tracked-program-manifest.json": "dd7e3b347b7342e6e97a07a1c7f60ff98999bcf9e6cf90bef5bd1e360aeac58d",
+    "tests/unit/gateway/test_feishu_minutes_card.py": "698f8ffbe2d6a17545393d611fbc3a2187be06a99a2132b6f0244d8d3cb1887f",
+    "docs/custom/meeting-minutes-format.md": "c5b498c2c371fd9b60c6a528e9d3a8d424af33c48dc57736441c16412a641280",
+    "docs/custom/meeting-minutes-preview.html": "7e81d9d038428c95475d0170198d2af3776b0be5bf71ca4e3ed7578a3c7c6ef3",
+    "docs/custom/meeting-minutes-card.json": "5b5dfb50a69632173a0adc5aaaad98cbfbdb55540caccf031e98fcde3feb2690"
+  }
+}

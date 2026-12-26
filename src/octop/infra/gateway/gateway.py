@@ -49,6 +49,7 @@ from octop.infra.utils.feishu_colleague import (
 from octop.infra.utils.locale import DEFAULT_LOCALE, Locale
 
 if TYPE_CHECKING:
+    from octop.config import SharedFeishuMeetingsConfig
     from octop.infra.agents.manager import AgentManager
     from octop.infra.db.services import RepoBundle
 
@@ -125,12 +126,14 @@ class Gateway:
         history_archive: Any | None = None,
         instance_id: str | None = None,
         im_actor_resolver: ImActorResolver | None = None,
+        shared_feishu_meetings: SharedFeishuMeetingsConfig | None = None,
     ) -> None:
         from octop.infra.gateway.channels.host_channels import register_host_channels
 
         register_host_channels()
         self._agent_manager = agent_manager
         self._im_actor_resolver = im_actor_resolver
+        self._shared_feishu_meetings = shared_feishu_meetings
         self._repos = repos
         self._instance_id = instance_id or uuid.uuid4().hex
         self._trajectory_service = trajectory_service
@@ -334,6 +337,11 @@ class Gateway:
             return
         rows = self._repos.channel_repo.list_all(include_disabled=False)
         for row in rows:
+            if (
+                self._shared_feishu_meetings
+                and row.channel_id == self._shared_feishu_meetings.channel_id
+            ):
+                continue
             channel = self._channel_manager.get_channel(row.channel_id)
             if channel is None:
                 continue
@@ -636,6 +644,8 @@ class Gateway:
         Same-session IM turns are serialized by ChannelManager. Without this hook,
         ``/stop`` waits behind the in-flight turn and never interrupts it.
         """
+        if self._shared_feishu_meetings and _channel_id == self._shared_feishu_meetings.channel_id:
+            return
         from octop.infra.gateway.process.message_keys import session_key_from_message
         from octop.infra.gateway.slash.parser import parse_slash
 
@@ -749,6 +759,15 @@ class Gateway:
             return {"ok": False, "error": tr("errors.CHANNEL_INVALID_CREDENTIALS", locale)}
         if not isinstance(raw_cfg, dict):
             return {"ok": False, "error": tr("errors.CHANNEL_INVALID_CREDENTIALS", locale)}
+        shared = self._shared_feishu_meetings
+        if "shared_meeting_only" in raw_cfg or (
+            shared
+            and (
+                row.channel_id == shared.channel_id
+                or (row.kind == "feishu" and raw_cfg.get("app_id") == shared.app_id)
+            )
+        ):
+            return {"ok": False, "error": tr("knowledge.meetings.shared.probe", locale)}
 
         manager = self._channel_manager
         if manager is None:
@@ -896,6 +915,33 @@ class Gateway:
         if not self._channel_manager or not self._processor:
             return
         config = self._config_from_row(row)
+        shared = self._shared_feishu_meetings
+        channel_options: dict[str, Any] = {}
+        if "shared_meeting_only" in config or (
+            shared
+            and (
+                row.channel_id == shared.channel_id
+                or (row.kind == "feishu" and config.get("app_id") == shared.app_id)
+            )
+        ):
+            if (
+                shared is None
+                or config.get("shared_meeting_only") is not True
+                or row.channel_id != shared.channel_id
+                or row.kind != "feishu"
+                or config.get("app_id") != shared.app_id
+            ):
+                raise OctopError.localized(ErrorCode.CHANNEL_INVALID_CREDENTIALS)
+            from octop.infra.knowledge.shared_feishu_meetings import shared_meeting_options
+
+            time_zone = (
+                self._agent_manager.octop_config.default_timezone
+                if self._agent_manager is not None
+                else "Asia/Shanghai"
+            )
+            channel_options["shared_meeting_options"] = shared_meeting_options(
+                self._repos, shared, time_zone=time_zone
+            )
         if (
             row.kind == "feishu"
             and feishu_group_colleague_enabled(row)
@@ -931,9 +977,10 @@ class Gateway:
             tenant_id=row.agent_id,
             channel_id=row.channel_id,
             processor=processor,
+            **channel_options,
         )
         registered = manager.get_channel(row.channel_id)
-        if registered is not None:
+        if registered is not None and not channel_options:
             backend = media_backend_for_agent(self._agent_manager, row.agent_id)
             if backend is not None:
                 registered.set_media_backend(backend)

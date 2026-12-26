@@ -1,0 +1,37 @@
+{
+  "id": "20261210-meeting-card-typography-mentions",
+  "date": "2026-12-10T20:00:59.983831+08:00",
+  "kind": "排版与人员提及优化",
+  "modules": [
+    "原生飞书卡片",
+    "会议人物身份"
+  ],
+  "reason": "用户要求扩大并加粗标题、加粗章节、结论使用无序列表并匹配真实负责人@。",
+  "summary": [
+    "原生卡片主标题使用大号加粗蓝色标题区，三个章节加粗，结论正文按要点转成无序列表。",
+    "人员优先采用本次会议已验证身份，再匹配已核实姓名和别名；同名或未知身份保持待确认。",
+    "已更新原本人私聊卡片，核验4位负责人的原生@并保留未确认承接说明；飞书客户端视觉检查通过。",
+    "向企业中心及独立小通节点部署7个程序文件，仅为小通频道新增4人已验证映射；其余配置、成员权限及业务数据摘要保持不变。"
+  ],
+  "validation": "主程序 make all 6573 passed/41 skipped；网关 make all 924 passed/13 integration deselected；两服务健康与当前机器人连接检查通过。",
+  "status": "已部署并更新原私聊消息；没有新增消息、群发、合并或客户端发行。",
+  "evidence": [
+    "docs/history/20261210-meeting-card-typography-mentions-verification.json",
+    "docs/custom/meeting-minutes-format.md",
+    "om_x100b7e936449e4a0cf50eba4ab989c9"
+  ],
+  "files": {
+    "src/octop/i18n/zh.json": "6b6a431b251dff6c4a38d213b56cc085f698759ec5faddd2845d871adf1fa592",
+    "src/octop/i18n/en.json": "4c600822cdb1b3e97dc49e3a5bb8de75d1b0cfe9fb13b4926f27e94b5f2d4084",
+    "src/octop/infra/enterprise_resources/expert_templates/meeting-organizer.md": "057477a12d9bf20b55f50c3ee5f82bace3c401cc59e789d4b70506d93372f281",
+    "customization/packages/octop_gateway/channels/feishu.py": "9d06418538a32af755569a093fdecc2e7ef0f71b0a8ce6f31cb4f45a2dda3076",
+    "customization/packages/octop_gateway/channels/feishu_minutes_card.py": "375bb10850cbc4ba77ba3b5ddab557eba8315b9a18f9145967c0d5afb2750f16",
+    "customization/packages/octop_gateway/channels/feishu_transcripts.py": "b9da0a996deff99fe8efa3e9223c693fcc19eabad811cee751d78264c7a33481",
+    "customization/packages/octop_gateway/channels/feishu_meetings.py": "0f29b459dc63bdb08764ed184b9f76a4df1659e03289656d118120a67fde7d8c",
+    "customization/tracked-program-manifest.json": "c1a788b20b2602939ea54265f7649e0a70c77a676b562fb393fdbeaad7daad81",
+    "tests/unit/gateway/test_feishu_minutes_card.py": "dda894643e0263086864c2a86090fdacad0993c826495c55798ff0b75e6a9809",
+    "docs/custom/meeting-minutes-format.md": "830d3366d323b3a3baba877319d385bd0fc9fb61f2870f844313ba1a483cf506",
+    "docs/custom/meeting-minutes-card.json": "75828fc0749a20e25f2350cc25787bc615f61ce11e85e5faa40ab6c8dd1612ef",
+    "docs/custom/meeting-minutes-preview.html": "4a2cf1579004edd4f81e4f43224e9341236ba77bccecb1b47eb9414aa2c3a8bf"
+  }
+}

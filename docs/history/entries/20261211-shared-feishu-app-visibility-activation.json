@@ -1,0 +1,26 @@
+{
+  "id": "20261211-shared-feishu-app-visibility-activation",
+  "date": "2026-12-11T11:12:55.618557+08:00",
+  "kind": "集团飞书会议助手启用",
+  "modules": [
+    "飞书集团频道",
+    "应用可用名单准入",
+    "集团纪要模型"
+  ],
+  "reason": "用户批准校验组织与飞书应用可用范围，复用当前纪要模型，并启用已部署的集团频道。",
+  "summary": [
+    "运行中的会议助手切换至集团会议专用入口。禁用名单优先，跨组织拒绝。",
+    "以模型专用连接复用 deepseek-flash，已有个人模型授权和企业中心保留。"
+  ],
+  "validation": "网关 make all 934 通过。Octop 相关测试 35 通过。线上本人名单校验、跨组织拒绝、模拟纪要生成及飞书长连接均通过。",
+  "status": "集团频道已启用，飞书按现有应用可用范围开放，全员范围仍待飞书侧设置。",
+  "evidence": [
+    "/opt/octop-meeting-minutes/20261211/group-shared-live/activation.json",
+    "docs/custom/feishu-shared-meetings.md"
+  ],
+  "files": {
+    "customization/packages/octop_gateway/channels/feishu_shared_meetings.py": "fa6a766846ca7526efd2de0ad924927194f3f978ef9a038dc267f8fa175487ee",
+    "docs/custom/feishu-shared-meetings.md": "e65e05ddaca4b2c572b5142df3e9106dcc053028ff3c2353b57222c13cedac3e",
+    "customization/tracked-program-manifest.json": "a881c3af31a1a676e29df5a5fa8eab876bae8ecc282acd59a52883d241162454"
+  }
+}

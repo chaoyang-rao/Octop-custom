@@ -1,0 +1,20 @@
+{
+  "id": "20261211-feishu-card-citation-ranges-and-owner-mentions",
+  "date": "2026-12-11T12:27:41.166187+08:00",
+  "kind": "会议纪要卡片显示修复",
+  "summary": [
+    "隐藏范围形式的原句编号与只含来源编号的行，保留归档原文。",
+    "负责人姓名后附句号、动作时支持同场已验证身份匹配；集团版可使用本场已经核实的姓名与别名。",
+    "两张现有本人私聊卡片均原地更新，原待办和承接说明保留。"
+  ],
+  "validation": "网关 make all 938 项、Octop 卡片与共享会议专项26项通过；飞书原消息回读两张卡片均无来源编号，2位及4位负责人真实提及。",
+  "status": "已上线。",
+  "evidence": [
+    "/opt/octop-meeting-minutes/20261211/meeting-card-owner-citations/deployment.json",
+    "docs/custom/meeting-minutes-format.md"
+  ],
+  "files": {
+    "customization/packages/octop_gateway/channels/feishu_minutes_card.py": "b07976b3ce2b5a2d45316d4c56509bce3fcd51d2f62ea1b64bdd5cb92852b6dd",
+    "customization/packages/octop_gateway/channels/feishu_shared_meetings.py": "079bce7cb2b33c25121aa803e34947c7a93ab9c5ab9f217b56888872ab03ae38"
+  }
+}
