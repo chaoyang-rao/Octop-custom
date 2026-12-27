@@ -18,6 +18,7 @@ from octop.infra.briefs.personal_feishu import (
     AUTH_DEGRADED_MESSAGE,
     PERSONAL_FEISHU_SOURCES,
     PersonalFeishuCollector,
+    _parse_vc_display_info,
     build_personal_feishu_tools,
     hub_personal_feishu_sources,
     personal_feishu_to_brief_metrics,
@@ -434,13 +435,18 @@ def test_verify_attended_meetings_strictly_excludes_unverified() -> None:
         # Real lark-cli 1.0.97 vc +search shape (multiline string display_info, no participants).
         {
             "id": "m_vc_real",
-            "display_info": "生产运营<h>例会</h>\n2026-12-27 14:00 - 15:00 | 组织者: 张三 | 会议号: 987-654-321",
+            "display_info": (
+                "生产运营<h>例会</h>\n"
+                "12月27日 14:00 - 15:00\n"
+                "组织者: 张三 2026年12月27日\n"
+                "ID: 987 654 321"
+            ),
             "meta_data": {"app_link": "https://applink.feishu.cn/client/vc/meeting/987654321"},
         },
         # Even with real display_info/meta_data, explicit non-matching participants must fail-close.
         {
             "id": "m_vc_other_participants",
-            "display_info": "他人会议\n2026-12-27 16:00 - 17:00",
+            "display_info": "他人会议\n12月27日 16:00\n组织者: 李四 2026年12月27日",
             "meta_data": {},
             "participants": [{"open_id": "ou_other"}],
         },
@@ -932,6 +938,34 @@ async def test_feishu_cli_config_key_pinned_against_cross_user_and_traversal(
     assert called == []
 
 
+def test_parse_vc_display_info_chinese_dates_cross_year_and_iso() -> None:
+    # 1. Real lark-cli 1.0.97 multiline Chinese format with M月D日 HH:MM + YYYY年M月D日 + ID: DDD DDD DDD.
+    parsed = _parse_vc_display_info(
+        "生产运营<h>周会</h>\n12月27日 15:00 - 16:00\n组织者: 饶朝洋 2026年12月27日\nID: 555 666 777",
+        reference_now=datetime(2026, 12, 28, 8, 30, tzinfo=UTC),
+    )
+    assert parsed["topic"] == "生产运营周会"
+    assert parsed["start_time"] == "2026-12-27T15:00:00"
+    assert parsed["meeting_no"] == "555666777"
+
+    # 2. Cross-year boundary: on 2027-01-01, "12月31日 16:30" must resolve to 2026 (not 2027).
+    cross_year = _parse_vc_display_info(
+        "年底复盘会\n12月31日 16:30\nID: 123 456 789",
+        reference_now=datetime(2027, 1, 1, 0, 30, tzinfo=UTC),
+    )
+    assert cross_year["topic"] == "年底复盘会"
+    assert cross_year["start_time"] == "2026-12-31T16:30:00"
+    assert cross_year["meeting_no"] == "123456789"
+
+    # 3. Date-only YYYY年M月D日 & ISO compatibility.
+    date_only = _parse_vc_display_info("季度复盘\n组织者: 王总 2026年12月26日")
+    assert date_only["topic"] == "季度复盘"
+    assert date_only["start_time"] == "2026-12-26"
+
+    iso_item = _parse_vc_display_info("ISO 会议\n2026-12-27 09:15 - 10:00")
+    assert iso_item["start_time"] == "2026-12-27T09:15:00"
+
+
 @pytest.mark.asyncio
 async def test_meetings_fail_close_when_participants_missing_and_30s_budget(
     repos: RepoBundle,
@@ -983,7 +1017,9 @@ async def test_meetings_fail_close_when_participants_missing_and_30s_budget(
                                 "id": "m_vc_real_ok",
                                 "display_info": (
                                     "真实<h>生产运营</h>周会\n"
-                                    "2026-12-27 15:00 - 16:00 | 组织者: 饶朝洋 | 会议号: 555-666-777"
+                                    "12月27日 15:00 - 16:00\n"
+                                    "组织者: 饶朝洋 2026年12月27日\n"
+                                    "ID: 555 666 777"
                                 ),
                                 "meta_data": {
                                     "app_link": "https://applink.feishu.cn/client/vc/meeting/555666777"
@@ -1002,19 +1038,38 @@ async def test_meetings_fail_close_when_participants_missing_and_30s_budget(
                 }
             )
         if cmd == ["minutes", "+search"]:
+            # Real lark-cli 1.0.97 minutes +search returns token / display_info / meta_data only
+            # (no meeting_id or meeting_no).
             return json.dumps(
                 {
                     "data": {
                         "items": [
                             {
-                                "minute_token": "obc_verified_ok",
-                                "meeting_no": "555666777",
-                                "title": "真实生产运营周会",
+                                "token": "obc_verified_ok",
+                                "display_info": (
+                                    "真实<h>生产运营</h>周会的妙记\n"
+                                    "12月27日 15:05\n"
+                                    "所有者: 饶朝洋 2026年12月27日"
+                                ),
+                                "meta_data": {
+                                    "app_link": "https://feishu.cn/minutes/obc_verified_ok"
+                                },
                             },
                             {
-                                "minute_token": "obc_unmatched_999",
-                                "meeting_no": "999888777",
-                                "title": "未参会妙记",
+                                "token": "obc_wrong_day_same_title",
+                                "display_info": (
+                                    "真实生产运营周会\n"
+                                    "12月20日 15:00\n"
+                                    "所有者: 饶朝洋 2026年12月20日"
+                                ),
+                                "meta_data": {},
+                            },
+                            {
+                                "token": "obc_unmatched_999",
+                                "display_info": (
+                                    "未参会部门例会\n12月27日 15:00\n所有者: 他人 2026年12月27日"
+                                ),
+                                "meta_data": {},
                             },
                         ]
                     }
@@ -1069,6 +1124,7 @@ async def test_meetings_fail_close_when_participants_missing_and_30s_budget(
     assert digest.meetings[1].time_label == "12-27 17:00"
     assert all("obc_should_never_fetch" not in call for call in fetched_minute_tokens)
     assert all("obc_unmatched_999" not in call for call in fetched_minute_tokens)
+    assert all("obc_wrong_day_same_title" not in call for call in fetched_minute_tokens)
     status_map = {st.source: st for st in digest.source_statuses}
     assert status_map["meetings"].ok is True
     assert status_map["messages"].ok is False and "超时" in (status_map["messages"].error or "")
