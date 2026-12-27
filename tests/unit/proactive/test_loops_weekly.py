@@ -506,15 +506,15 @@ def test_unified_evaluate_loops_and_weekly_sorts_by_priority_and_scenario() -> N
         stale_memories=[
             {
                 "memory_id": "m1",
-                "fact_type": "in_progress",
-                "text": "旧项目状态待核实",
+                "fact_type": "business_snapshot",
+                "text": "旧业务快照已过期",
                 "written_at": int(
                     (datetime(2026, 12, 10, tzinfo=_SH) + timedelta(hours=9)).timestamp()
                 ),
                 "last_verified_at": int(
                     (datetime(2026, 12, 10, tzinfo=_SH) + timedelta(hours=9)).timestamp()
                 ),
-                "state": "needs_verification",
+                "state": "expired",
             }
         ],
         recall_hit_stale=True,
@@ -522,3 +522,251 @@ def test_unified_evaluate_loops_and_weekly_sorts_by_priority_and_scenario() -> N
     findings = evaluate_loops_and_weekly(101, "hub_1", inputs, now=friday_ts)
     codes = [f["scenario_code"] for f in findings]
     assert codes == ["C4", "C6", "C1", "E4", "E5"]
+
+
+def test_c1_fail_closed_missing_attendance_and_synonym_matching() -> None:
+    actions = [
+        # Missing verified_attendance -> fail-closed (skip!)
+        {
+            "action_id": "act_missing_flag",
+            "title": "缺失参会核实标记的行动项",
+            "owner": "张三",
+            "meeting_title": "未知会议",
+            "published_at": _MONDAY_NOW - 48 * 3600,
+        },
+        # Non-bool truthy verified_attendance -> fail-closed (skip!)
+        {
+            "action_id": "act_truthy_str",
+            "title": "字符串参会标记行动项",
+            "owner": "张三",
+            "meeting_title": "未知会议",
+            "published_at": _MONDAY_NOW - 48 * 3600,
+            "verified_attendance": "true",
+        },
+        # Synonym rephrasing ("修复...延迟" vs "解决...超时问题" with same owner) -> cleared (销账)
+        {
+            "action_id": "act_synonym",
+            "title": "【行动项】修复华东仓质检延迟",
+            "owner": "王五",
+            "meeting_title": "仓储例会",
+            "published_at": _MONDAY_NOW - 30 * 3600,
+            "verified_attendance": True,
+        },
+    ]
+    existing_tasks = [
+        {
+            "task_id": "dem_99",
+            "title": "解决华东仓质检超时问题",
+            "owner": "王五",
+            "source_id": "demand",
+        }
+    ]
+    assert (
+        evaluate_c1_unlanded_meeting_actions(101, "hub_1", actions, existing_tasks, now=_MONDAY_NOW)
+        == []
+    )
+
+
+def test_c4_structured_weekly_progress_not_falsely_flagged_empty() -> None:
+    items = [
+        # Non-empty list weekly_progress -> healthy, MUST NOT trigger
+        {
+            "item_id": "p_list_ok",
+            "source_id": "promanage",
+            "name": "列表结构进展项目",
+            "status": "in_progress",
+            "owner": "张三",
+            "last_updated_at": _MONDAY_NOW - 2 * 86400,
+            "weekly_progress": ["完成数据库迁移", "通过压测"],
+        },
+        # Non-empty dict weekly_progress -> healthy, MUST NOT trigger
+        {
+            "item_id": "p_dict_ok",
+            "source_id": "demand",
+            "name": "字典结构进展需求",
+            "status": "active",
+            "owner": "李四",
+            "last_updated_at": _MONDAY_NOW - 1 * 86400,
+            "weekly_progress": {"summary": "接口联调完成", "percent": 80},
+        },
+        # Empty list/dict weekly_progress -> MUST trigger as empty weekly progress
+        {
+            "item_id": "p_empty_struct",
+            "source_id": "promanage",
+            "name": "空列表进展项目",
+            "status": "in_progress",
+            "owner": "王五",
+            "last_updated_at": _MONDAY_NOW - 1 * 86400,
+            "weekly_progress": [],
+        },
+    ]
+    findings = evaluate_c4_stagnant_projects(101, "hub_1", items, now=_MONDAY_NOW)
+    assert len(findings) == 1
+    assert "空列表进展项目" in findings[0]["title"]
+
+
+def test_c5_blocks_empty_shell_title_only_meeting_and_invalid_metrics() -> None:
+    upcoming = [
+        {
+            "event_id": "evt_shell",
+            "title": "售后质量周例会",
+            "domain": "aftersales",
+            "start_at": _MONDAY_NOW + 25 * 60,
+            "status": "confirmed",
+        }
+    ]
+    # Same title, verified attendance, but NO conclusions and NO open_action_items -> empty shell!
+    empty_history = [
+        {
+            "title": "售后质量周例会",
+            "domain": "aftersales",
+            "verified_attendance": True,
+            "ended_at": _MONDAY_NOW - 7 * 86400,
+            "conclusions": [],
+            "open_action_items": [],
+        }
+    ]
+    # Metrics missing unit or watermark -> invalid!
+    invalid_metrics = [
+        {
+            "domain": "aftersales",
+            "metric_name": "返修率",
+            "value": 0.9,
+            "unit": "",
+            "_time_meta": {"watermark": "2026-12-28 08:00"},
+        },
+        {
+            "domain": "aftersales",
+            "metric_name": "质退率",
+            "value": 1.2,
+            "unit": "%",
+        },
+    ]
+    assert (
+        evaluate_c5_pre_meeting_memo(
+            101, "hub_1", upcoming, empty_history, invalid_metrics, now=_MONDAY_NOW
+        )
+        == []
+    )
+
+
+def test_c6_excludes_future_deadlines_and_never_fabricates_missing_age() -> None:
+    tickets = [
+        # Future deadline even with is_overdue=True & overdue_days=5 -> MUST skip!
+        {
+            "ticket_id": "t_future_flagged",
+            "source_id": "dianjian",
+            "title": "未来截止日误标工单",
+            "status": "open",
+            "due_at": _MONDAY_NOW + 2 * 86400,
+            "is_overdue": True,
+            "overdue_days": 5,
+        },
+        # Missing due_at + is_overdue=True -> include, but MUST NOT fabricate "1 天"
+        {
+            "ticket_id": "t_no_due",
+            "source_id": "dianjian",
+            "title": "缺失截止日的超期工单",
+            "status": "open",
+            "is_overdue": True,
+            "owner": "店长A",
+        },
+    ]
+    findings = evaluate_c6_overdue_tickets(101, "hub_1", tickets, now=_MONDAY_NOW)
+    assert len(findings) == 1
+    draft = findings[0]["draft_markdown"]
+    assert "未来截止日误标工单" not in draft
+    assert "缺失截止日的超期工单" in draft
+    assert "1 天" not in draft
+    assert "待补齐" in draft
+
+
+def test_e4_drops_missing_source_unattributed_numbers_and_private_text() -> None:
+    meetings = [
+        # Missing meeting title -> MUST drop (never fabricate "已核实妙记")
+        {
+            "title": "",
+            "verified_attendance": True,
+            "ended_at": _FRIDAY_NOW - 86400,
+            "conclusions": ["无来源数字指标提升 15%"],
+        },
+        # Suspected private chat text -> MUST drop
+        {
+            "title": "普通会议",
+            "verified_attendance": True,
+            "ended_at": _FRIDAY_NOW - 86400,
+            "conclusions": ["私聊原文：老板说先压一压 20%"],
+        },
+    ]
+    tasks = [
+        # Task missing source_name & source_id -> MUST drop (never fabricate "任务进展")
+        {
+            "title": "完成了 12 项缺陷修复",
+            "status": "completed",
+            "completed_at": _FRIDAY_NOW - 3600,
+        },
+        # Private p2p chat task -> MUST drop
+        {
+            "title": "私聊任务同步",
+            "status": "completed",
+            "source_name": "飞书",
+            "chat_type": "p2p",
+            "completed_at": _FRIDAY_NOW - 3600,
+        },
+    ]
+    findings = [
+        # Numeric finding with source_name but NO date/watermark -> MUST drop
+        {
+            "summary": "返修率 1.5%",
+            "source_name": "售后质量",
+        }
+    ]
+    assert (
+        evaluate_e4_weekly_report_draft(
+            101,
+            "hub_1",
+            historical_meetings=meetings,
+            tasks=tasks,
+            weekly_findings=findings,
+            now=_FRIDAY_NOW,
+        )
+        == []
+    )
+
+
+def test_e5_sanitizes_pii_and_separates_sunday_vs_weekday_expired_hit() -> None:
+    memories_input = [
+        {
+            "memory_id": "m_unverified_only",
+            "fact_type": "in_progress",
+            "text": "待核实事项 联系 alice@example.com 或 13812345678",
+            "written_at": _SUNDAY_NOW - 10 * 86400,
+            "last_verified_at": _SUNDAY_NOW - 10 * 86400,
+            "state": "needs_verification",
+        }
+    ]
+    # Non-Sunday with recall_hit_stale=True but ONLY needs_verification (no expired) -> silent!
+    assert (
+        evaluate_e5_memory_health_check(
+            101,
+            "hub_1",
+            stale_memories=memories_input,
+            recall_hit_stale=True,
+            now=_MONDAY_NOW,
+        )
+        == []
+    )
+
+    # Sunday patrol includes needs_verification AND redacts PII via sanitize_personal_text!
+    sunday_findings = evaluate_e5_memory_health_check(
+        101,
+        "hub_1",
+        stale_memories=memories_input,
+        now=_SUNDAY_NOW,
+    )
+    assert len(sunday_findings) == 1
+    draft = sunday_findings[0]["draft_markdown"]
+    assert "alice@example.com" not in draft
+    assert "13812345678" not in draft
+    assert "a***@example.com" in draft
+    assert "138****5678" in draft

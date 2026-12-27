@@ -42,10 +42,16 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from octop.api.common.agent import assert_agent_owner, require_agent_owner_row
-from octop.api.common.memory_client import call_memory_rpc
+from octop.api.common.memory_client import _open_memory_for_agent, call_memory_rpc
 from octop.api.deps import current_user, get_server, require_permission
 from octop.infra.agents.manager import memory_extract_supported_options
-from octop.infra.agents.memory.scoped_dashboard import enrich_memory_staleness
+from octop.infra.agents.memory.scoped_dashboard import (
+    enrich_memory_staleness,
+    extract_proactive_meta_from_memory,
+    load_hub_proactive_meta,
+    lookup_proactive_meta,
+    resolve_memory_timezone,
+)
 from octop.infra.errors import ErrorCode, OctopError
 
 logger = logging.getLogger(__name__)
@@ -336,9 +342,23 @@ async def list_atoms(
     )
     items = result.get("items")
     if isinstance(items, list):
+        zone = resolve_memory_timezone(config_source=server)
+        effective_uid = as_user if as_user is not None else getattr(user, "id", None)
+        proactive_meta = load_hub_proactive_meta(
+            getattr(server, "services", None), server, effective_uid, agent_id
+        )
+        try:
+            mem, _ = _open_memory_for_agent(server, agent_id)
+            proactive_meta.update(extract_proactive_meta_from_memory(mem))
+        except Exception:
+            pass
         for item in items:
             if isinstance(item, dict):
-                enrich_memory_staleness(item)
+                enrich_memory_staleness(
+                    item,
+                    proactive_meta=lookup_proactive_meta(item, proactive_meta),
+                    timezone=zone,
+                )
     return result
 
 

@@ -724,3 +724,37 @@ def test_c5_pre_meeting_and_o5_e4_weekly_cards_with_memory_footer() -> None:
         assert w_card["header"]["template"] == expected_template
         assert expected_preview in json.dumps(w_card, ensure_ascii=False)
         assert _extract_actions(w_card)[0]["text"]["content"] == "📄 展开完整草稿"
+
+
+def test_memory_refs_footer_and_expanded_card_redact_plaintext_pii() -> None:
+    finding = {
+        "finding_id": "pf_pii_mem_1",
+        "scenario_code": "R1",
+        "category": "risk",
+        "priority": "P1",
+        "source_id": "mcp_spms",
+        "source_name": "售后质量",
+        "title": "退货率波动提醒",
+        "summary": "华东仓退货率上升 0.6pp。",
+        "draft_markdown": "建议复核重点 SKU。",
+        "evidence_meta": {
+            "watermark": "2026-12-28 08:00",
+            "memory_refs": [
+                "对接人邮箱 alice@example.com 电话 13812345678",
+                "Bearer sk-secret1234567890abcdef 偏好按区域汇总",
+            ],
+        },
+    }
+    initial = build_proactive_card(finding, action_tokens=_ALL_TOKENS)
+    expanded = build_proactive_action_result_card(
+        finding, action=PROACTIVE_ACTION_EXPAND, action_tokens=_ALL_TOKENS
+    )
+    for card in (initial, expanded):
+        _assert_feishu_json10_card(card)
+        raw = json.dumps(card, ensure_ascii=False)
+        assert "🧠 本条参考了 2 条记忆" in raw
+        assert "alice@example.com" not in raw
+        assert "13812345678" not in raw
+        assert "sk-secret1234567890abcdef" not in raw
+        assert "a***@example.com" in raw
+        assert "138****5678" in raw

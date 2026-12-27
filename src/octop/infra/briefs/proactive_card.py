@@ -21,6 +21,7 @@ from octop.infra.briefs.card import (
     plain_brief_line,
     safe_brief_markdown,
 )
+from octop.infra.briefs.personal_feishu import sanitize_personal_text
 from octop.infra.utils.locale import Locale
 
 PROACTIVE_CARD_ACTION_KIND = "proactive_card_action"
@@ -416,7 +417,9 @@ def _sanitize_memory_refs(refs: Any) -> list[str]:
             )
         else:
             label = str(item)
-        cleaned = sanitize_proactive_text(label)
+        # Strip tracebacks/hashes/markdown first, then redact plaintext emails/phones/tokens/URLs
+        # so markdown-stripping never removes the redaction masks (e.g. a***@example.com).
+        cleaned = sanitize_personal_text(sanitize_proactive_text(label), max_len=160)
         if cleaned:
             out.append(_clip(cleaned, 40))
     return out
@@ -518,10 +521,27 @@ def _memory_check_lines(view: _FindingView) -> list[str]:
         for idx, item in enumerate(raw_items[:5], start=1):
             if not isinstance(item, Mapping):
                 continue
-            ftype = sanitize_proactive_text(str(item.get("fact_type") or "记忆")) or "记忆"
-            summary = _clip(sanitize_proactive_text(str(item.get("summary") or "")), 80)
-            written = sanitize_proactive_text(str(item.get("written_date") or ""))
-            reason = _clip(sanitize_proactive_text(str(item.get("reason") or "")), 48)
+            ftype = (
+                sanitize_personal_text(
+                    sanitize_proactive_text(str(item.get("fact_type") or "记忆")), max_len=32
+                )
+                or "记忆"
+            )
+            summary = _clip(
+                sanitize_personal_text(
+                    sanitize_proactive_text(str(item.get("summary") or "")), max_len=160
+                ),
+                80,
+            )
+            written = sanitize_personal_text(
+                sanitize_proactive_text(str(item.get("written_date") or "")), max_len=32
+            )
+            reason = _clip(
+                sanitize_personal_text(
+                    sanitize_proactive_text(str(item.get("reason") or "")), max_len=80
+                ),
+                48,
+            )
             if not summary:
                 continue
             meta_bits = [bit for bit in (f"写入 {written}" if written else "", reason) if bit]
@@ -532,7 +552,11 @@ def _memory_check_lines(view: _FindingView) -> list[str]:
     if lines:
         return lines
     if view.draft_markdown:
-        return view.draft_markdown.splitlines()[:6]
+        return [
+            sanitize_personal_text(sanitize_proactive_text(line), max_len=160)
+            for line in view.draft_markdown.splitlines()[:6]
+            if line.strip()
+        ]
     return []
 
 
@@ -764,10 +788,16 @@ def _format_ref_list(refs: Any, *, max_items: int = 3) -> list[str]:
     out: list[str] = []
     for item in refs:
         if isinstance(item, Mapping):
-            label = str(item.get("title") or item.get("name") or item.get("label") or "")
+            label = str(
+                item.get("summary")
+                or item.get("title")
+                or item.get("name")
+                or item.get("label")
+                or ""
+            )
         else:
             label = str(item)
-        cleaned = sanitize_proactive_text(label)
+        cleaned = sanitize_personal_text(sanitize_proactive_text(label), max_len=160)
         if cleaned:
             out.append(_clip(cleaned, 80))
         if len(out) >= max_items:

@@ -58,6 +58,37 @@ _NON_WORD_RE = re.compile(r"[\W_]+")
 _ASCII_WORD_RE = re.compile(r"[a-z0-9]{2,}")
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 _DIGIT_RE = re.compile(r"\d")
+_PRIVATE_TEXT_RE = re.compile(
+    r"<at\b|(?:私聊原文|审批意见|会议逐字稿)\s*[:：]",
+    re.IGNORECASE,
+)
+_SYNONYM_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ("落实", "推进"),
+    ("跟进", "推进"),
+    ("执行", "推进"),
+    ("推动", "推进"),
+    ("解决", "处理"),
+    ("修复", "处理"),
+    ("整改", "处理"),
+    ("延迟", "超时"),
+    ("滞后", "超时"),
+    ("逾期", "超时"),
+    ("回顾", "复盘"),
+    ("总结", "复盘"),
+    ("发布", "上线"),
+    ("交付", "上线"),
+    ("排查", "核查"),
+    ("检查", "核查"),
+    ("核验", "核查"),
+    ("复核", "核查"),
+    ("改进", "优化"),
+    ("升级", "优化"),
+    ("撰写", "整理"),
+    ("输出", "整理"),
+    ("梳理", "整理"),
+    ("计划", "方案"),
+)
+_CJK_STOP_CHARS = frozenset("的了和与及在对把被将做为中上下后前并或请需待")
 
 _DONE_STATUSES = frozenset(
     {
@@ -202,7 +233,29 @@ def _is_private_raw(record: Observation) -> bool:
         return True
     origin = str(record.get("origin") or "").strip().casefold()
     source_id = str(record.get("source_id") or "").strip().casefold()
-    return origin in _PRIVATE_ORIGINS or source_id in _PRIVATE_SOURCE_IDS
+    chat_type = str(record.get("chat_type") or "").strip().casefold()
+    if origin in _PRIVATE_ORIGINS or source_id in _PRIVATE_SOURCE_IDS:
+        return True
+    if chat_type in {"p2p", "private", "dm", "direct"}:
+        return True
+    for key in ("title", "summary", "text", "conclusion", "meeting_title"):
+        val = record.get(key)
+        if isinstance(val, str) and _PRIVATE_TEXT_RE.search(val):
+            return True
+    for key in ("conclusions", "open_action_items", "next_steps"):
+        seq = record.get(key)
+        if isinstance(seq, (list, tuple)) and any(
+            isinstance(entry, str) and _PRIVATE_TEXT_RE.search(entry) for entry in seq
+        ):
+            return True
+    return False
+
+
+def _canonicalize_synonyms(text: str) -> str:
+    cleaned = _ACTION_PREFIX_RE.sub("", text.strip()).casefold()
+    for src, dst in _SYNONYM_REPLACEMENTS:
+        cleaned = cleaned.replace(src, dst)
+    return cleaned
 
 
 def _normalize_title(text: str) -> str:
@@ -211,15 +264,26 @@ def _normalize_title(text: str) -> str:
 
 
 def _extract_tokens(text: str) -> set[str]:
-    cleaned = _ACTION_PREFIX_RE.sub("", text.strip()).casefold()
+    cleaned = _canonicalize_synonyms(text)
     tokens: set[str] = set(_ASCII_WORD_RE.findall(cleaned))
     for run in _CJK_RUN_RE.findall(cleaned):
         if len(run) == 1:
-            tokens.add(run)
+            if run not in _CJK_STOP_CHARS:
+                tokens.add(run)
         else:
             for idx in range(len(run) - 1):
                 tokens.add(run[idx : idx + 2])
     return tokens
+
+
+def _extract_content_units(text: str) -> set[str]:
+    cleaned = _canonicalize_synonyms(text)
+    units: set[str] = set(_ASCII_WORD_RE.findall(cleaned))
+    for run in _CJK_RUN_RE.findall(cleaned):
+        for ch in run:
+            if ch not in _CJK_STOP_CHARS:
+                units.add(ch)
+    return units
 
 
 def _titles_similar(
@@ -234,23 +298,38 @@ def _titles_similar(
         return False
     if norm_l == norm_r:
         return True
+    canon_l = _NON_WORD_RE.sub("", _canonicalize_synonyms(left))
+    canon_r = _NON_WORD_RE.sub("", _canonicalize_synonyms(right))
+    if canon_l and canon_l == canon_r:
+        return True
     shorter = min(len(norm_l), len(norm_r))
     if shorter >= 4 and (norm_l in norm_r or norm_r in norm_l):
         return True
+    shorter_c = min(len(canon_l), len(canon_r))
+    if shorter_c >= 4 and (canon_l in canon_r or canon_r in canon_l):
+        return True
     tok_l = _extract_tokens(left)
     tok_r = _extract_tokens(right)
-    if not tok_l or not tok_r:
-        return False
-    inter = tok_l & tok_r
-    if not inter:
-        return False
-    jaccard = len(inter) / len(tok_l | tok_r)
-    overlap = len(inter) / min(len(tok_l), len(tok_r))
-    if jaccard >= 0.45:
-        return True
-    if len(inter) >= 2 and overlap >= 0.60:
-        return True
-    return bool(same_owner and len(inter) >= 2 and overlap >= 0.40)
+    if tok_l and tok_r:
+        inter = tok_l & tok_r
+        if inter:
+            jaccard = len(inter) / len(tok_l | tok_r)
+            overlap = len(inter) / min(len(tok_l), len(tok_r))
+            if jaccard >= 0.40:
+                return True
+            if len(inter) >= 2 and overlap >= 0.55:
+                return True
+            if same_owner and len(inter) >= 2 and overlap >= 0.35:
+                return True
+    if same_owner:
+        units_l = _extract_content_units(left)
+        units_r = _extract_content_units(right)
+        if units_l and units_r:
+            shared = units_l & units_r
+            ratio = len(shared) / min(len(units_l), len(units_r))
+            if len(shared) >= 4 and ratio >= 0.60:
+                return True
+    return False
 
 
 def _owners_match(left: str, right: str) -> bool:
@@ -312,7 +391,7 @@ def _safe_panel_url(raw: str | None) -> str | None:
     return None
 
 
-def _short_date_label(record: Observation, zone: ZoneInfo, *, now: int) -> str:
+def _short_date_label(record: Observation, zone: ZoneInfo, *, now: int | None = None) -> str:
     watermark = _watermark(record)
     if watermark:
         full_match = re.search(r"\b\d{4}-(\d{2})-(\d{2})\b", watermark)
@@ -321,11 +400,55 @@ def _short_date_label(record: Observation, zone: ZoneInfo, *, now: int) -> str:
         short_match = re.search(r"(?<!\d)(\d{2})-(\d{2})(?!\d)", watermark)
         if short_match:
             return f"{short_match.group(1)}-{short_match.group(2)}"
-    for key in ("occurred_at", "ended_at", "completed_at", "collected_at", "updated_at"):
+    for key in (
+        "occurred_at",
+        "ended_at",
+        "completed_at",
+        "collected_at",
+        "updated_at",
+        "created_at",
+    ):
         ts = _parse_ts(record.get(key), zone)
         if ts is not None:
             return datetime.fromtimestamp(ts, zone).strftime("%m-%d")
-    return datetime.fromtimestamp(now, zone).strftime("%m-%d")
+    return datetime.fromtimestamp(now, zone).strftime("%m-%d") if now is not None else ""
+
+
+def _extract_progress_text(value: object, *, max_len: int = 400) -> str:
+    """Extract sanitized text from string or structured (list/dict) weekly progress."""
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, str):
+        cleaned = _text(value, max_len)
+        return "" if cleaned.strip().casefold() in _EMPTY_PROGRESS_TOKENS else cleaned
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return f"{value:g}"
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        parts: list[str] = []
+        for elem in value:
+            piece = _extract_progress_text(elem, max_len=200)
+            if piece:
+                parts.append(piece)
+            if len(parts) >= 5:
+                break
+        joined = "；".join(parts)
+        return _text(joined, max_len) if joined else ""
+    if isinstance(value, Mapping):
+        preferred = ("summary", "content", "text", "progress", "note", "status", "items", "updates")
+        seen: set[str] = set()
+        parts = []
+        for key in (*preferred, *(str(k) for k in value)):
+            if key in seen or key not in value:
+                continue
+            seen.add(key)
+            piece = _extract_progress_text(value[key], max_len=200)
+            if piece:
+                parts.append(piece)
+            if len(parts) >= 5:
+                break
+        joined = "；".join(parts)
+        return _text(joined, max_len) if joined else ""
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -352,13 +475,23 @@ def evaluate_c1_unlanded_meeting_actions(
         if _is_private_raw(task):
             continue
         task_title = _text(task.get("title") or task.get("summary") or task.get("name"), 200)
+        task_extra = " ".join(
+            part
+            for part in (
+                task_title,
+                _text(task.get("description"), 160),
+                *_str_list(task.get("keywords"), limit=40),
+                *_str_list(task.get("tags"), limit=40),
+            )
+            if part
+        )
         task_owner = _text(task.get("owner") or task.get("assignee"), 60)
         linked_action = _text(
             task.get("source_action_id") or task.get("meeting_action_id"),
             100,
         )
-        if task_title or linked_action:
-            normalized_tasks.append((task_title, task_owner, linked_action))
+        if task_extra or linked_action:
+            normalized_tasks.append((task_extra, task_owner, linked_action))
 
     unlanded: list[dict[str, str]] = []
     source_refs: list[str] = []
@@ -367,7 +500,8 @@ def evaluate_c1_unlanded_meeting_actions(
     for item in meeting_action_items:
         if _is_private_raw(item):
             continue
-        if item.get("verified_attendance") is False:
+        # Fail-closed: only explicitly verified attendance may enter C1.
+        if item.get("verified_attendance") is not True:
             continue
         if _status_lower(item) in _DONE_STATUSES:
             continue
@@ -524,10 +658,9 @@ def evaluate_c4_stagnant_projects(
 
         has_weekly_key = "weekly_progress" in item
         raw_weekly = item.get("weekly_progress")
-        cleaned_weekly = _text(raw_weekly, 400) if isinstance(raw_weekly, str) else ""
+        cleaned_weekly = _extract_progress_text(raw_weekly, max_len=400)
         weekly_empty = item.get("weekly_progress_empty") is True or (
-            has_weekly_key
-            and (raw_weekly is None or cleaned_weekly.strip().casefold() in _EMPTY_PROGRESS_TOKENS)
+            has_weekly_key and not cleaned_weekly
         )
         over_threshold = days_stagnant is not None and days_stagnant >= threshold_days
         if not over_threshold and not weekly_empty:
@@ -535,7 +668,8 @@ def evaluate_c4_stagnant_projects(
 
         owner = _text(item.get("owner") or item.get("assignee"), 60) or "未标注"
         last_progress = (
-            _text(item.get("last_progress") or item.get("latest_progress"), 400)
+            _extract_progress_text(item.get("last_progress"), max_len=400)
+            or _extract_progress_text(item.get("latest_progress"), max_len=400)
             or cleaned_weekly
             or "（周进展为空）"
         )
@@ -670,22 +804,34 @@ def evaluate_c5_pre_meeting_memo(
         ).casefold()
         event_series = _text(event.get("series_id") or event.get("recurring_id"), 100).casefold()
 
-        # Match verified historical meetings (newest first)
-        matched_meetings: list[tuple[int, Observation]] = []
+        # Match verified historical meetings that have real conclusions or open action items.
+        matched_meetings: list[tuple[int, Observation, list[str], list[str]]] = []
         for meeting in historical_meetings:
-            if _is_private_raw(meeting) or meeting.get("verified_attendance") is False:
+            if _is_private_raw(meeting) or meeting.get("verified_attendance") is not True:
                 continue
-            if _event_matches_record(event_title, event_topic, event_series, meeting):
-                ts = (
-                    _parse_ts(
-                        meeting.get("ended_at")
-                        or meeting.get("occurred_at")
-                        or meeting.get("published_at"),
-                        zone,
-                    )
-                    or 0
+            if not _event_matches_record(event_title, event_topic, event_series, meeting):
+                continue
+            conclusions = _str_list(meeting.get("conclusions"), limit=200)
+            if not conclusions:
+                single_conclusion = _text(meeting.get("conclusion") or meeting.get("summary"), 240)
+                if single_conclusion:
+                    conclusions = [single_conclusion]
+            open_items = _str_list(
+                meeting.get("open_action_items") or meeting.get("action_items"),
+                limit=180,
+            )
+            if not conclusions and not open_items:
+                continue
+            ts = (
+                _parse_ts(
+                    meeting.get("ended_at")
+                    or meeting.get("occurred_at")
+                    or meeting.get("published_at"),
+                    zone,
                 )
-                matched_meetings.append((ts, meeting))
+                or 0
+            )
+            matched_meetings.append((ts, meeting, conclusions, open_items))
         matched_meetings.sort(key=lambda pair: -pair[0])
 
         # Match authorized business metrics with real numeric values, units, and watermarks (<=2)
@@ -699,7 +845,13 @@ def evaluate_c5_pre_meeting_memo(
             val = _number(metric.get("value"))
             unit = _text(metric.get("unit"), 20)
             watermark = _watermark(metric)
-            if not metric_name or val is None or not unit or not watermark:
+            if (
+                not metric_name
+                or val is None
+                or not unit
+                or not any(c.isalpha() or c in "%‰°¥$€" for c in unit)
+                or not watermark
+            ):
                 continue
             src_name = _text(metric.get("source_name"), 60) or "业务看板"
             matched_metrics.append(
@@ -713,7 +865,7 @@ def evaluate_c5_pre_meeting_memo(
             if len(matched_metrics) >= 2:
                 break
 
-        # Strict anti-empty-shell rule: skip if no verified meeting AND no valid metric linked
+        # Strict anti-empty-shell rule: skip if no substantive meeting AND no valid metric linked
         if not matched_meetings and not matched_metrics:
             continue
 
@@ -726,7 +878,7 @@ def evaluate_c5_pre_meeting_memo(
         watermark_out: str | None = None
 
         if matched_meetings:
-            latest_ts, latest_meeting = matched_meetings[0]
+            latest_ts, latest_meeting, conclusions, open_items = matched_meetings[0]
             m_title = (
                 _text(latest_meeting.get("title") or latest_meeting.get("meeting_title"), 100)
                 or "上次会议"
@@ -734,24 +886,13 @@ def evaluate_c5_pre_meeting_memo(
             m_date = (
                 datetime.fromtimestamp(latest_ts, zone).strftime("%m-%d") if latest_ts > 0 else ""
             )
-            conclusions = _str_list(latest_meeting.get("conclusions"), limit=200)
-            if not conclusions:
-                single_conclusion = _text(
-                    latest_meeting.get("conclusion") or latest_meeting.get("summary"), 240
-                )
-                if single_conclusion:
-                    conclusions = [single_conclusion]
-            draft_lines.append("")
-            date_suffix = f"（{m_date}）" if m_date else ""
-            draft_lines.append(f"**上次相关会议结论**｜{m_title}{date_suffix}")
-            for line in conclusions[:3] or ["已关联历史纪要，暂无结构化结论摘要。"]:
-                draft_lines.append(f"- {line}")
             source_refs.append(m_title)
-
-            open_items = _str_list(
-                latest_meeting.get("open_action_items") or latest_meeting.get("action_items"),
-                limit=180,
-            )
+            if conclusions:
+                draft_lines.append("")
+                date_suffix = f"（{m_date}）" if m_date else ""
+                draft_lines.append(f"**上次相关会议结论**｜{m_title}{date_suffix}")
+                for line in conclusions[:3]:
+                    draft_lines.append(f"- {line}")
             if open_items:
                 draft_lines.append("")
                 draft_lines.append("**未闭环行动项**")
@@ -823,7 +964,7 @@ def evaluate_c6_overdue_tickets(
 ) -> list[ProactiveFinding]:
     """Detect overdue open rectification/inspection tickets from weekly-dashboard/dianjian."""
     zone = ZoneInfo(timezone)
-    grouped: dict[str, list[tuple[int, str, dict[str, str]]]] = {}
+    grouped: dict[str, list[tuple[int | None, str, dict[str, str]]]] = {}
     source_names: dict[str, str] = {}
     watermarks: dict[str, str] = {}
 
@@ -835,13 +976,17 @@ def evaluate_c6_overdue_tickets(
         due_at = _parse_ts(ticket.get("due_at") or ticket.get("deadline"), zone)
         explicit_days = _number(ticket.get("overdue_days"))
         age_days: int | None = None
-        if due_at is not None and due_at < now:
-            age_days = max(1, (now - due_at) // 86400)
+        if due_at is not None:
+            # Strict gate: future deadlines are never overdue regardless of other flags.
+            if due_at > now:
+                continue
+            age_days = max(1, (now - due_at) // 86400) if due_at < now else 0
         elif explicit_days is not None and explicit_days > 0:
-            age_days = max(1, int(explicit_days))
+            age_days = int(explicit_days)
         elif ticket.get("is_overdue") is True:
-            age_days = 1
-        if age_days is None:
+            # Do not fabricate aging days when deadline & overdue_days are missing.
+            age_days = None
+        else:
             continue
 
         title = _text(ticket.get("title") or ticket.get("summary") or ticket.get("issue"), 140)
@@ -870,28 +1015,36 @@ def evaluate_c6_overdue_tickets(
                     "title": title,
                     "owner": owner,
                     "store": store,
-                    "age_days": str(age_days),
+                    "age_label": f"超期 {age_days} 天"
+                    if age_days is not None
+                    else "已超期（截止日缺失）",
                 },
             )
         )
 
     findings: list[ProactiveFinding] = []
     for source_id in sorted(grouped):
-        entries = sorted(grouped[source_id], key=lambda item: (-item[0], item[1]))
+        entries = sorted(
+            grouped[source_id],
+            key=lambda item: (item[0] is None, -(item[0] or 0), item[1]),
+        )
         total_overdue = len(entries)
-        max_age_days = entries[0][0]
+        known_ages = [entry[0] for entry in entries if entry[0] is not None]
+        max_age_days = max(known_ages) if known_ages else None
         top3 = [entry[2] for entry in entries[:3]]
         source_name = source_names[source_id]
         watermark = watermarks.get(source_id)
         waterline = f"截至 {watermark}" if watermark else "截至本次巡检"
 
-        summary = (
-            f"{source_name}存在 {total_overdue} 条超期未闭环整改/点检工单，"
-            f"最长账龄 {max_age_days} 天（{waterline}）。"
+        age_summary = (
+            f"最长账龄 {max_age_days} 天"
+            if max_age_days is not None
+            else "账龄待补齐（源数据缺失截止日）"
         )
+        summary = f"{source_name}存在 {total_overdue} 条超期未闭环整改/点检工单，{age_summary}（{waterline}）。"
         draft_lines = [
             f"- **超期总条数**：{total_overdue} 条",
-            f"- **最长账龄**：{max_age_days} 天",
+            f"- **最长账龄**：{f'{max_age_days} 天' if max_age_days is not None else '待补齐（源数据缺失截止日）'}",
             f"- **数据源水位线**：{watermark or datetime.fromtimestamp(now, zone).strftime('%Y-%m-%d %H:%M')}",
             "",
             "**Top 3 超期工单摘要**",
@@ -899,13 +1052,13 @@ def evaluate_c6_overdue_tickets(
         for idx, row in enumerate(top3, start=1):
             loc = f"｜{row['store']}" if row["store"] else ""
             draft_lines.append(
-                f"{idx}. **{row['title']}**｜超期 {row['age_days']} 天｜负责人：{row['owner']}{loc}"
+                f"{idx}. **{row['title']}**｜{row['age_label']}｜负责人：{row['owner']}{loc}"
             )
 
         evidence: EvidenceMeta = {
             "watermark": watermark,
             "collected_at": datetime.fromtimestamp(now, zone).isoformat(timespec="seconds"),
-            "completeness": "complete",
+            "completeness": "complete" if max_age_days is not None else "partial",
             "watermark_status": "verified" if watermark else "reference",
             "source_refs": [f"{source_name}:{row['ticket_id']}" for row in top3],
             "memory_refs": [],
@@ -918,7 +1071,7 @@ def evaluate_c6_overdue_tickets(
                 priority="P1",
                 source_id=source_id,
                 source_name=source_name,
-                key=f"overdue:{total_overdue}:{max_age_days}:{top3[0]['ticket_id']}",
+                key=f"overdue:{total_overdue}:{max_age_days if max_age_days is not None else 'unknown'}:{top3[0]['ticket_id']}",
                 title=f"{source_name} {total_overdue} 条工单超期未关",
                 summary=summary,
                 draft_markdown="\n".join(draft_lines),
@@ -960,7 +1113,7 @@ def evaluate_e4_weekly_report_draft(
     source_refs: list[str] = []
 
     for meeting in historical_meetings:
-        if _is_private_raw(meeting) or meeting.get("verified_attendance") is False:
+        if _is_private_raw(meeting) or meeting.get("verified_attendance") is not True:
             continue
         ts = _parse_ts(
             meeting.get("ended_at") or meeting.get("occurred_at") or meeting.get("published_at"),
@@ -968,27 +1121,32 @@ def evaluate_e4_weekly_report_draft(
         )
         if ts is not None and ts < week_start_ts:
             continue
-        m_title = _text(meeting.get("title") or meeting.get("meeting_title"), 100)
-        date_str = _short_date_label(meeting, zone, now=now)
+        # Never fabricate a source label: drop meetings without an explicit compliant source title.
+        m_title = _text(
+            meeting.get("title") or meeting.get("meeting_title") or meeting.get("source_name"),
+            100,
+        )
+        if not m_title:
+            continue
+        date_str = _short_date_label(meeting, zone, now=None)
         conclusions = _str_list(meeting.get("conclusions"), limit=180)
         if not conclusions:
             single = _text(meeting.get("conclusion") or meeting.get("summary"), 180)
             if single:
                 conclusions = [single]
         for line in conclusions[:2]:
-            source_label = m_title or "已核实妙记"
-            if _DIGIT_RE.search(line):
-                progress_items.append(f"- {line}（来源：{source_label} {date_str}）")
-            else:
-                progress_items.append(f"- {line}（{source_label} {date_str}）")
-        if m_title and m_title not in source_refs:
+            if _DIGIT_RE.search(line) and not date_str:
+                continue
+            attr = f"（来源：{m_title} {date_str}）" if date_str else f"（来源：{m_title}）"
+            progress_items.append(f"- {line}{attr}")
+        if m_title not in source_refs:
             source_refs.append(m_title)
         for follow_up in _str_list(
             meeting.get("open_action_items") or meeting.get("next_steps"), limit=160
         )[:2]:
-            if _DIGIT_RE.search(follow_up) and not m_title:
+            if _DIGIT_RE.search(follow_up) and not date_str:
                 continue
-            suffix = f"（来源：{m_title or '本周会议'} {date_str}）"
+            suffix = f"（来源：{m_title} {date_str}）" if date_str else f"（来源：{m_title}）"
             next_week_items.append(f"- {follow_up}{suffix}")
 
     for task in tasks:
@@ -1002,15 +1160,21 @@ def evaluate_e4_weekly_report_draft(
         t_title = _text(task.get("title") or task.get("name"), 160)
         if not t_title:
             continue
+        # Never fabricate a source label for tasks lacking an explicit source.
+        src_name = _text(task.get("source_name") or task.get("source_id"), 60)
+        if not src_name:
+            continue
+        date_str = _short_date_label(task, zone, now=None)
+        if _DIGIT_RE.search(t_title) and not date_str:
+            continue
         status = _status_lower(task)
-        src_name = _text(task.get("source_name") or task.get("source_id"), 60) or "任务进展"
-        date_str = _short_date_label(task, zone, now=now)
+        attr = f"（来源：{src_name} {date_str}）" if date_str else f"（来源：{src_name}）"
         if status in _PROGRESSED_STATUSES:
-            progress_items.append(f"- {t_title}（来源：{src_name} {date_str}）")
+            progress_items.append(f"- {t_title}{attr}")
             if src_name not in source_refs:
                 source_refs.append(src_name)
         elif status in {"open", "todo", "pending", "待处理", "未开始"}:
-            next_week_items.append(f"- 跟进：{t_title}（来源：{src_name} {date_str}）")
+            next_week_items.append(f"- 跟进：{t_title}{attr}")
 
     for finding in weekly_findings:
         if _is_private_raw(finding):
@@ -1024,14 +1188,16 @@ def evaluate_e4_weekly_report_draft(
         f_summary = _text(finding.get("summary") or finding.get("title"), 200)
         if not f_summary:
             continue
+        # Drop any finding lacking an explicit compliant source (especially numeric items).
         src_name = _text(finding.get("source_name"), 60)
-        date_str = _short_date_label(finding, zone, now=now)
-        # Strict attribution: never emit unattributed numbers in weekly report material
-        if _DIGIT_RE.search(f_summary) and not src_name:
+        if not src_name:
             continue
-        attr = f"（来源：{src_name} {date_str}）" if src_name else f"（{date_str}）"
+        date_str = _short_date_label(finding, zone, now=None)
+        if _DIGIT_RE.search(f_summary) and not date_str:
+            continue
+        attr = f"（来源：{src_name} {date_str}）" if date_str else f"（来源：{src_name}）"
         data_risk_items.append(f"- {f_summary}{attr}")
-        if src_name and src_name not in source_refs:
+        if src_name not in source_refs:
             source_refs.append(src_name)
 
     if not progress_items and not data_risk_items and not next_week_items:
@@ -1092,34 +1258,48 @@ def _stale_reason(fact_type: str, state: str) -> str:
     return "记忆已过期，建议停用或重新核验"
 
 
-def _coerce_stale_fact(item: MemoryFact | Observation, zone: ZoneInfo) -> dict[str, object] | None:
+def _coerce_stale_fact(
+    item: MemoryFact | Observation,
+    zone: ZoneInfo,
+    *,
+    allowed_states: frozenset[str],
+) -> dict[str, object] | None:
     if isinstance(item, MemoryFact):
-        if item.state not in ("expired", "needs_verification"):
+        if item.state not in allowed_states:
             return None
-        text = _text(item.text, 160)
-        if not text:
+        text = sanitize_personal_text(item.text, max_len=160)
+        memory_id = sanitize_personal_text(item.memory_id, max_len=100)
+        if not text or not memory_id:
             return None
+        ftype_label = sanitize_personal_text(
+            _FACT_TYPE_LABELS.get(item.fact_type, "其他记忆"), max_len=32
+        )
         return {
-            "memory_id": item.memory_id,
+            "memory_id": memory_id,
             "fact_type": item.fact_type,
-            "fact_type_label": _FACT_TYPE_LABELS.get(item.fact_type, item.fact_type),
+            "fact_type_label": ftype_label,
             "summary": text,
             "written_at": item.written_at,
             "written_date": datetime.fromtimestamp(item.written_at, zone).strftime("%Y-%m-%d"),
             "last_verified_at": item.last_verified_at,
             "state": item.state,
-            "reason": _stale_reason(item.fact_type, item.state),
+            "reason": sanitize_personal_text(_stale_reason(item.fact_type, item.state), max_len=80),
         }
-    if not isinstance(item, Mapping):
+    if not isinstance(item, Mapping) or _is_private_raw(item):
         return None
     state = str(item.get("state") or item.get("staleness_status") or "").strip().casefold()
-    if state not in ("expired", "needs_verification"):
+    if state not in allowed_states:
         return None
-    memory_id = _text(item.get("memory_id") or item.get("id"), 100)
-    text = _text(item.get("text") or item.get("assertion") or item.get("summary"), 160)
+    memory_id = sanitize_personal_text(
+        str(item.get("memory_id") or item.get("id") or ""), max_len=100
+    )
+    raw_text = item.get("text") or item.get("assertion") or item.get("summary")
+    text = sanitize_personal_text(str(raw_text or ""), max_len=160)
     if not memory_id or not text:
         return None
-    fact_type = str(item.get("fact_type") or "in_progress").strip().casefold()
+    raw_fact_type = str(item.get("fact_type") or "in_progress").strip().casefold()
+    fact_type = raw_fact_type if raw_fact_type in _FACT_TYPE_LABELS else "in_progress"
+    ftype_label = sanitize_personal_text(_FACT_TYPE_LABELS[fact_type], max_len=32)
     written_ts = _parse_ts(item.get("written_at") or item.get("created_at"), zone) or 0
     verified_ts = _parse_ts(item.get("last_verified_at"), zone) or written_ts
     written_date = (
@@ -1128,13 +1308,13 @@ def _coerce_stale_fact(item: MemoryFact | Observation, zone: ZoneInfo) -> dict[s
     return {
         "memory_id": memory_id,
         "fact_type": fact_type,
-        "fact_type_label": _FACT_TYPE_LABELS.get(fact_type, fact_type),
+        "fact_type_label": ftype_label,
         "summary": text,
         "written_at": written_ts,
         "written_date": written_date,
         "last_verified_at": verified_ts,
         "state": state,
-        "reason": _stale_reason(fact_type, state),
+        "reason": sanitize_personal_text(_stale_reason(fact_type, state), max_len=80),
     }
 
 
@@ -1150,11 +1330,15 @@ def evaluate_e5_memory_health_check(
     timezone: str = "Asia/Shanghai",
     force: bool = False,
 ) -> list[ProactiveFinding]:
-    """Build Sunday (or stale-recall-triggered) Top-5 memory health check card finding."""
+    """Build Sunday patrol (expired+needs_verification) or non-Sunday expired-hit E5 card."""
     zone = ZoneInfo(timezone)
     local_dt = datetime.fromtimestamp(now, zone)
-    if not force and not recall_hit_stale and local_dt.weekday() != 6:
+    is_sunday_patrol = force or local_dt.weekday() == 6
+    if not is_sunday_patrol and not recall_hit_stale:
         return []
+    allowed_states = (
+        frozenset({"expired", "needs_verification"}) if is_sunday_patrol else frozenset({"expired"})
+    )
 
     raw_items: list[MemoryFact | Observation] = []
     if memory_guard is not None:
@@ -1163,7 +1347,7 @@ def evaluate_e5_memory_health_check(
 
     deduped: dict[str, dict[str, object]] = {}
     for entry in raw_items:
-        normalized = _coerce_stale_fact(entry, zone)
+        normalized = _coerce_stale_fact(entry, zone, allowed_states=allowed_states)
         if normalized is None:
             continue
         mid = str(normalized["memory_id"])
@@ -1194,10 +1378,10 @@ def evaluate_e5_memory_health_check(
     memory_items_meta: list[dict[str, str]] = []
     memory_refs: list[str] = []
     for idx, row in enumerate(top5, start=1):
-        ftype_label = str(row["fact_type_label"])
-        item_summary = str(row["summary"])
+        ftype_label = sanitize_personal_text(str(row["fact_type_label"]), max_len=32)
+        item_summary = sanitize_personal_text(str(row["summary"]), max_len=160)
         written_date = str(row["written_date"])
-        reason = str(row["reason"])
+        reason = sanitize_personal_text(str(row["reason"]), max_len=80)
         draft_lines.append(
             f"{idx}. 【{ftype_label}】{item_summary}｜写入日：{written_date}｜原因：{reason}"
         )
@@ -1210,7 +1394,9 @@ def evaluate_e5_memory_health_check(
                 "state": str(row["state"]),
             }
         )
-        memory_refs.append(f"{ftype_label}：{item_summary[:36]}")
+        memory_refs.append(
+            sanitize_personal_text(f"{ftype_label}：{item_summary[:36]}", max_len=60)
+        )
 
     safe_url = _safe_panel_url(panel_url)
     evidence: dict[str, object] = {
@@ -1226,6 +1412,11 @@ def evaluate_e5_memory_health_check(
         evidence["panel_url"] = safe_url
 
     key = "|".join(str(row["memory_id"]) for row in top5)
+    title = (
+        f"周日记忆体检：待核实/过期 {len(top5)} 条"
+        if is_sunday_patrol
+        else f"记忆过期提醒：命中过期记忆 {len(top5)} 条"
+    )
     return [
         _make_finding(
             user_id=user_id,
@@ -1235,7 +1426,7 @@ def evaluate_e5_memory_health_check(
             source_id="proactive_memory_guard",
             source_name="记忆体检",
             key=key,
-            title=f"周日记忆体检：待核实/过期 {len(top5)} 条",
+            title=title,
             summary=summary,
             draft_markdown="\n".join(draft_lines),
             evidence_meta=cast(EvidenceMeta, evidence),
@@ -1264,7 +1455,7 @@ def evaluate_loops_and_weekly(
             user_id,
             hub_agent_id,
             inputs.meeting_action_items,
-            inputs.existing_tasks,
+            (*inputs.existing_tasks, *inputs.projects_and_demands),
             now=current,
             timezone=timezone,
             min_age_hours=inputs.c1_min_age_hours,
