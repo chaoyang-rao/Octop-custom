@@ -185,6 +185,13 @@ OPENAPI_TAGS: list[dict[str, str]] = [
         "name": "onnx",
         "description": "Local ONNX / fastembed embedding service: enable, catalog, and download.",
     },
+    {
+        "name": "daily-briefs",
+        "description": (
+            "Per-(user, agent) query preference distillation, confirmed brief subscriptions, "
+            "and daily proactive brief preview/push configuration."
+        ),
+    },
 ]
 
 _BEARER_SCHEME = {

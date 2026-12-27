@@ -96,3 +96,71 @@ export interface ProactiveCareConfig {
    */
   episode_filter?: { emotions: string[] } | null;
 }
+
+export interface UserBriefPreferences {
+  user_id: number;
+  agent_id: string;
+  preferences: Record<string, unknown>;
+  daily_brief_enabled: boolean;
+  push_time: string;
+  weekdays_only: boolean;
+  only_on_anomaly: boolean;
+  delivery_channel: "auto" | "feishu" | "web";
+  user_edited: boolean;
+  timezone: string;
+  updated_at: number;
+}
+
+export interface UserBriefSubscription {
+  subscription_id: string;
+  user_id: number;
+  agent_id: string;
+  template_key: string;
+  template_title: string;
+  canonical_prompt: string;
+  tool_blueprint: Array<{
+    tool: string;
+    args_template?: Record<string, unknown>;
+  }>;
+  hit_count: number;
+  last_asked_at: number;
+  status: "candidate" | "suggested" | "subscribed" | "dismissed";
+  suggested_at: number | null;
+  confirmed_at: number | null;
+  last_pushed_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface UserBriefSubscriptionsResponse {
+  user_id: number;
+  agent_id: string;
+  items: UserBriefSubscription[];
+  suggested: UserBriefSubscription[];
+  subscribed: UserBriefSubscription[];
+  digest_count: number;
+  latest_push: {
+    push_id: string;
+    biz_date: string;
+    status: string;
+    delivery_channel: string;
+    session_key: string;
+    summary_preview: string;
+    created_at: number;
+  } | null;
+}
+
+export interface UserBriefDryRunResult {
+  user_id: number;
+  agent_id: string;
+  biz_date: string;
+  status: string;
+  delivered: boolean;
+  dry_run: boolean;
+  has_anomaly: boolean;
+  delivery_channel: string;
+  session_key: string;
+  brief_text: string;
+  items: Array<Record<string, unknown>>;
+  error: string | null;
+}

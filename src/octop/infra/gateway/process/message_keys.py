@@ -153,6 +153,7 @@ _PERSISTED_META_KEYS = (
     "conversation_id",
     "user_openid",
     "group_openid",
+    "sender_union_id",
     "to_handle",
     "event_type",
     "guild_id",
@@ -200,6 +201,8 @@ def sanitize_im_metadata(msg: InboundMessage) -> dict[str, object]:
     chat_type = out.get("chat_type")
     if chat_type == "single":
         out["chat_type"] = ThreadRegistry.CHAT_TYPE_DM
+    if str(out.get("chat_type") or "").lower() in {"group", "topic_group"}:
+        out.pop("sender_union_id", None)
     for key in _EPHEMERAL_SESSION_META:
         out.pop(key, None)
     out.setdefault("channel_type", msg.channel_type or "unknown")

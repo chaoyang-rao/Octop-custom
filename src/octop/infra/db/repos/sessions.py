@@ -293,6 +293,38 @@ class SessionRepo:
             ).fetchall()
         return [SessionRow.from_row(r) for r in rows]
 
+    def list_by_agent_user(
+        self,
+        agent_id: str,
+        user_id: int,
+        *,
+        limit: int = 20,
+    ) -> list[SessionRow]:
+        """Query sessions strictly scoped to one (user_id, agent_id) pair."""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM sessions WHERE agent_id = ? AND user_id = ? "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (agent_id, user_id, limit),
+            ).fetchall()
+        return [SessionRow.from_row(r) for r in rows]
+
+    def list_feishu_dm_by_agent(
+        self,
+        agent_id: str,
+        *,
+        limit: int = 100,
+    ) -> list[SessionRow]:
+        """Query Feishu personal DM sessions for ``agent_id`` without dashboard crowding."""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM sessions "
+                "WHERE agent_id = ? AND channel_type = 'feishu' AND chat_type = 'dm' "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (agent_id, limit),
+            ).fetchall()
+        return [SessionRow.from_row(r) for r in rows]
+
     def unread_totals_by_agent(self, user_id: int, agent_ids: list[str]) -> dict[str, int]:
         if not agent_ids:
             return {}

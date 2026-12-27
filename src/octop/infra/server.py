@@ -24,6 +24,7 @@ from octop.infra.agents.experts.catalog import ExpertCatalog, default_library_ro
 from octop.infra.agents.manager import AgentManager
 from octop.infra.agents.plugins.manager import PluginManager
 from octop.infra.agents.subagents.catalog import SubagentCatalog, default_package_root
+from octop.infra.briefs.runner import DailyBriefService, install_daily_brief_jobs
 from octop.infra.control.mobile.config_probe import ensure_mobile_capabilities_probed
 from octop.infra.cron.manager import CronManager
 from octop.infra.db.factory import open_database, should_defer_control_plane_db
@@ -335,6 +336,7 @@ class AppRuntime:
     user_manager: UserManager
     proactive_scheduler: ProactiveCareScheduler
     trajectory_service: TrajectoryService | None = None
+    daily_brief_service: DailyBriefService | None = None
     history_archive: Any | None = None
     bridge_manager: Any | None = None
     task_manager: TaskManager | None = None
@@ -358,6 +360,8 @@ class AppRuntime:
             care_push_repo=services.repos.care_push_repo,
             thread_repo=services.repos.thread_repo,
         )
+        if self.daily_brief_service is not None:
+            self.daily_brief_service.replace_repos(services.repos)
         if self.trajectory_service is not None:
             from octop.infra.history.trajectory.store import TrajectoryStore  # noqa: PLC0415
 
@@ -721,6 +725,13 @@ class OctopServer:
 
             install_auto_backup_job(cron_mgr, server=self)
 
+        daily_brief_service = DailyBriefService(
+            repos=self.services.repos,
+            gateway=gateway,
+            agent_manager=registry,
+            timezone=config.default_timezone,
+        )
+
         registry.set_cron_manager(cron_mgr)
         registry.set_team_processor(gateway.processor.teams)
         hitl_session_store = gateway.processor.hitl_coordinator.session_policies
@@ -760,6 +771,8 @@ class OctopServer:
             await asyncio.to_thread(access_for(self).ensure_default)
         if not config.enterprise_center_enabled and not self._client_update_pending:
             await proactive_scheduler.start_all()
+        if self._serve_background and not self._client_update_pending:
+            install_daily_brief_jobs(cron_mgr, brief_service=daily_brief_service)
 
         from octop.infra.auth.mfa import MfaService
 
@@ -812,6 +825,7 @@ class OctopServer:
             cron_manager=cron_mgr,
             user_manager=user_mgr,
             proactive_scheduler=proactive_scheduler,
+            daily_brief_service=daily_brief_service,
             trajectory_service=trajectory_service,
             history_archive=history_archive,
             bridge_manager=bridge_mgr,
@@ -906,6 +920,8 @@ class OctopServer:
 
         install_auto_renewal_job(rt.cron_manager, paths=self.paths)
         install_auto_backup_job(rt.cron_manager, server=self)
+        if rt.daily_brief_service is not None:
+            install_daily_brief_jobs(rt.cron_manager, brief_service=rt.daily_brief_service)
         await rt.proactive_scheduler.start_all()
         if rt.task_manager is not None:
             await rt.task_manager.start()

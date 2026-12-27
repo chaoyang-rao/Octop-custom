@@ -2570,6 +2570,19 @@ def _ensure_chat_fault_details(db: DatabasePool) -> None:
                 conn.execute(statement)
 
 
+def _ensure_user_brief_schema(db: DatabasePool) -> None:
+    """Idempotently ensure P1 user-expert brief/preference tables exist."""
+    if not _table_exists(db, "users") or not _table_exists(db, "agents"):
+        return
+    suffix = ".pg.sql" if db.dialect == "postgresql" else ".sql"
+    sql = (_MIGRATIONS_DIR / ("035_user_brief_preferences" + suffix)).read_text(encoding="utf-8")
+    with db.transaction() as conn:
+        for statement in _split_pg_sql(sql):
+            upper = statement.upper()
+            if upper.startswith(("CREATE TABLE", "CREATE INDEX", "CREATE UNIQUE INDEX")):
+                conn.execute(statement)
+
+
 def run_migrations(db: DatabasePool) -> None:
     if db.dialect == "sqlite":
         _repair_legacy_schema(db)
@@ -2655,6 +2668,7 @@ def run_migrations(db: DatabasePool) -> None:
     _ensure_user_mfa_schema(db)
     _ensure_instance_lease_schema(db)
     _ensure_control_blobs_schema(db)
+    _ensure_user_brief_schema(db)
     _grant_default_nav_permissions(db)
     _grant_personalization_tab_permissions(db)
     _grant_bridge_permission(db)

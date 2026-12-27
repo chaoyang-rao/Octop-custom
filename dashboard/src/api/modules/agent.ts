@@ -6,6 +6,10 @@ import type {
   ProactiveConfig,
   ProactiveCareConfig,
   TurnRequest,
+  UserBriefDryRunResult,
+  UserBriefPreferences,
+  UserBriefSubscription,
+  UserBriefSubscriptionsResponse,
 } from "../types";
 
 export interface AgentRunningStatus {
@@ -93,6 +97,75 @@ export const agentApi = {
     request<ProactiveCareConfig>(`/agents/${agentId}/proactive-care`, {
       method: "PUT",
       body: JSON.stringify(config),
+    }),
+
+  getUserBriefPreferences: (agentId: string) =>
+    request<UserBriefPreferences>(`/agents/${agentId}/briefs/preferences`),
+
+  updateUserBriefPreferences: (
+    agentId: string,
+    payload: Partial<
+      Pick<
+        UserBriefPreferences,
+        | "preferences"
+        | "daily_brief_enabled"
+        | "push_time"
+        | "weekdays_only"
+        | "only_on_anomaly"
+        | "delivery_channel"
+      >
+    >,
+  ) =>
+    request<UserBriefPreferences>(`/agents/${agentId}/briefs/preferences`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  listUserBriefSubscriptions: (agentId: string) =>
+    request<UserBriefSubscriptionsResponse>(
+      `/agents/${agentId}/briefs/subscriptions`,
+    ),
+
+  confirmUserBriefSubscription: (agentId: string, subscriptionId: string) =>
+    request<UserBriefSubscription>(
+      `/agents/${agentId}/briefs/subscriptions/${subscriptionId}/confirm`,
+      { method: "POST" },
+    ),
+
+  dismissUserBriefSubscription: (agentId: string, subscriptionId: string) =>
+    request<UserBriefSubscription>(
+      `/agents/${agentId}/briefs/subscriptions/${subscriptionId}/dismiss`,
+      { method: "POST" },
+    ),
+
+  toggleUserBriefSubscription: (agentId: string, subscriptionId: string) =>
+    request<UserBriefSubscription>(
+      `/agents/${agentId}/briefs/subscriptions/${subscriptionId}/toggle`,
+      { method: "POST" },
+    ),
+
+  deleteUserBriefSubscription: (agentId: string, subscriptionId: string) =>
+    request<{ deleted: boolean }>(
+      `/agents/${agentId}/briefs/subscriptions/${subscriptionId}`,
+      { method: "DELETE" },
+    ),
+
+  extractUserBriefDigests: (agentId: string) =>
+    request<Record<string, unknown>>(`/agents/${agentId}/briefs/extract`, {
+      method: "POST",
+    }),
+
+  dryRunUserBrief: (
+    agentId: string,
+    options?: { live?: boolean; include_suggested?: boolean },
+  ) =>
+    request<UserBriefDryRunResult>(`/agents/${agentId}/briefs/dry-run`, {
+      method: "POST",
+      body: JSON.stringify({
+        dry_run: true,
+        live: options?.live ?? false,
+        include_suggested: options?.include_suggested ?? true,
+      }),
     }),
 
   getBackgroundUsage: () =>
