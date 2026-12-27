@@ -131,10 +131,11 @@ export function serversToCards(servers: CustomMcpServers): ServerCardState[] {
     collapsed: true,
     oauthConfigured: spec.oauth?.configured === true,
     oauthExpiresAt: spec.oauth?.expires_at,
-    persistentId: String(
-      (spec as CustomMcpServerSpec & { persistent_id?: string })
-        .persistent_id ?? "",
-    ).trim(),
+    persistentId:
+      String(
+        (spec as CustomMcpServerSpec & { persistent_id?: string })
+          .persistent_id ?? "",
+      ).trim() || name,
   }));
 }
 

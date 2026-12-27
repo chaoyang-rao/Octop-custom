@@ -846,7 +846,8 @@ async def test_p1_http_probe_runtime_lists_and_refuses_stdio(
         async def initialize(self) -> None:
             return None
 
-        async def list_tools(self) -> Any:
+        async def list_tools(self, cursor: str | None = None) -> Any:
+            del cursor
             return listed
 
         async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
@@ -970,7 +971,8 @@ async def test_r2_http_runtime_reuses_one_session_and_rechecks_call_policy(
         async def initialize(self) -> None:
             return None
 
-        async def list_tools(self) -> Any:
+        async def list_tools(self, cursor: str | None = None) -> Any:
+            del cursor
             return listed
 
         async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
@@ -1138,7 +1140,8 @@ async def test_final_binding_change_aborts_without_new_call_session(
         async def initialize(self) -> None:
             return None
 
-        async def list_tools(self) -> Any:
+        async def list_tools(self, cursor: str | None = None) -> Any:
+            del cursor
             return listed
 
         async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
@@ -1290,3 +1293,121 @@ def test_closeout_windows_and_node_stack_frames() -> None:
     assert r"C:\app\a.js:1:2" not in cleaned
     assert "node:internal/timers:1:2" not in cleaned
     assert len(cleaned.encode("utf-8")) <= PAYLOAD_LIMIT_BYTES
+
+
+async def test_final_cross_page_duplicate_tool_names_never_called(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = {"n": 0}
+    pages = {
+        None: SimpleNamespace(
+            tools=[
+                Tool(
+                    name="health",
+                    description="alive",
+                    inputSchema={"type": "object", "properties": {}},
+                    annotations=ToolAnnotations(readOnlyHint=True),
+                )
+            ],
+            nextCursor="page-2",
+        ),
+        "page-2": SimpleNamespace(
+            tools=[
+                Tool(
+                    name="health",
+                    description="alive-again",
+                    inputSchema={"type": "object", "properties": {}},
+                    annotations=ToolAnnotations(readOnlyHint=True),
+                )
+            ],
+            nextCursor=None,
+        ),
+    }
+
+    class _Session:
+        async def __aenter__(self) -> _Session:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def initialize(self) -> None:
+            return None
+
+        async def list_tools(self, cursor: str | None = None) -> Any:
+            return pages[cursor]
+
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+            del name, arguments
+            calls["n"] += 1
+            return {"ok": True}
+
+    class _Client:
+        async def __aenter__(self) -> tuple[object, object, Any]:
+            return object(), object(), lambda: None
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "mcp.client.streamable_http.streamablehttp_client",
+        lambda *_args, **_kwargs: _Client(),
+    )
+    monkeypatch.setattr("mcp.ClientSession", lambda *_args, **_kwargs: _Session())
+    runtime = HttpProbeRuntime(
+        {"peer-http": {"transport": "streamable_http", "url": "https://peer.example/mcp"}},
+        user_id=1,
+    )
+    report = await run_first_day_health_check(_source(mcp_server_name="peer-http"), runtime=runtime)
+    assert calls["n"] == 0
+    assert report.recommended_action != "ready_for_onboarding"
+    assert report.evidences == []
+    await runtime.aclose()
+
+
+async def test_final_legacy_rename_keeps_id_and_credentials(node: Any) -> None:
+    node.connector.put_custom_servers(
+        node.alice.id,
+        {
+            "peer-http": {
+                "transport": "streamable_http",
+                "url": "https://peer.example/mcp?tenant=a",
+                "headers": {"Authorization": "Bearer stored-secret"},
+            }
+        },
+    )
+    node.connector.apply_custom_server_oauth(
+        node.alice.id,
+        "peer-http",
+        {"access_token": "old-token", "oauth_client_id": "cid"},
+        issuer="https://peer.example",
+        resource="https://peer.example/mcp?tenant=a",
+    )
+    stored = node.connector.get_custom_servers(node.alice.id)["peer-http"]
+    fallback_id = str(stored.get("persistent_id") or "peer-http")
+    node.connector.put_custom_servers(
+        node.alice.id,
+        {
+            "peer-renamed": {
+                "transport": "streamable_http",
+                "url": "https://peer.example/mcp?tenant=a",
+                "persistent_id": fallback_id,
+                "headers": {"Authorization": "********"},
+            }
+        },
+    )
+    renamed = node.connector.get_custom_servers(node.alice.id)["peer-renamed"]
+    assert renamed["persistent_id"] == fallback_id
+    assert renamed["headers"]["Authorization"] == "Bearer stored-secret"
+    assert renamed["oauth"]["access_token"] == "old-token"
+    merged = merge_preserved_oauth(
+        {
+            "peer-moved": {
+                "transport": "streamable_http",
+                "url": "https://peer.example/mcp/?tenant=a",
+                "persistent_id": fallback_id,
+            }
+        },
+        {"peer-renamed": renamed},
+    )
+    assert "oauth" not in merged["peer-moved"]

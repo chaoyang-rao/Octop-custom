@@ -521,6 +521,30 @@ def restore_masked_credentials(
     return out
 
 
+def _stored_or_fallback_id(name: str, spec: dict[str, Any]) -> str:
+    stored = str(spec.get("persistent_id") or "").strip()
+    return stored or name
+
+
+def _match_existing_server(
+    name: str, spec: dict[str, Any], existing: dict[str, Any]
+) -> dict[str, Any]:
+    """Match the prior record by unique persistent_id, then by the current name."""
+    incoming_id = str(spec.get("persistent_id") or "").strip()
+    if incoming_id:
+        matches = [
+            raw_old
+            for old_name, raw_old in existing.items()
+            if isinstance(raw_old, dict)
+            and _stored_or_fallback_id(str(old_name), raw_old) == incoming_id
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        return {}
+    raw_old = existing.get(name)
+    return raw_old if isinstance(raw_old, dict) else {}
+
+
 def merge_preserved_oauth(
     new_servers: dict[str, Any],
     existing: dict[str, Any],
@@ -531,8 +555,7 @@ def merge_preserved_oauth(
         if not isinstance(raw, dict):
             out[name] = raw
             continue
-        raw_old = existing.get(name)
-        old: dict[str, Any] = raw_old if isinstance(raw_old, dict) else {}
+        old = _match_existing_server(name, raw, existing)
         spec = restore_masked_credentials(name, raw, old)
         spec.pop(_OAUTH_KEY, None)
         if not str(spec.get("persistent_id") or "").strip():

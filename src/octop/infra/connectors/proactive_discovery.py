@@ -863,6 +863,9 @@ class HttpProbeRuntime:
             await self._close_held(key)
 
 
+_LIST_TOOLS_MAX_PAGES = 8
+
+
 def _reject_duplicate_tool_names(tools: Sequence[Mapping[str, Any]]) -> None:
     seen: set[str] = set()
     for item in tools:
@@ -874,9 +877,41 @@ def _reject_duplicate_tool_names(tools: Sequence[Mapping[str, Any]]) -> None:
         seen.add(name)
 
 
+def _page_next_cursor(page: Any) -> str | None:
+    raw = getattr(page, "nextCursor", None)
+    if raw is None and isinstance(page, Mapping):
+        raw = page.get("nextCursor")
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
 async def _list_tools(session: Any) -> list[dict[str, Any]]:
-    listed = await session.list_tools()
-    return normalize_tools(list(listed.tools))
+    collected: list[Any] = []
+    seen_cursors: set[str] = set()
+    cursor: str | None = None
+    for _ in range(_LIST_TOOLS_MAX_PAGES):
+        try:
+            page = await session.list_tools(cursor=cursor)
+        except ProbeRoundAborted:
+            raise
+        except Exception as exc:
+            raise ProbeRoundAborted("MCP tool catalog listing failed") from exc
+        tools = getattr(page, "tools", None)
+        if tools is None:
+            raise ProbeRoundAborted("MCP tool catalog page is invalid")
+        collected.extend(list(tools))
+        nxt = _page_next_cursor(page)
+        if nxt is None:
+            listed = normalize_tools(collected)
+            _reject_duplicate_tool_names(listed)
+            return listed
+        if nxt in seen_cursors:
+            raise ProbeRoundAborted("MCP tool catalog cursor loop")
+        seen_cursors.add(nxt)
+        cursor = nxt
+    raise ProbeRoundAborted("MCP tool catalog truncated")
 
 
 async def build_http_probe_runtime(
@@ -986,12 +1021,12 @@ async def run_first_day_health_check(
         )
     except ProbeRoundAborted as exc:
         source.trust_state = "candidate_unverified"
-        source.reason = sanitize_payload(str(exc) or "ambiguous duplicate tool names")
+        source.reason = sanitize_payload(str(exc) or "tool listing aborted")
         await _close_runtime(runtime)
         return _blocked_report(
             source,
             action="candidate_manual_review",
-            summary=f"{source.display_name}：工具清单存在同名歧义，本轮体检中止",
+            summary=f"{source.display_name}：工具清单异常，本轮体检中止",
         )
     except Exception as exc:
         source.trust_state = "unavailable"
