@@ -59,20 +59,68 @@ async def detect_local_weknora() -> dict[str, Any]:
     }
 
 
-def normalize_tools(raw: list[Any] | None) -> list[dict[str, str]]:
-    out: list[dict[str, str]] = []
+_ANNOTATION_KEYS = (
+    "title",
+    "readOnlyHint",
+    "destructiveHint",
+    "idempotentHint",
+    "openWorldHint",
+)
+
+
+def _annotation_dict(raw: Any) -> dict[str, Any] | None:
+    """Keep MCP ToolAnnotations fields, including ``readOnlyHint`` / ``destructiveHint``."""
+    if raw is None:
+        return None
+    if hasattr(raw, "model_dump"):
+        data = raw.model_dump(exclude_none=True)
+    elif isinstance(raw, dict):
+        data = dict(raw)
+    else:
+        data = {key: getattr(raw, key, None) for key in _ANNOTATION_KEYS}
+    if not isinstance(data, dict):
+        return None
+    kept = {key: data[key] for key in _ANNOTATION_KEYS if key in data and data[key] is not None}
+    return kept or None
+
+
+def tool_record(item: Any) -> dict[str, Any] | None:
+    """Normalize one MCP tool object or dict without dropping annotations or schema."""
+    if isinstance(item, dict):
+        raw = item
+    else:
+        raw = {
+            "name": getattr(item, "name", ""),
+            "description": getattr(item, "description", "") or "",
+            "annotations": getattr(item, "annotations", None),
+            "inputSchema": getattr(item, "inputSchema", None),
+        }
+    name = str(raw.get("name") or "").strip()
+    if not name:
+        return None
+    record: dict[str, Any] = {
+        "name": name,
+        "description": str(raw.get("description") or ""),
+    }
+    annotations = _annotation_dict(raw.get("annotations"))
+    if annotations:
+        record["annotations"] = annotations
+        if "readOnlyHint" in annotations:
+            record["readOnlyHint"] = annotations["readOnlyHint"]
+        if "destructiveHint" in annotations:
+            record["destructiveHint"] = annotations["destructiveHint"]
+    schema = raw.get("inputSchema") or raw.get("input_schema")
+    if isinstance(schema, dict):
+        record["inputSchema"] = schema
+    return record
+
+
+def normalize_tools(raw: list[Any] | None) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
     for item in raw or []:
-        if not isinstance(item, dict):
-            continue
-        name = str(item.get("name") or "").strip()
-        if not name:
-            continue
-        out.append(
-            {
-                "name": name,
-                "description": str(item.get("description") or ""),
-            }
-        )
+        record = tool_record(item)
+        if record is not None:
+            out.append(record)
     return out
 
 
@@ -93,7 +141,7 @@ def http_error_message(response: httpx.Response) -> str | None:
     return f"HTTP {response.status_code}"
 
 
-def static_probe_tools(kind: str) -> list[dict[str, str]]:
+def static_probe_tools(kind: str) -> list[dict[str, Any]]:
     if kind == "tencent-weiyun":
         entry = get_catalog_entry(kind)
         if entry and entry.allowed_tools:
@@ -248,9 +296,7 @@ async def _probe_mcp_sse(
             ):
                 await session.initialize()
                 listed = await session.list_tools()
-                tools = normalize_tools(
-                    [{"name": t.name, "description": t.description or ""} for t in listed.tools]
-                )
+                tools = normalize_tools(list(listed.tools))
                 return {"ok": True, "tool_count": len(tools), "tools": tools}
         except httpx.HTTPStatusError as exc:
             result = _probe_mcp_http_error(exc, kind=kind)
@@ -356,9 +402,7 @@ async def probe_streamable_http_mcp(
             ):
                 await session.initialize()
                 listed = await session.list_tools()
-                tools = normalize_tools(
-                    [{"name": t.name, "description": t.description or ""} for t in listed.tools]
-                )
+                tools = normalize_tools(list(listed.tools))
                 return {"ok": True, "tool_count": len(tools), "tools": tools}
         except httpx.HTTPStatusError as exc:
             result = _probe_mcp_http_error(exc, kind=kind)
@@ -503,7 +547,7 @@ async def probe_connector(
             "status_code": r.status_code,
         }
 
-    probed_tools: list[dict[str, str]] = []
+    probed_tools: list[dict[str, Any]] = []
     try:
         r2 = await safe_request(
             "POST",
@@ -603,9 +647,7 @@ async def _probe_stdio_mcp(connection: dict[str, Any]) -> dict[str, Any]:
             ):
                 await session.initialize()
                 listed = await session.list_tools()
-                tools = normalize_tools(
-                    [{"name": t.name, "description": t.description or ""} for t in listed.tools]
-                )
+                tools = normalize_tools(list(listed.tools))
                 return {"ok": True, "tool_count": len(tools), "tools": tools}
     except TimeoutError:
         return {"ok": False, "error": "stdio MCP probe timed out"}

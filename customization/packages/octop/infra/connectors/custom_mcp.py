@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -17,7 +19,8 @@ CUSTOM_MCP_KIND = "custom-mcp"
 CUSTOM_MCP_DISPLAY_NAME = "自定义 MCP"
 
 _SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
-_META_KEYS = frozenset({"enabled", "display_name", "default_open", "shared"})
+_META_KEYS = frozenset({"enabled", "display_name", "default_open", "shared", "persistent_id"})
+_PERSISTENT_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _OAUTH_KEY = "oauth"
 _SECRET_KEYS = frozenset({_OAUTH_KEY})
 _HARNESS_STRIP_KEYS = _META_KEYS | _SECRET_KEYS
@@ -33,6 +36,64 @@ def is_custom_mcp_kind(kind: str) -> bool:
 
 def synthetic_instance_id(server_name: str) -> str:
     return f"custom:{server_name}"
+
+
+def custom_mcp_persistent_id(
+    server_name: str,
+    spec: dict[str, Any] | None = None,
+    *,
+    parent_instance_id: str = "",
+) -> str:
+    """Stable identity for a custom MCP. Rename of display_name or server key
+    does not change this value when ``persistent_id`` is stored on the spec.
+    """
+    stored = ""
+    if isinstance(spec, dict):
+        stored = str(spec.get("persistent_id") or "").strip()
+    if stored and _PERSISTENT_ID_RE.match(stored):
+        return stored
+    if parent_instance_id:
+        return f"{parent_instance_id}:{server_name}"
+    return server_name
+
+
+def custom_mcp_source_id(
+    server_name: str,
+    spec: dict[str, Any] | None = None,
+    *,
+    parent_instance_id: str = "",
+) -> str:
+    return f"custom:{custom_mcp_persistent_id(server_name, spec, parent_instance_id=parent_instance_id)}"
+
+
+def custom_mcp_schema_fingerprint(spec: dict[str, Any] | None) -> str:
+    """Fingerprint of destination + declared schema. Display rename is ignored."""
+    payload: dict[str, Any] = {}
+    if isinstance(spec, dict):
+        transport = str(spec.get("transport") or "").strip()
+        if transport == "http":
+            transport = "streamable_http"
+        payload["transport"] = transport
+        if transport == "stdio":
+            payload["command"] = str(spec.get("command") or "")
+            payload["args"] = [str(item) for item in (spec.get("args") or [])]
+        else:
+            payload["url"] = str(spec.get("url") or "")
+        tools = spec.get("tools")
+        if isinstance(tools, list):
+            payload["tools"] = tools
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def custom_mcp_allows_auto_probe(spec: dict[str, Any] | None) -> bool:
+    """Unknown local stdio commands must not be auto-launched by proactive scans."""
+    if not isinstance(spec, dict):
+        return False
+    transport = str(spec.get("transport") or "").strip()
+    if transport == "http":
+        transport = "streamable_http"
+    return transport == "streamable_http"
 
 
 def shared_synthetic_instance_id(parent_instance_id: str, server_name: str) -> str:
@@ -184,6 +245,12 @@ def normalize_server_spec(name: str, raw: Any) -> dict[str, Any]:
                 f"server {name!r}: display_name must be at most {_DISPLAY_NAME_MAX} characters"
             )
         spec["display_name"] = display_name
+
+    persistent_id = str(raw.get("persistent_id") or "").strip()
+    if persistent_id:
+        if not _PERSISTENT_ID_RE.match(persistent_id):
+            raise ValueError(f"server {name!r}: persistent_id is invalid")
+        spec["persistent_id"] = persistent_id
 
     if transport == "streamable_http":
         url = validate_mcp_http_url(str(raw.get("url") or ""))
@@ -437,6 +504,10 @@ def merge_preserved_oauth(
         old = existing.get(name) or {}
         spec = restore_masked_credentials(name, raw, old)
         spec.pop(_OAUTH_KEY, None)
+        if not str(spec.get("persistent_id") or "").strip():
+            kept = str(old.get("persistent_id") or "").strip()
+            if kept:
+                spec["persistent_id"] = kept
         if _same_destination(spec, old):
             old_oauth = old.get(_OAUTH_KEY)
             if isinstance(old_oauth, dict) and str(old_oauth.get("access_token") or "").strip():
