@@ -154,7 +154,7 @@ class ConnectorService:
                     or stored.get("internal_token")
                     or new_internal_token()
                 )
-            if row.kind == "agently-cli" and row.credential_blob:
+            if row.kind in {"agently-cli", "feishu-cli"} and row.credential_blob:
                 # Editing a connector must never switch to another instance's grant.
                 existing = decrypt_credentials(self._secret_repo, row.credential_blob)
                 stored["cli_config_key"] = resolve_cli_config_key(existing)
@@ -755,6 +755,30 @@ class ConnectorService:
     def feishu_cli_config_dir(cli_config_key: str) -> Path:
         return PathLayout.from_env().ensure_connector_cli_instance_dir("feishu-cli", cli_config_key)
 
+    @staticmethod
+    def _validate_pre_save_feishu_cli_key(cli_key: str) -> str:
+        key = str(cli_key or "").strip()
+        if not key or "/" in key or "\\" in key or ".." in key or key.startswith("."):
+            raise ValueError("invalid cli_config_key")
+        if not all(ch.isalnum() or ch in "-_" for ch in key) or len(key) > 80:
+            raise ValueError("invalid cli_config_key")
+        return key
+
+    def _cli_key_belongs_to_saved_feishu(self, cli_key: str) -> bool:
+        for row in self._repo.list_all():
+            if row.kind != "feishu-cli":
+                continue
+            if row.instance_id == cli_key:
+                return True
+            if row.credential_blob:
+                try:
+                    existing = decrypt_credentials(self._secret_repo, row.credential_blob)
+                    if str(existing.get("cli_config_key") or "").strip() == cli_key:
+                        return True
+                except Exception:
+                    continue
+        return False
+
     async def start_feishu_user_auth(
         self,
         *,
@@ -765,11 +789,12 @@ class ConnectorService:
         scopes: list[str] | None = None,
     ) -> dict[str, Any]:
         """Begin OAuth device-code login (anonymous / pre-save credentials)."""
+        del cli_config_key  # Never let callers target an existing user/instance CLI dir.
         app_id = str(app_id or "").strip()
         app_secret = str(app_secret or "").strip()
         if not app_id or not app_secret:
             raise ValueError("app_id and app_secret are required")
-        cli_key = str(cli_config_key or "").strip() or new_ulid()
+        cli_key = new_ulid()
         config_dir = self.feishu_cli_config_dir(cli_key)
         started = await asyncio.to_thread(
             start_user_device_login,
@@ -794,9 +819,14 @@ class ConnectorService:
         app_id = str(app_id or "").strip()
         app_secret = str(app_secret or "").strip()
         device_code = str(device_code or "").strip()
-        cli_key = str(cli_config_key or "").strip()
+        cli_key = self._validate_pre_save_feishu_cli_key(cli_config_key)
         if not app_id or not app_secret or not device_code or not cli_key:
             raise ValueError("app_id, app_secret, device_code and cli_config_key are required")
+        if self._cli_key_belongs_to_saved_feishu(cli_key):
+            raise OctopError(
+                ErrorCode.FORBIDDEN,
+                "cli_config_key belongs to an existing connector instance",
+            )
         config_dir = self.feishu_cli_config_dir(cli_key)
         result = await asyncio.to_thread(
             complete_user_device_login,
@@ -884,10 +914,13 @@ class ConnectorService:
         device_code = str(device_code or "").strip()
         if not str(creds.get("cli_config_key") or "").strip():
             creds["cli_config_key"] = instance_id
-        override = str(cli_config_key or "").strip()
-        if override:
-            creds["cli_config_key"] = override
         cli_key = resolve_cli_config_key(creds)
+        override = str(cli_config_key or "").strip()
+        if override and override != cli_key:
+            raise OctopError(
+                ErrorCode.FORBIDDEN,
+                "cli_config_key cannot be rebound to another connector instance",
+            )
         if not app_id or not app_secret or not device_code:
             raise OctopError(
                 ErrorCode.CONNECTOR_INVALID_CREDENTIALS,

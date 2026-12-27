@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from octop.config import OctopConfig
 from octop.infra.briefs.personal_feishu import (
     AUTH_DEGRADED_MESSAGE,
     PERSONAL_FEISHU_SOURCES,
@@ -26,11 +27,14 @@ from octop.infra.briefs.personal_feishu import (
 )
 from octop.infra.briefs.runner import DailyBriefService
 from octop.infra.connectors.accounts.actor import authenticated_vault_actor
+from octop.infra.connectors.builder import validate_create_credentials
 from octop.infra.connectors.crypto import encrypt_credentials
+from octop.infra.connectors.service import ConnectorService
 from octop.infra.crypto.fernet import encrypt_json
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.services import RepoBundle
+from octop.infra.errors import ErrorCode, OctopError
 
 # 2026-12-28 08:35 Asia/Shanghai (Monday)
 _NOW_UTC = datetime(2026, 12, 28, 0, 35, tzinfo=UTC)
@@ -423,10 +427,14 @@ def test_verify_attended_meetings_strictly_excludes_unverified() -> None:
         {"meeting_id": "m2", "participants": [{"open_id": "ou_other"}]},
         {"meeting_id": "m3", "attended": False, "participants": ["ou_me"]},
         {"meeting_id": "", "participants": ["ou_me"]},
+        # Fail-close: missing or empty participants must be excluded even if host_id matches.
+        {"meeting_id": "m_missing_participants", "host_id": "ou_me"},
+        {"meeting_id": "m_empty_participants", "participants": []},
+        {"meeting_id": "m_union_match", "participants": [{"union_id": "on_me"}]},
     ]
-    kept = verify_attended_meetings(records, my_open_id="ou_me", filtered_by_participant_api=True)
-    assert [m["meeting_id"] for m in kept] == ["m1"]
-    assert verify_attended_meetings(records, my_open_id="", filtered_by_participant_api=True) == []
+    kept = verify_attended_meetings(records, my_open_id="ou_me", my_identity_ids={"on_me"})
+    assert [m["meeting_id"] for m in kept] == ["m1", "m_union_match"]
+    assert verify_attended_meetings(records, my_open_id="") == []
 
 
 @pytest.mark.asyncio
@@ -770,3 +778,190 @@ async def test_hub_dry_run_and_push_integrate_personal_feishu_and_degrade_gracef
     dumped = json.dumps(send.await_args.args[2].card, ensure_ascii=False)
     assert "售后质量专家 · 质退率" in dumped
     assert AUTH_DEGRADED_MESSAGE in dumped
+
+
+@pytest.mark.asyncio
+async def test_feishu_cli_config_key_pinned_against_cross_user_and_traversal(
+    repos: RepoBundle,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("OCTOP_HOME", str(tmp_path))
+    alice = repos.user_repo.create(username="alice", password_hash="h1", role="user")
+    bob = repos.user_repo.create(username="bob", password_hash="h2", role="user")
+    svc = ConnectorService(
+        repo=repos.connector_repo,
+        secret_repo=repos.secret_repo,
+        settings_repo=repos.settings_repo,
+        config=OctopConfig(),
+    )
+
+    # 1. Creation ignores caller-supplied cli_config_key.
+    alice_creds = validate_create_credentials(
+        "feishu-cli",
+        {"app_id": "cli_a", "app_secret": "sec_a", "cli_config_key": "victim_key"},
+    )
+    assert alice_creds["cli_config_key"] != "victim_key"
+    repos.connector_repo.create(
+        instance_id="inst_alice",
+        user_id=alice,
+        kind="feishu-cli",
+        display_name="Alice Feishu",
+        mcp_server_name="feishu_alice",
+    )
+    svc.encrypt_and_store(instance_id="inst_alice", payload=alice_creds)
+    alice_key = svc.decrypt("inst_alice")["cli_config_key"]
+
+    # 2. User B creating an instance with Alice's cli_config_key gets an isolated fresh key.
+    bob_creds = validate_create_credentials(
+        "feishu-cli",
+        {"app_id": "cli_b", "app_secret": "sec_b", "cli_config_key": alice_key},
+    )
+    assert bob_creds["cli_config_key"] != alice_key
+    repos.connector_repo.create(
+        instance_id="inst_bob",
+        user_id=bob,
+        kind="feishu-cli",
+        display_name="Bob Feishu",
+        mcp_server_name="feishu_bob",
+    )
+    svc.encrypt_and_store(instance_id="inst_bob", payload=bob_creds)
+    bob_key = svc.decrypt("inst_bob")["cli_config_key"]
+    assert bob_key != alice_key
+
+    # 3. Updating Bob's credentials cannot switch cli_config_key to Alice's key.
+    svc.encrypt_and_store(
+        instance_id="inst_bob",
+        payload={**bob_creds, "cli_config_key": alice_key},
+    )
+    assert svc.decrypt("inst_bob")["cli_config_key"] == bob_key
+
+    # 4. Completing user auth for Bob's instance refuses rebinding to Alice's cli_config_key.
+    with pytest.raises(OctopError) as ei:
+        await svc.complete_feishu_user_auth_for_instance(
+            "inst_bob",
+            bob,
+            device_code="DEV123",
+            cli_config_key=alice_key,
+        )
+    assert ei.value.code == ErrorCode.FORBIDDEN
+
+    # 5. Defense-in-depth in PersonalFeishuCollector: even tampered DB rows with Alice's key
+    # or path traversal keys are strictly refused without invoking CLI.
+    called: list[list[str]] = []
+
+    def _never_call(argv: list[str], env: Mapping[str, str], timeout_s: float) -> str:
+        del env, timeout_s
+        called.append(list(argv))
+        raise AssertionError("CLI must not be invoked for colliding or traversal cli_config_key")
+
+    collector = PersonalFeishuCollector(
+        repos=repos,
+        cli_runner=_never_call,
+        env_preparer=_fake_env_preparer,
+    )
+    for bad_key in (alice_key, "../" + alice_key, "bad/path"):
+        tampered = encrypt_credentials(
+            repos.secret_repo,
+            {
+                "app_id": "cli_b",
+                "app_secret": "sec_b",
+                "instance_id": "inst_bob",
+                "cli_config_key": bad_key,
+                "default_as": "user",
+            },
+        )
+        repos.connector_repo.upsert_credentials(instance_id="inst_bob", blob=tampered)
+        digest = await collector.collect(user_id=bob, sources=["calendar"], now_utc=_NOW_UTC)
+        assert digest.auth_ok is False
+        assert digest.auth_message == AUTH_DEGRADED_MESSAGE
+    assert called == []
+
+
+@pytest.mark.asyncio
+async def test_meetings_fail_close_when_participants_missing_and_30s_budget(
+    repos: RepoBundle,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("OCTOP_HOME", str(tmp_path))
+    user_id = repos.user_repo.create(username="alice", password_hash="h", role="user")
+    _create_feishu_connector(repos, user_id=user_id, cli_config_key="cfg_alice_p1")
+
+    default_collector = PersonalFeishuCollector(repos=repos)
+    assert default_collector._source_timeout_seconds == 15.0  # noqa: SLF001
+    assert default_collector._meetings_timeout_seconds == 30.0  # noqa: SLF001
+
+    fetched_minute_tokens: list[str] = []
+
+    async def _runner(argv: list[str], env: Mapping[str, str], timeout_s: float) -> str:
+        del env, timeout_s
+        cmd = argv[1:3]
+        if cmd == ["auth", "status"]:
+            return json.dumps(
+                {
+                    "identities": {
+                        "user": {"available": True, "tokenStatus": "valid", "openId": "ou_a"}
+                    }
+                }
+            )
+        if cmd == ["vc", "+search"]:
+            await asyncio.sleep(0.05)
+            return json.dumps(
+                {
+                    "data": {
+                        "meeting_list": [
+                            {
+                                "meeting_id": "m_no_participants",
+                                "topic": "缺少参会人列表的会议",
+                                "minute_token": "obc_should_never_fetch",
+                            },
+                            {
+                                "meeting_id": "m_verified_ok",
+                                "topic": "已核实参会会议",
+                                "participants": [{"open_id": "ou_a"}],
+                                "minute_token": "obc_verified_ok",
+                            },
+                        ]
+                    }
+                }
+            )
+        if cmd == ["minutes", "+detail"]:
+            await asyncio.sleep(0.05)
+            fetched_minute_tokens.append(" ".join(argv))
+            return json.dumps(
+                {
+                    "data": {
+                        "minutes": [
+                            {
+                                "minute_token": "obc_verified_ok",
+                                "artifacts": {
+                                    "summary": "多步会议拉取在宽松超时内完成",
+                                    "todos": [],
+                                },
+                            }
+                        ]
+                    }
+                }
+            )
+        if cmd == ["im", "+flag-list"]:
+            await asyncio.sleep(0.2)
+            return json.dumps({"data": {"flag_items": []}})
+        raise AssertionError(argv)
+
+    # Meetings total budget (0.25s) > 2*0.05s succeeds while messages (0.08s) times out cleanly.
+    collector = PersonalFeishuCollector(
+        repos=repos,
+        source_timeout_seconds=0.08,
+        meetings_timeout_seconds=0.25,
+        cli_runner=_runner,
+        env_preparer=_fake_env_preparer,
+    )
+    digest = await collector.collect(
+        user_id=user_id, sources=["meetings", "messages"], now_utc=_NOW_UTC
+    )
+    assert [m.meeting_id for m in digest.meetings] == ["m_verified_ok"]
+    assert all("obc_should_never_fetch" not in call for call in fetched_minute_tokens)
+    status_map = {st.source: st for st in digest.source_statuses}
+    assert status_map["meetings"].ok is True
+    assert status_map["messages"].ok is False and "超时" in (status_map["messages"].error or "")

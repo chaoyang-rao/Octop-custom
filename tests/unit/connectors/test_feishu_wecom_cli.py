@@ -27,13 +27,14 @@ def test_catalog_entries_registered() -> None:
 def test_validate_feishu_and_wecom_credentials() -> None:
     feishu = validate_create_credentials(
         "feishu-cli",
-        {"app_secret": "sec", "app_id": "cli_xxx"},
+        {"app_secret": "sec", "app_id": "cli_xxx", "cli_config_key": "victim_key"},
     )
     assert feishu["app_id"] == "cli_xxx"
     assert feishu["app_secret"] == "sec"
     assert "internal_token" in feishu
     assert "cli_config_key" in feishu
     assert feishu["cli_config_key"]
+    assert feishu["cli_config_key"] != "victim_key"
     assert "api_key" not in feishu
 
     wecom = validate_create_credentials(

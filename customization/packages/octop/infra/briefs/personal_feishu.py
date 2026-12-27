@@ -45,6 +45,7 @@ PERSONAL_FEISHU_SOURCES: tuple[str, ...] = ("calendar", "meetings", "messages", 
 AUTH_DEGRADED_MESSAGE = "飞书个人授权未完成或已过期，请重新扫码授权"
 
 _DEFAULT_SOURCE_TIMEOUT_S = 15.0
+_DEFAULT_MEETINGS_TIMEOUT_S = 30.0
 _DEFAULT_MEETING_LOOKBACK_HOURS = 48
 _DEFAULT_MESSAGE_LOOKBACK_HOURS = 24
 _MAX_CALENDAR_TODAY = 8
@@ -53,6 +54,7 @@ _MAX_MEETINGS = 5
 _MAX_MESSAGES = 5
 _MAX_TASKS = 8
 _ENTERPRISE_SECRET_PURPOSE = "enterprise_identity_fernet"
+_SAFE_CLI_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")
 
 _INVALID_TOKEN_STATUSES = frozenset({"expired", "invalid", "missing", "revoked"})
 _SCOPE_FALLBACK_HINTS = (
@@ -378,15 +380,34 @@ def _extract_participant_ids(record: Mapping[str, Any]) -> set[str]:
     return ids
 
 
+def _is_safe_cli_config_key(key: str) -> bool:
+    """Allow only single-segment ASCII identifiers to prevent path traversal."""
+    return bool(_SAFE_CLI_KEY_RE.fullmatch(str(key or "").strip()))
+
+
+def _isolated_feishu_config_dir(cli_key: str) -> Path | None:
+    """Resolve and verify ``cli_key`` maps strictly to a direct child of feishu-cli root."""
+    if not _is_safe_cli_config_key(cli_key):
+        return None
+    layout = PathLayout.from_env()
+    base = (layout.connector_cli_dir / "feishu-cli").resolve()
+    target = layout.connector_cli_instance_dir("feishu-cli", cli_key).resolve()
+    if target.parent != base or target.name != cli_key:
+        return None
+    return target
+
+
 def verify_attended_meetings(
     records: Iterable[Mapping[str, Any]],
     *,
     my_open_id: str,
-    filtered_by_participant_api: bool = True,
+    my_identity_ids: Iterable[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Strictly retain only meetings with verifiable attendance evidence for ``my_open_id``."""
-    me = str(my_open_id or "").strip()
-    if not me:
+    """Fail-close filter: keep only meetings with explicit participant evidence for the user."""
+    my_ids = {
+        val for raw in (my_open_id, *(my_identity_ids or ())) if (val := str(raw or "").strip())
+    }
+    if not my_ids:
         return []
     verified: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -397,21 +418,8 @@ def verify_attended_meetings(
         if record.get("attended") is False or record.get("participation_verified") is False:
             continue
         participants = _extract_participant_ids(record)
-        host_ids: set[str] = set()
-        for hkey in ("organizer_id", "host_id", "host_open_id"):
-            hval = str(record.get(hkey) or "").strip()
-            if hval:
-                host_ids.add(hval)
-        host_user = record.get("host_user")
-        if isinstance(host_user, Mapping):
-            for hkey in ("id", "open_id", "user_id"):
-                hval = str(host_user.get(hkey) or "").strip()
-                if hval:
-                    host_ids.add(hval)
-        if participants:
-            if me not in participants:
-                continue
-        elif not filtered_by_participant_api and me not in host_ids:
+        # Fail-close: records lacking explicit participants or missing our open_id/union_id are dropped.
+        if not participants or participants.isdisjoint(my_ids):
             continue
         seen_ids.add(meeting_id)
         verified.append(dict(record))
@@ -446,23 +454,58 @@ class PersonalFeishuCollector:
         *,
         repos: RepoBundle,
         source_timeout_seconds: float = _DEFAULT_SOURCE_TIMEOUT_S,
+        meetings_timeout_seconds: float | None = None,
         cli_runner: CliRunnerFn | None = None,
         env_preparer: EnvPreparerFn | None = None,
     ) -> None:
         self._repos = repos
         self._source_timeout_seconds = max(0.05, float(source_timeout_seconds))
+        if meetings_timeout_seconds is not None:
+            self._meetings_timeout_seconds = max(0.05, float(meetings_timeout_seconds))
+        elif self._source_timeout_seconds >= _DEFAULT_SOURCE_TIMEOUT_S:
+            self._meetings_timeout_seconds = max(
+                _DEFAULT_MEETINGS_TIMEOUT_S, self._source_timeout_seconds
+            )
+        else:
+            self._meetings_timeout_seconds = self._source_timeout_seconds * 2.0
         self._cli_runner: CliRunnerFn = cli_runner or _default_cli_runner
         self._env_preparer: EnvPreparerFn = env_preparer or _default_env_preparer
+
+    def _foreign_or_shared_cli_dirs(self, user_id: int) -> set[Path]:
+        """Collect resolved CLI dirs belonging to any other user or any shared feishu-cli."""
+        forbidden: set[Path] = set()
+        for other in self._repos.connector_repo.list_all():
+            if other.kind != "feishu-cli":
+                continue
+            if other.user_id == user_id and not other.shared:
+                continue
+            candidate_keys: set[str] = {other.instance_id}
+            if other.credential_blob is not None:
+                try:
+                    other_creds = decrypt_credentials(
+                        self._repos.secret_repo, other.credential_blob
+                    )
+                    raw_key = str(other_creds.get("cli_config_key") or "").strip()
+                    if raw_key:
+                        candidate_keys.add(raw_key)
+                except Exception:
+                    pass
+            for key in candidate_keys:
+                resolved = _isolated_feishu_config_dir(key)
+                if resolved is not None:
+                    forbidden.add(resolved)
+        return forbidden
 
     def _resolve_user_connector(
         self,
         user_id: int,
         *,
         connector_instance_id: str | None = None,
-    ) -> tuple[str, dict[str, Any]] | None:
-        """Locate an active, unshared ``feishu-cli`` instance strictly owned by ``user_id``."""
+    ) -> tuple[str, dict[str, Any], Path] | None:
+        """Locate an active, unshared ``feishu-cli`` instance strictly isolated to ``user_id``."""
         target_id = str(connector_instance_id or "").strip()
-        candidates: list[tuple[int, str, dict[str, Any]]] = []
+        forbidden_dirs = self._foreign_or_shared_cli_dirs(user_id)
+        candidates: list[tuple[int, str, dict[str, Any], Path]] = []
         for row in self._repos.connector_repo.list_by_user(user_id):
             if row.user_id != user_id:
                 continue
@@ -476,22 +519,40 @@ class PersonalFeishuCollector:
                 creds = dict(decrypt_credentials(self._repos.secret_repo, row.credential_blob))
             except Exception:
                 continue
+            stored_inst_id = str(creds.get("instance_id") or "").strip()
+            if stored_inst_id and stored_inst_id != row.instance_id:
+                logger.warning(
+                    "PersonalFeishuCollector: rejecting mismatched instance_id user=%s row=%s",
+                    user_id,
+                    row.instance_id,
+                )
+                continue
             app_id = str(creds.get("app_id") or creds.get("client_id") or "").strip()
             app_secret = str(creds.get("app_secret") or creds.get("api_key") or "").strip()
             if not app_id or not app_secret:
                 continue
-            if not str(creds.get("cli_config_key") or "").strip():
-                creds["cli_config_key"] = row.instance_id
+            cli_key = str(creds.get("cli_config_key") or "").strip() or row.instance_id
+            config_dir = _isolated_feishu_config_dir(cli_key)
+            if config_dir is None or config_dir in forbidden_dirs:
+                logger.warning(
+                    "PersonalFeishuCollector: rejecting unsafe or colliding cli_config_key user=%s inst=%s",
+                    user_id,
+                    row.instance_id,
+                )
+                continue
+            creds["cli_config_key"] = cli_key
             priority = 0 if str(creds.get("default_as") or "").strip().lower() == "user" else 1
-            candidates.append((priority, row.instance_id, creds))
+            candidates.append((priority, row.instance_id, creds, config_dir))
         if not candidates:
             return None
         candidates.sort(key=lambda item: (item[0], item[1]))
-        _prio, instance_id, creds = candidates[0]
-        return instance_id, creds
+        _prio, instance_id, creds, config_dir = candidates[0]
+        return instance_id, creds, config_dir
 
-    def _fallback_open_id(self, user_id: int) -> str:
-        """Best-effort server-verified ``ou_...`` open_id for ``user_id`` only."""
+    def _fallback_identity_ids(self, user_id: int) -> tuple[str, set[str]]:
+        """Best-effort server-verified ``open_id`` and ``union_id`` bindings for ``user_id``."""
+        open_id = ""
+        all_ids: set[str] = set()
         raw_binding = self._repos.secret_repo.get(f"enterprise.board_sender.{user_id}")
         if raw_binding:
             try:
@@ -501,10 +562,15 @@ class PersonalFeishuCollector:
                 for key in ("open_id", "sender_open_id"):
                     val = str(payload.get(key) or "").strip()
                     if val.startswith("ou_"):
-                        return val
+                        open_id = open_id or val
+                        all_ids.add(val)
+                for key in ("union_id", "sender_union_id"):
+                    val = str(payload.get(key) or "").strip()
+                    if val.startswith("on_"):
+                        all_ids.add(val)
             except Exception:
                 pass
-        return ""
+        return open_id, all_ids
 
     async def _run_cli_json(
         self,
@@ -578,9 +644,12 @@ class PersonalFeishuCollector:
                 auth_message=AUTH_DEGRADED_MESSAGE,
             )
 
-        _instance_id, creds = resolved
+        _instance_id, creds, isolated_dir = resolved
         try:
             cli_key = resolve_cli_config_key(creds)
+            verified_dir = _isolated_feishu_config_dir(cli_key)
+            if verified_dir is None or verified_dir != isolated_dir:
+                raise ValueError("unsafe feishu-cli config directory")
             config_dir = PathLayout.from_env().ensure_connector_cli_instance_dir(
                 "feishu-cli", cli_key
             )
@@ -625,14 +694,21 @@ class PersonalFeishuCollector:
             )
 
         my_open_id = ""
+        my_identity_ids: set[str] = set()
         if isinstance(user_ident, Mapping):
             for key in ("openId", "open_id", "userOpenId", "user_open_id"):
                 val = str(user_ident.get(key) or "").strip()
                 if val:
-                    my_open_id = val
-                    break
+                    my_open_id = my_open_id or val
+                    my_identity_ids.add(val)
+            for key in ("unionId", "union_id", "userUnionId", "user_union_id"):
+                val = str(user_ident.get(key) or "").strip()
+                if val:
+                    my_identity_ids.add(val)
+        fb_open_id, fb_ids = self._fallback_identity_ids(user_id)
         if not my_open_id:
-            my_open_id = self._fallback_open_id(user_id)
+            my_open_id = fb_open_id
+        my_identity_ids |= fb_ids
 
         calendar_items: list[CalendarEventItem] = []
         meeting_items: list[MeetingDigestItem] = []
@@ -644,10 +720,13 @@ class PersonalFeishuCollector:
         async def _guarded(
             source: str,
             coro: Awaitable[tuple[Any, str | None]],
+            *,
+            timeout_s: float | None = None,
         ) -> Any:
             nonlocal auth_expired
+            effective_timeout = timeout_s if timeout_s is not None else self._source_timeout_seconds
             try:
-                value, note = await asyncio.wait_for(coro, timeout=self._source_timeout_seconds)
+                value, note = await asyncio.wait_for(coro, timeout=effective_timeout)
                 count = len(value) if isinstance(value, list) else 0
                 statuses.append(SourceFetchStatus(source=source, ok=True, count=count, note=note))
                 return value
@@ -659,7 +738,7 @@ class PersonalFeishuCollector:
                     SourceFetchStatus(
                         source=source,
                         ok=False,
-                        error=f"读取超时（>{self._source_timeout_seconds:.0f}s）",
+                        error=f"读取超时（>{effective_timeout:.0f}s）",
                     )
                 )
                 return []
@@ -691,9 +770,11 @@ class PersonalFeishuCollector:
                     now=now,
                     tz=tz,
                     my_open_id=my_open_id,
+                    my_identity_ids=my_identity_ids,
                     lookback_hours=meeting_lookback_hours,
                     query=query,
                 ),
+                timeout_s=self._meetings_timeout_seconds,
             )
         if "messages" in requested:
             message_items = await _guarded(
@@ -850,6 +931,7 @@ class PersonalFeishuCollector:
         now: datetime,
         tz: ZoneInfo,
         my_open_id: str,
+        my_identity_ids: set[str],
         lookback_hours: int,
         query: str | None,
     ) -> tuple[list[MeetingDigestItem], str | None]:
@@ -877,7 +959,7 @@ class PersonalFeishuCollector:
         vc_payload = await self._run_cli_json(binary, env, vc_args)
         raw_meetings = _extract_list(vc_payload, "meeting_list", "meetings", "items")
         verified = verify_attended_meetings(
-            raw_meetings, my_open_id=my_open_id, filtered_by_participant_api=True
+            raw_meetings, my_open_id=my_open_id, my_identity_ids=my_identity_ids
         )
         if not verified:
             return [], f"近 {lookback_hours}h 无已核实参会记录"
