@@ -318,50 +318,48 @@ def _build_full_mock_cli(
                     }
                 }
             )
-        if cmd == ["im", "+messages-search"]:
-            assert "--no-reactions" in argv
-            if "--is-at-me" in argv:
-                return json.dumps(
+        if argv[1:4] == ["api", "POST", "/open-apis/search/v2/message"]:
+            assert argv[argv.index("--as") + 1] == "user"
+            params = json.loads(argv[argv.index("--params") + 1])
+            filters = json.loads(argv[argv.index("--data") + 1])
+            assert params["user_id_type"] == "open_id"
+            if "at_chatter_ids" in filters:
+                assert filters["at_chatter_ids"] == [my_open_id]
+                assert params["page_size"] == 15
+                ids = ["om_at_1", "om_at_2", "om_flag_1"]
+            elif filters["query"] == "紧急":
+                assert params["page_size"] == 10
+                ids = ["om_urgent", "om_at_1"]
+            else:
+                assert filters["query"]
+                assert params["page_size"] == 10
+                ids = [f"om_kw_{i}" for i in range(1, 6)]
+            return json.dumps({"ok": True, "data": {"code": 0, "data": {"items": ids}}})
+        if argv[1:4] == ["api", "GET", "/open-apis/im/v1/messages/mget"]:
+            assert argv[argv.index("--as") + 1] == "user"
+            params = json.loads(argv[argv.index("--params") + 1])
+            ids = params["message_ids"]
+            assert len(set(ids)) == len(ids)
+            assert "om_flag_1" not in ids
+            text_by_id = {
+                "om_at_1": '<at user_id="ou_alice">@饶朝洋</at> 紧急确认今天出货量，邮箱 test@corp.com',
+                "om_at_2": "请审批配件采购单，身份证 310101199001011234",
+                "om_urgent": "紧急确认备料",
+            }
+            time_by_id = {"om_at_1": "07:50", "om_at_2": "07:40", "om_urgent": "07:30"}
+            items = []
+            for message_id in [*ids, "om_unrequested"]:
+                text = text_by_id.get(message_id, "待确认事项 " + ("很长很长的正文内容" * 10))
+                when = time_by_id.get(message_id, "07:05")
+                items.append(
                     {
-                        "data": {
-                            "messages": [
-                                {
-                                    "message_id": "om_at_1",
-                                    "sender_name": "李明",
-                                    "create_time": "2026-12-28T07:50:00+08:00",
-                                    "text": '<at user_id="ou_alice">@饶朝洋</at> 紧急确认今天出货量，邮箱 test@corp.com',
-                                },
-                                {
-                                    "message_id": "om_at_2",
-                                    "sender_name": "张华",
-                                    "create_time": "2026-12-28T07:40:00+08:00",
-                                    "text": "请审批配件采购单，身份证 310101199001011234",
-                                },
-                                {
-                                    "message_id": "om_flag_1",
-                                    "sender_name": "王总",
-                                    "create_time": "2026-12-28T08:00:00+08:00",
-                                    "text": "重复消息应按 message_id 去重",
-                                },
-                            ]
-                        }
+                        "message_id": message_id,
+                        "sender": {"name": "同事"},
+                        "create_time": f"2026-12-28T{when}:00+08:00",
+                        "body": {"content": json.dumps({"text": text})},
                     }
                 )
-            return json.dumps(
-                {
-                    "data": {
-                        "messages": [
-                            {
-                                "message_id": f"om_kw_{i}",
-                                "sender_name": f"同事{i}",
-                                "create_time": f"2026-12-28T07:0{i}:00+08:00",
-                                "text": f"待确认事项 #{i} " + ("很长很长的正文内容" * 10),
-                            }
-                            for i in range(1, 6)
-                        ]
-                    }
-                }
-            )
+            return json.dumps({"ok": True, "data": {"items": items}})
         if cmd == ["task", "+get-my-tasks"]:
             return json.dumps(
                 {
@@ -534,12 +532,56 @@ async def test_collector_full_four_sources_dedup_sanitization_and_strict_attenda
     assert "t***@corp.com" in joined_msgs
     assert "310101199001011234" not in joined_msgs
     assert digest.messages[0].tag == "标旗"
+    assert {m.tag for m in digest.messages} == {"标旗", "@我", "紧急", "待确认"}
+    assert all(m.message_id != "om_unrequested" and len(m.snippet) <= 64 for m in digest.messages)
+    assert not any("+messages-search" in argv for argv, _ in calls)
+    searches = [
+        json.loads(argv[argv.index("--data") + 1])
+        for argv, _ in calls
+        if argv[1:4] == ["api", "POST", "/open-apis/search/v2/message"]
+    ]
+    assert [payload["query"] for payload in searches] == ["", "待确认", "紧急"]
+    assert all(payload["end_time"] == str(int(_NOW_UTC.timestamp())) for payload in searches)
+    assert all(
+        payload["start_time"] == str(int(_NOW_UTC.timestamp()) - 86400) for payload in searches
+    )
+    assert (
+        sum(argv[1:4] == ["api", "GET", "/open-apis/im/v1/messages/mget"] for argv, _ in calls) == 1
+    )
 
     metrics, md, notes = personal_feishu_to_brief_metrics(digest)
     assert len(metrics) == 4
     assert "## 个人飞书全场景" in md
     assert "未开启录制或妙记未生成" in md
     assert any("个人飞书：截至" in n for n in notes)
+
+
+@pytest.mark.asyncio
+async def test_messages_without_open_id_only_search_keywords(repos: RepoBundle) -> None:
+    user_id = repos.user_repo.create(username="alice", password_hash="h", role="user")
+    _create_feishu_connector(repos, user_id=user_id)
+    queries: list[str] = []
+
+    def _runner(argv: list[str], env: Mapping[str, str], timeout_s: float) -> str:
+        del env, timeout_s
+        if argv[1:3] == ["auth", "status"]:
+            return json.dumps({"identities": {"user": {"available": True}}})
+        if argv[1:3] == ["im", "+flag-list"]:
+            return json.dumps({"data": {"flag_items": []}})
+        assert argv[1:4] == ["api", "POST", "/open-apis/search/v2/message"]
+        filters = json.loads(argv[argv.index("--data") + 1])
+        assert "at_chatter_ids" not in filters
+        queries.append(filters["query"])
+        return json.dumps({"ok": True, "data": {"items": []}})
+
+    collector = PersonalFeishuCollector(
+        repos=repos, cli_runner=_runner, env_preparer=_fake_env_preparer
+    )
+    digest = await collector.collect(user_id=user_id, sources=["messages"], now_utc=_NOW_UTC)
+    assert queries == ["待确认", "紧急"]
+    [status] = digest.source_statuses
+    assert status.ok and "部分降级：@我" in (status.note or "")
+    assert not digest.messages
 
 
 @pytest.mark.asyncio

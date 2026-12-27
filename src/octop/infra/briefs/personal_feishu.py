@@ -1056,6 +1056,7 @@ class PersonalFeishuCollector:
                     env,
                     now=now,
                     tz=tz,
+                    my_open_id=my_open_id,
                     lookback_hours=message_lookback_hours,
                     query=query,
                 ),
@@ -1516,6 +1517,7 @@ class PersonalFeishuCollector:
         *,
         now: datetime,
         tz: ZoneInfo,
+        my_open_id: str,
         lookback_hours: int,
         query: str | None,
     ) -> tuple[list[ImportantMessageItem], str | None]:
@@ -1537,69 +1539,79 @@ class PersonalFeishuCollector:
                 raise
             partial_errors.append("标旗")
 
-        # 2. @me messages (search:message + im:message:readonly)
-        at_args = [
-            "im",
-            "+messages-search",
-            "--as",
-            "user",
-            "--is-at-me",
-            "--no-reactions",
-            "--start",
-            start_dt.isoformat(),
-            "--end",
-            now.isoformat(),
-            "--page-size",
-            "15",
-            "--format",
-            "json",
-        ]
-        if query and query.strip():
-            at_args.extend(["--query", query.strip()[:80]])
-        try:
-            at_payload = await self._run_cli_json(binary, env, at_args)
-            for item in _parse_search_messages(at_payload, tag="@我", priority=3, tz=tz):
-                _merge_message(candidates, item)
-        except Exception as exc:
-            if _is_auth_error(exc):
-                raise
-            partial_errors.append("@我")
-
-        # 3. Urgent / confirmation-needed messages (bounded high-SNR keywords)
+        # The shortcut requires reactions access even with --no-reactions. Use
+        # native search and batch detail reads with the existing user scopes.
+        keyword = (query or "").strip()[:80]
         keyword_specs = (
-            [(query.strip()[:80], "检索", 2)]
-            if query and query.strip()
-            else [("待确认", "待确认", 2), ("紧急", "紧急", 2)]
+            [(keyword, "检索", 2)] if keyword else [("待确认", "待确认", 2), ("紧急", "紧急", 2)]
         )
-        for kw, tag, prio in keyword_specs:
+        search_specs = [(keyword, "@我", 3), *keyword_specs]
+        tags_by_id: dict[str, tuple[str, int]] = {}
+        for text, tag, priority in search_specs:
+            body: dict[str, Any] = {
+                "query": text,
+                "start_time": str(int(start_dt.timestamp())),
+                "end_time": str(int(now.timestamp())),
+            }
+            page_size = 10
+            if tag == "@我":
+                if not my_open_id.startswith("ou_"):
+                    partial_errors.append(tag)
+                    continue
+                body["at_chatter_ids"] = [my_open_id]
+                page_size = 15
             try:
-                kw_payload = await self._run_cli_json(
+                payload = await self._run_cli_json(
                     binary,
                     env,
                     [
-                        "im",
-                        "+messages-search",
+                        "api",
+                        "POST",
+                        "/open-apis/search/v2/message",
                         "--as",
                         "user",
-                        "--query",
-                        kw,
-                        "--no-reactions",
-                        "--start",
-                        start_dt.isoformat(),
-                        "--end",
-                        now.isoformat(),
-                        "--page-size",
-                        "10",
-                        "--format",
-                        "json",
+                        "--params",
+                        json.dumps({"page_size": page_size, "user_id_type": "open_id"}),
+                        "--data",
+                        json.dumps(body, ensure_ascii=False),
                     ],
                 )
-                for item in _parse_search_messages(kw_payload, tag=tag, priority=prio, tz=tz):
-                    _merge_message(candidates, item)
+                ids = _data_root(_data_root(payload)).get("items") or []
+                if not isinstance(ids, list):
+                    raise ValueError("飞书消息搜索返回了无效的消息列表")
+                for message_id in ids[:page_size]:
+                    if (
+                        isinstance(message_id, str)
+                        and re.fullmatch(r"om_[A-Za-z0-9_-]+", message_id)
+                        and message_id not in candidates
+                    ):
+                        tags_by_id.setdefault(message_id, (tag, priority))
             except Exception as exc:
                 if _is_auth_error(exc):
                     raise
                 partial_errors.append(tag)
+
+        if tags_by_id:
+            try:
+                details = await self._run_cli_json(
+                    binary,
+                    env,
+                    [
+                        "api",
+                        "GET",
+                        "/open-apis/im/v1/messages/mget",
+                        "--as",
+                        "user",
+                        "--params",
+                        json.dumps({"message_ids": list(tags_by_id), "user_id_type": "open_id"}),
+                    ],
+                )
+                for item in _parse_search_messages(details, tags_by_id=tags_by_id, tz=tz):
+                    _merge_message(candidates, item)
+            except Exception as exc:
+                if _is_auth_error(exc):
+                    raise
+                partial_errors.append("消息正文")
 
         if not candidates and len(partial_errors) >= (2 + len(keyword_specs)):
             raise ValueError("飞书重要消息子查询均失败")
@@ -1919,18 +1931,21 @@ def _parse_flag_messages(
 
 
 def _parse_search_messages(
-    payload: Mapping[str, Any], *, tag: str, priority: int, tz: ZoneInfo
+    payload: Mapping[str, Any], *, tags_by_id: Mapping[str, tuple[str, int]], tz: ZoneInfo
 ) -> list[ImportantMessageItem]:
     items: list[ImportantMessageItem] = []
-    for msg in _extract_list(payload, "messages", "items"):
+    for msg in _extract_list(_data_root(payload), "messages", "items"):
         mid = str(msg.get("message_id") or msg.get("id") or "").strip()
+        if mid not in tags_by_id or msg.get("deleted") is True:
+            continue
         snippet = sanitize_personal_text(_extract_message_text(msg), max_len=64)
         if not snippet:
             continue
+        tag, priority = tags_by_id[mid]
         dt = _parse_timestamp(msg.get("create_time") or msg.get("created_at"), tz)
         items.append(
             ImportantMessageItem(
-                message_id=mid or normalize_action_title(snippet),
+                message_id=mid,
                 tag=tag,
                 sender=_extract_sender_label(msg),
                 snippet=snippet,
