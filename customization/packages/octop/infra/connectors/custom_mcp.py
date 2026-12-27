@@ -53,8 +53,7 @@ def custom_mcp_persistent_id(
         stored = str(spec.get("persistent_id") or "").strip()
     if stored and _PERSISTENT_ID_RE.match(stored):
         return stored
-    if parent_instance_id:
-        return f"{parent_instance_id}:{server_name}"
+    del parent_instance_id
     return server_name
 
 

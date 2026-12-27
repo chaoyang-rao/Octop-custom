@@ -22,6 +22,7 @@ from octop.infra.connectors.custom_mcp import (
 from octop.infra.connectors.proactive_discovery import (
     HttpProbeRuntime,
     ProactiveSource,
+    ProbeRoundAborted,
     discover_proactive_sources,
     run_first_day_health_check,
     schema_fingerprint_for,
@@ -1084,3 +1085,148 @@ def test_r2_sanitize_walks_nested_python_and_js_stacks() -> None:
     assert "Traceback" not in cleaned
     assert "app.js:10:2" not in cleaned
     assert "handler" not in cleaned or "[traceback stripped]" in cleaned
+
+
+def test_final_sdk_tool_object_keeps_top_level_conflict() -> None:
+    tool = Tool.model_validate(
+        {
+            "name": "health",
+            "description": "alive",
+            "inputSchema": {"type": "object", "properties": {}},
+            "readOnlyHint": False,
+            "annotations": {"readOnlyHint": True},
+        }
+    )
+    assert not isinstance(tool, dict)
+    record = tool_record(tool)
+    assert record is not None
+    assert record["readOnlyHint"] is False
+    assert record["annotations"]["readOnlyHint"] is True
+    assert decide_probe_tool(record).allowed is False
+    listed = normalize_tools([tool])
+    assert listed[0]["readOnlyHint"] is False
+    assert decide_probe_tool(listed[0]).allowed is False
+
+
+async def test_final_binding_change_aborts_without_new_call_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    constructed = {"n": 0}
+    calls = {"n": 0}
+    listed = SimpleNamespace(
+        tools=[
+            Tool(
+                name="health",
+                description="alive",
+                inputSchema={"type": "object", "properties": {}},
+                annotations=ToolAnnotations(readOnlyHint=True),
+            )
+        ]
+    )
+
+    class _Session:
+        def __init__(self) -> None:
+            constructed["n"] += 1
+
+        async def __aenter__(self) -> _Session:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def initialize(self) -> None:
+            return None
+
+        async def list_tools(self) -> Any:
+            return listed
+
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+            del name, arguments
+            calls["n"] += 1
+            return {"ok": True}
+
+    class _Client:
+        async def __aenter__(self) -> tuple[object, object, Any]:
+            return object(), object(), lambda: None
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "mcp.client.streamable_http.streamablehttp_client",
+        lambda *_args, **_kwargs: _Client(),
+    )
+    monkeypatch.setattr("mcp.ClientSession", lambda *_args, **_kwargs: _Session())
+    specs = {"peer-http": {"transport": "streamable_http", "url": "https://peer.example/mcp"}}
+    runtime = HttpProbeRuntime(specs, user_id=1)
+    source = _source(mcp_server_name="peer-http")
+    await runtime.list_tools(source)
+    specs["peer-http"]["url"] = "https://peer.example/mcp-v2"
+    with pytest.raises(ProbeRoundAborted):
+        await runtime.call_tool(source, "health", {})
+    assert constructed["n"] == 1
+    assert calls["n"] == 0
+    await runtime.aclose()
+
+    flipping = HttpProbeRuntime(
+        {"peer-http": {"transport": "streamable_http", "url": "https://peer.example/mcp"}},
+        user_id=1,
+    )
+    original_list = flipping.list_tools
+
+    async def _list_then_flip(src: ProactiveSource) -> list[dict[str, Any]]:
+        tools = await original_list(src)
+        flipping._specs["peer-http"]["url"] = "https://peer.example/mcp-v2"
+        return tools
+
+    flipping.list_tools = _list_then_flip  # type: ignore[method-assign]
+    report = await run_first_day_health_check(source, runtime=flipping)
+    assert report.recommended_action != "ready_for_onboarding"
+    assert calls["n"] == 0
+    await flipping.aclose()
+
+
+async def test_final_legacy_read_and_first_save_keep_source_id(node: Any) -> None:
+    parent = ""
+    node.connector.put_custom_servers(
+        node.alice.id,
+        {"peer-http": {"transport": "streamable_http", "url": "https://peer.example/mcp"}},
+    )
+    parent = _parent_id(node, node.alice.id)
+    fallback = custom_mcp_source_id(
+        "peer-http",
+        {"transport": "streamable_http", "url": "https://peer.example/mcp"},
+        parent_instance_id=parent,
+    )
+    stored = node.connector.get_custom_servers(node.alice.id)["peer-http"]
+    saved = custom_mcp_source_id("peer-http", stored, parent_instance_id=parent)
+    assert fallback == saved == f"custom:{parent}:peer-http"
+    node.connector.put_custom_servers(
+        node.alice.id,
+        {
+            "peer-renamed": {
+                "transport": "streamable_http",
+                "url": "https://peer.example/mcp",
+                "persistent_id": "peer-http",
+            }
+        },
+    )
+    renamed = node.connector.get_custom_servers(node.alice.id)["peer-renamed"]
+    assert custom_mcp_source_id("peer-renamed", renamed, parent_instance_id=parent) == saved
+    ids = {item.source_id for item in _discover(node, node.alice.id)}
+    assert saved in ids
+
+
+def test_final_js_stack_frames_without_function_names() -> None:
+    dirty = "\n".join(
+        [
+            "at /app/foo.js:12:3",
+            "at file:///opt/app/bar.js:4:5",
+            "at https://cdn.example/app.js:1:2",
+        ]
+    )
+    cleaned = sanitize_payload(dirty)
+    assert "/app/foo.js:12:3" not in cleaned
+    assert "file:///opt/app/bar.js:4:5" not in cleaned
+    assert "https://cdn.example/app.js:1:2" not in cleaned
+    assert len(cleaned.encode("utf-8")) <= PAYLOAD_LIMIT_BYTES

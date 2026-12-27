@@ -88,12 +88,24 @@ def tool_record(item: Any) -> dict[str, Any] | None:
     """Normalize one MCP tool object or dict without dropping annotations or schema."""
     if isinstance(item, dict):
         raw = item
+    elif hasattr(item, "model_dump"):
+        dumped = item.model_dump()
+        raw = dict(dumped) if isinstance(dumped, dict) else {}
+        extra = getattr(item, "__pydantic_extra__", None)
+        if isinstance(extra, dict):
+            raw.update(extra)
+        if "readOnlyHint" not in raw and hasattr(item, "readOnlyHint"):
+            raw["readOnlyHint"] = item.readOnlyHint
+        if "destructiveHint" not in raw and hasattr(item, "destructiveHint"):
+            raw["destructiveHint"] = item.destructiveHint
     else:
         raw = {
             "name": getattr(item, "name", ""),
             "description": getattr(item, "description", "") or "",
             "annotations": getattr(item, "annotations", None),
             "inputSchema": getattr(item, "inputSchema", None),
+            "readOnlyHint": getattr(item, "readOnlyHint", None),
+            "destructiveHint": getattr(item, "destructiveHint", None),
         }
     name = str(raw.get("name") or "").strip()
     if not name:

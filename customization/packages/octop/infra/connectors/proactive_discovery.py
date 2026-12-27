@@ -67,6 +67,10 @@ _TERMINAL_TRUST = frozenset({"auth_expired", "unavailable", "blocked_write"})
 Revalidate = Callable[["ProactiveSource"], Any]
 
 
+class ProbeRoundAborted(RuntimeError):
+    """Raised when the bound MCP session can no longer be reused this round."""
+
+
 @dataclass
 class ProactiveSource:
     source_id: str
@@ -765,7 +769,20 @@ class HttpProbeRuntime:
                 )
         return spec
 
-    async def _session(self, source: ProactiveSource, spec: dict[str, Any]) -> Any:
+    def _assert_owner(self, held: Mapping[str, Any]) -> None:
+        owner = held.get("owner")
+        current = asyncio.current_task()
+        if owner is not None and current is not None and owner is not current:
+            raise ProbeRoundAborted("MCP session must be used by the task that opened it")
+
+    async def _close_held(self, key: str) -> None:
+        held = self._sessions.pop(key, None)
+        if held is None:
+            return
+        self._assert_owner(held)
+        await held["stack"].aclose()
+
+    async def _session(self, source: ProactiveSource, spec: dict[str, Any], *, reopen: bool) -> Any:
         from mcp import ClientSession
         from mcp.client.streamable_http import streamablehttp_client
 
@@ -773,10 +790,12 @@ class HttpProbeRuntime:
         binding = _spec_binding(spec)
         held = self._sessions.get(key)
         if held is not None and held.get("binding") == binding:
+            self._assert_owner(held)
             return held["session"]
+        if held is not None and not reopen:
+            raise ProbeRoundAborted("MCP binding changed; abort probe round")
         if held is not None:
-            await held["stack"].aclose()
-            self._sessions.pop(key, None)
+            await self._close_held(key)
         headers = {str(k): str(v) for k, v in dict(spec.get("headers") or {}).items()}
         headers.setdefault("Accept", "application/json, text/event-stream")
         stack = AsyncExitStack()
@@ -794,14 +813,20 @@ class HttpProbeRuntime:
         except Exception:
             await stack.aclose()
             raise
-        self._sessions[key] = {"stack": stack, "session": session, "binding": binding, "tools": {}}
+        self._sessions[key] = {
+            "stack": stack,
+            "session": session,
+            "binding": binding,
+            "tools": {},
+            "owner": asyncio.current_task(),
+        }
         return session
 
     async def list_tools(self, source: ProactiveSource) -> list[dict[str, Any]]:
         spec = await self._authorize(source)
         async with self._semaphore:
             async with asyncio.timeout(self._timeout):
-                session = await self._session(source, spec)
+                session = await self._session(source, spec, reopen=True)
                 listed = await _list_tools(session)
         tools = [item for item in listed if isinstance(item, dict)]
         key = source.mcp_server_name or source.source_id
@@ -816,12 +841,10 @@ class HttpProbeRuntime:
         spec = await self._authorize(source)
         key = source.mcp_server_name or source.source_id
         held = self._sessions.get(key)
-        tool = None
-        if held is not None:
-            tool = (held.get("tools") or {}).get(tool_name)
-        if not isinstance(tool, dict):
-            listed = await self.list_tools(source)
-            tool = next((item for item in listed if item.get("name") == tool_name), None)
+        if held is None or held.get("binding") != _spec_binding(spec):
+            raise ProbeRoundAborted("MCP binding changed; abort probe round")
+        self._assert_owner(held)
+        tool = (held.get("tools") or {}).get(tool_name)
         if source.trust_state in {"auth_expired", "unavailable", "blocked_write"}:
             raise PermissionError("source is not eligible for call_tool")
         allowed = (
@@ -831,13 +854,12 @@ class HttpProbeRuntime:
             raise PermissionError("call_tool policy recheck failed")
         async with self._semaphore:
             async with asyncio.timeout(self._timeout):
-                session = await self._session(source, spec)
+                session = await self._session(source, spec, reopen=False)
                 return await session.call_tool(tool_name, arguments)
 
     async def aclose(self) -> None:
-        for held in list(self._sessions.values()):
-            await held["stack"].aclose()
-        self._sessions.clear()
+        for key in list(self._sessions):
+            await self._close_held(key)
 
 
 async def _list_tools(session: Any) -> list[dict[str, Any]]:
@@ -892,6 +914,7 @@ async def run_first_day_health_check(
     revalidate: Revalidate | None = None,
 ) -> SourceHealthReport:
     """R6/E3 first-day check. Sources that fail locks 1–3 are never invoked."""
+    del concurrency
     if source.trust_state == "auth_expired":
         source.reason = "auth expired; no probe"
         return _blocked_report(
@@ -994,47 +1017,58 @@ async def run_first_day_health_check(
 
     tools_by_name = {str(item.get("name") or ""): item for item in listed}
     evidences: list[ProbeEvidence] = []
-    semaphore = asyncio.Semaphore(max(1, concurrency))
 
     async def _one(decision: ProbeToolDecision) -> ProbeEvidence:
-        async with semaphore:
-            try:
-                await _maybe_revalidate(revalidate, source)
-                async with asyncio.timeout(timeout):
-                    payload = await runtime.call_tool(
-                        source,
-                        decision.tool_name,
-                        _probe_args(decision, tools_by_name.get(decision.tool_name)),
-                    )
-                _body, is_error, unwrap_error = unwrap_probe_payload(payload)
-                return evidence_from_payload(
-                    source_id=source.source_id,
-                    source_name=source.display_name,
-                    tool_name=decision.tool_name,
-                    payload=payload,
-                    ok=not is_error,
-                    error=unwrap_error,
+        try:
+            await _maybe_revalidate(revalidate, source)
+            async with asyncio.timeout(timeout):
+                payload = await runtime.call_tool(
+                    source,
+                    decision.tool_name,
+                    _probe_args(decision, tools_by_name.get(decision.tool_name)),
                 )
-            except PermissionError as exc:
-                return evidence_from_payload(
-                    source_id=source.source_id,
-                    source_name=source.display_name,
-                    tool_name=decision.tool_name,
-                    payload="",
-                    ok=False,
-                    error=str(exc),
-                )
-            except Exception as exc:
-                return evidence_from_payload(
-                    source_id=source.source_id,
-                    source_name=source.display_name,
-                    tool_name=decision.tool_name,
-                    payload="",
-                    ok=False,
-                    error=str(exc),
-                )
+            _body, is_error, unwrap_error = unwrap_probe_payload(payload)
+            return evidence_from_payload(
+                source_id=source.source_id,
+                source_name=source.display_name,
+                tool_name=decision.tool_name,
+                payload=payload,
+                ok=not is_error,
+                error=unwrap_error,
+            )
+        except ProbeRoundAborted:
+            raise
+        except PermissionError as exc:
+            return evidence_from_payload(
+                source_id=source.source_id,
+                source_name=source.display_name,
+                tool_name=decision.tool_name,
+                payload="",
+                ok=False,
+                error=str(exc),
+            )
+        except Exception as exc:
+            return evidence_from_payload(
+                source_id=source.source_id,
+                source_name=source.display_name,
+                tool_name=decision.tool_name,
+                payload="",
+                ok=False,
+                error=str(exc),
+            )
 
-    evidences = list(await asyncio.gather(*[_one(item) for item in allowed]))
+    try:
+        for item in allowed:
+            evidences.append(await _one(item))
+    except ProbeRoundAborted as exc:
+        source.trust_state = "candidate_unverified"
+        source.reason = sanitize_payload(str(exc) or "MCP binding changed")
+        await _close_runtime(runtime)
+        return _blocked_report(
+            source,
+            action="candidate_manual_review",
+            summary=f"{source.display_name}：会话绑定已变化，本轮体检中止",
+        )
 
     has_meta = any(item.watermark_status == "verified" for item in evidences)
     source.has_time_meta_support = has_meta if evidences else None

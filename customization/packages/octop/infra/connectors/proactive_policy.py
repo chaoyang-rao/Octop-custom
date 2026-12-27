@@ -62,6 +62,8 @@ _TRACEBACK = re.compile(
     r"|File \".+?\", line \d+(?:, in .+)?"
     r"|^\s*at .+\(.+:\d+:\d+\)"
     r"|at\s+\S+\s+\([^)]+:\d+:\d+\)"
+    r"|^\s*at (?:async )?(?:file://|https?://|/)\S+:\d+:\d+"
+    r"|at\s+(?:async )?(?:file://|https?://|/)\S+:\d+:\d+"
     r"|During handling of the above exception, another exception occurred:",
     re.M | re.S,
 )
