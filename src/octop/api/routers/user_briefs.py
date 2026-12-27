@@ -505,14 +505,15 @@ def _owned_proactive_record(item: Any, *, user_id: int) -> dict[str, Any] | None
     """Serialize a proactive record and fail-close if ownership is missing or mismatched."""
     rec = _serialize_proactive_record(item)
     owner = rec.get("user_id")
-    if owner is None or isinstance(owner, bool):
+    if isinstance(owner, bool):
         return None
-    try:
-        if int(owner) != user_id:
-            return None
-    except (TypeError, ValueError):
+    if isinstance(owner, int):
+        parsed_owner = owner
+    elif isinstance(owner, str) and owner.isascii() and owner.isdigit():
+        parsed_owner = int(owner)
+    else:
         return None
-    return rec
+    return rec if parsed_owner == user_id else None
 
 
 @router.get(

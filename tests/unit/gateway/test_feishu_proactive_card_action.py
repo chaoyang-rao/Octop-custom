@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import queue
 import threading
 import time
 from types import SimpleNamespace
@@ -243,6 +244,100 @@ def test_server_revision_and_stale_repeated_outcomes_never_overwrite_newer_state
     )
     time.sleep(0.08)
     assert patched == ["green"]
+
+
+def test_repeated_true_with_applied_status_skips_patch_without_local_cache() -> None:
+    channel = _channel()
+    done = threading.Event()
+    patcher = Mock()
+
+    def handler(payload: dict[str, Any]) -> dict[str, Any]:
+        done.set()
+        return {
+            "status": "applied",
+            "repeated": True,
+            "revision": 5,
+            "card": {"header": {"template": "green"}, "elements": []},
+        }
+
+    channel.bind_proactive_card_handler(handler)
+    channel._schedule_interactive_card_patch = patcher  # type: ignore[method-assign]
+    resp = channel._card_action_response(_proactive_event(event_id="evt_repeated_flag"))
+    assert resp["toast"]["type"] == "info"
+    assert done.wait(2)
+    time.sleep(0.05)
+    patcher.assert_not_called()
+
+
+def test_atomic_gate_and_coalesce_by_revision_closes_enqueue_race_window() -> None:
+    channel = _channel()
+    first_patch_entered = threading.Event()
+    release_first_patch = threading.Event()
+    patched_revs: list[str] = []
+
+    def slow_patch(_mid: str, card: dict[str, Any]) -> None:
+        tag = card["header"]["template"]
+        patched_revs.append(tag)
+        if tag == "rev1":
+            first_patch_entered.set()
+            release_first_patch.wait(5)
+
+    channel._schedule_interactive_card_patch = slow_patch  # type: ignore[method-assign]
+
+    # Start draining rev1 so subsequent results coalesce in _proactive_pending_patches.
+    t1 = threading.Thread(
+        target=channel._apply_proactive_patch_result,
+        kwargs={
+            "open_message_id": "om_race",
+            "action_name": "proactive_expand",
+            "seq": 1,
+            "result": {"revision": 1, "card": {"header": {"template": "rev1"}, "elements": []}},
+        },
+        daemon=True,
+    )
+    t1.start()
+    assert first_patch_entered.wait(2)
+
+    # While rev1 is patching, rev3 enters first then rev2 enters -> rev2 MUST NOT overwrite rev3!
+    channel._apply_proactive_patch_result(
+        open_message_id="om_race",
+        action_name="proactive_done",
+        seq=3,
+        result={
+            "revision": 3,
+            "status": "done",
+            "card": {"header": {"template": "rev3"}, "elements": []},
+        },
+    )
+    channel._apply_proactive_patch_result(
+        open_message_id="om_race",
+        action_name="proactive_expand",
+        seq=2,
+        result={
+            "revision": 2,
+            "status": "expanded",
+            "card": {"header": {"template": "rev2"}, "elements": []},
+        },
+    )
+    release_first_patch.set()
+    t1.join(timeout=2)
+    assert patched_revs == ["rev1", "rev3"]
+
+
+def test_bounded_queue_full_returns_busy_toast_without_blocking_ws_thread() -> None:
+    channel = _channel()
+    channel._proactive_card_queue = queue.Queue(maxsize=1)
+    # Pre-fill the bounded queue without starting workers to simulate saturation.
+    channel._proactive_card_workers = [Mock(is_alive=Mock(return_value=True)) for _ in range(4)]
+    channel._proactive_card_queue.put_nowait(lambda: None)
+    channel.bind_proactive_card_handler(Mock(return_value={"toast": {"type": "success"}}))
+
+    started = time.monotonic()
+    resp = channel._card_action_response(_proactive_event(event_id="evt_q_full"))
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.05
+    assert resp["toast"]["type"] == "info"
+    assert "稍后重试" in resp["toast"]["content"]
 
 
 @pytest.mark.asyncio

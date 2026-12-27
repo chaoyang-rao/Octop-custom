@@ -386,9 +386,13 @@ def test_long_dirty_source_name_is_sanitized_and_capped_under_24kb() -> None:
 def test_security_sanitization_strips_traceback_tags_hashes_and_bare_numbers() -> None:
     dirty = (
         "[ANOMALYZ] 我会先加载工具 schema，然后拉取数据。\n"
-        "交付时效 2.6 天（内部追踪 550e8400-e29b-41d4-a716-446655440000 deadbeef1234567890abcd）。\n"
+        "交付时效 2.6 天（内部追踪 550e8400-e29b-41d4-a716-446655440000 "
+        "deadbeef1234567890abcd xxx_1a2b3c4d5e6f 看板_a1b2c3d4e5f6）。\n"
         "internal_id=987654321\n"
         "0.09\n"
+        '行内报错：Traceback (most recent call last): File "/app/inline.py", line 9, in go\n'
+        "RuntimeError: inline secret\n\n"
+        "保留正文：report_20261227 正常。\n"
         "Traceback (most recent call last):\n"
         '  File "/app/src/worker.py", line 42, in run\n'
         "    raise RuntimeError('secret db fail')\n"
@@ -396,14 +400,19 @@ def test_security_sanitization_strips_traceback_tags_hashes_and_bare_numbers() -
     )
     cleaned = sanitize_proactive_text(dirty)
     assert "交付时效 2.6 天" in cleaned
+    assert "report_20261227" in cleaned
     for forbidden in (
         "Traceback",
         "worker.py",
+        "inline.py",
         "RuntimeError",
         "[ANOMALY",
         "schema",
         "550e8400-e29b-41d4-a716-446655440000",
         "deadbeef1234567890abcd",
+        "xxx_1a2b3c4d5e6f",
+        "1a2b3c4d5e6f",
+        "a1b2c3d4e5f6",
         "internal_id",
         "0.09",
     ):
@@ -503,23 +512,23 @@ def test_daily_brief_embeds_top3_proactive_findings_and_degrades_cleanly() -> No
     assert rolled_back == baseline
     assert json.dumps(rolled_back, ensure_ascii=False).encode("utf-8")
 
-    # Budget overflow when adding Top 3 falls back cleanly to exact base brief.
-    near_cap_brief = BriefPresentation(
+    # Budget overflow (> 24 KB for enhanced brief with Top 3) falls back cleanly to exact base brief.
+    near_24k_brief = BriefPresentation(
         expert_name="售后质量",
         preference="",
         sections=[
             BriefSection(
                 "stable",
-                [BriefMetric(f"指标{i}", ["数据正常 " + ("稳" * 180)]) for i in range(47)],
+                [BriefMetric(f"指标{i}", ["数据正常 " + ("稳" * 180)]) for i in range(40)],
             )
         ],
         notes=["📅 售后质量：截至 12-27"],
     )
-    near_cap_base = build_brief_card(near_cap_brief, biz_date=_BIZ_DATE, has_anomaly=False)
-    base_bytes = len(json.dumps(near_cap_base, ensure_ascii=False).encode("utf-8"))
-    assert CARD_MAX_BYTES - 500 <= base_bytes <= CARD_MAX_BYTES
+    near_24k_base = build_brief_card(near_24k_brief, biz_date=_BIZ_DATE, has_anomaly=False)
+    base_24k_bytes = len(json.dumps(near_24k_base, ensure_ascii=False).encode("utf-8"))
+    assert PROACTIVE_CARD_MAX_BYTES - 600 <= base_24k_bytes <= PROACTIVE_CARD_MAX_BYTES
     overflow_card = build_brief_card(
-        near_cap_brief,
+        near_24k_brief,
         biz_date=_BIZ_DATE,
         has_anomaly=False,
         proactive_findings=[
@@ -533,8 +542,24 @@ def test_daily_brief_embeds_top3_proactive_findings_and_degrades_cleanly() -> No
             for i in range(3)
         ],
     )
-    assert overflow_card == near_cap_base
+    assert overflow_card == near_24k_base
     assert "今日幕僚发现" not in json.dumps(overflow_card, ensure_ascii=False)
+
+    # Pure base brief (without proactive_findings) still uses CARD_MAX_BYTES (28 KB) unchanged.
+    pure_26k_brief = BriefPresentation(
+        expert_name="售后质量",
+        preference="",
+        sections=[
+            BriefSection(
+                "stable",
+                [BriefMetric(f"指标{i}", ["数据正常 " + ("稳" * 180)]) for i in range(44)],
+            )
+        ],
+        notes=["📅 售后质量：截至 12-27"],
+    )
+    pure_26k_card = build_brief_card(pure_26k_brief, biz_date=_BIZ_DATE, has_anomaly=False)
+    pure_26k_bytes = len(json.dumps(pure_26k_card, ensure_ascii=False).encode("utf-8"))
+    assert PROACTIVE_CARD_MAX_BYTES < pure_26k_bytes <= CARD_MAX_BYTES
 
     # Broken iterable / bool degrades cleanly to baseline.
     class _BrokenList:
@@ -590,7 +615,21 @@ def test_proactive_control_plane_api_strict_fail_close_isolation() -> None:
             self.delete_calls: list[tuple[int, str]] = []
             self.findings: list[dict[str, Any]] = [
                 {"finding_id": "pf_a", "user_id": 101, "status": "active", "title": "Alice项"},
+                {"finding_id": "pf_a_str", "user_id": "101", "status": "active", "title": "Str项"},
                 {"finding_id": "pf_b", "user_id": 202, "status": "active", "title": "Bob项"},
+                {
+                    "finding_id": "pf_float",
+                    "user_id": 101.7,
+                    "status": "active",
+                    "title": "Float项",
+                },
+                {
+                    "finding_id": "pf_float_one",
+                    "user_id": 1.7,
+                    "status": "active",
+                    "title": "1.7项",
+                },
+                {"finding_id": "pf_str_float", "user_id": "101.0", "status": "active"},
                 {"finding_id": "pf_unowned", "status": "active", "title": "无归属项"},
                 {"finding_id": "pf_none_owner", "user_id": None, "status": "active"},
                 {"finding_id": "pf_bool_owner", "user_id": True, "status": "active"},
@@ -598,6 +637,7 @@ def test_proactive_control_plane_api_strict_fail_close_isolation() -> None:
             self.rules: list[dict[str, Any]] = [
                 {"rule_id": "rule_a", "user_id": 101, "kind": "mute_source", "target": "mcp_1"},
                 {"rule_id": "rule_b", "user_id": 202, "kind": "mute_category", "target": "risk"},
+                {"rule_id": "rule_float", "user_id": 101.7, "kind": "mute_source", "target": "f"},
                 {"rule_id": "rule_unowned", "kind": "mute_source", "target": "mcp_leak"},
             ]
 
@@ -605,11 +645,11 @@ def test_proactive_control_plane_api_strict_fail_close_isolation() -> None:
             self, *, user_id: int, status: str | None = None, limit: int = 50
         ) -> list[dict[str, Any]]:
             # Intentionally return mixed rows to verify router-level fail-close filtering.
-            assert user_id in (101, 202)
+            assert user_id in (1, 101, 202)
             return list(self.findings)[:limit]
 
         def list_rules(self, *, user_id: int, active_only: bool = True) -> list[dict[str, Any]]:
-            assert user_id in (101, 202)
+            assert user_id in (1, 101, 202)
             return list(self.rules)
 
         def delete_rule(self, *, user_id: int, rule_id: str) -> bool:
@@ -625,10 +665,17 @@ def test_proactive_control_plane_api_strict_fail_close_isolation() -> None:
     repo = _FakeProactiveRepo()
     server_stub.proactive_repo = repo
 
-    # Alice ONLY sees pf_a and rule_a; unowned / None / bool / Bob rows are strictly dropped.
+    # Alice ONLY sees integer/pure-digit owned rows; float (101.7/1.7), None, bool, unowned are dropped.
     alice_findings = client.get("/api/briefs/proactive/findings")
     assert alice_findings.status_code == 200
-    assert [x["finding_id"] for x in alice_findings.json()["items"]] == ["pf_a"]
+    assert [x["finding_id"] for x in alice_findings.json()["items"]] == ["pf_a", "pf_a_str"]
+
+    # User id=1 MUST NOT match float user_id=1.7 (int(1.7) == 1).
+    active_user["obj"] = SimpleNamespace(id=1, is_admin=False)
+    user1_findings = client.get("/api/briefs/proactive/findings")
+    assert user1_findings.status_code == 200
+    assert user1_findings.json()["items"] == []
+    active_user["obj"] = SimpleNamespace(id=101, is_admin=False)
 
     assert client.get("/api/briefs/proactive/findings?status=invalid_state").status_code == 400
 

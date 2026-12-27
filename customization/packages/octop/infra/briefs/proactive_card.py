@@ -99,16 +99,25 @@ _COMPLETENESS_LABELS: dict[str, str] = {
 }
 
 _TRACEBACK_BLOCK = re.compile(
-    r"(?:^|\n)Traceback \(most recent call last\):[\s\S]*?(?=\n\s*\n|\Z)",
+    r"Traceback \(most recent call last\):[\s\S]*?(?=\n\s*\n|\Z)",
     re.MULTILINE,
 )
 _STACK_FRAME_LINE = re.compile(r'^\s*File "[^"]+", line \d+(?:, in .+)?$')
+_INLINE_STACK_FRAME = re.compile(r'File "[^"]+", line \d+(?:, in [A-Za-z0-9_.<>-]+)?')
 _UUID_TOKEN = re.compile(
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
     re.I,
 )
 _HEX_HASH = re.compile(
     r"(?<![A-Za-z0-9_])(?:(?=[0-9a-f]{16,64}(?![A-Za-z0-9_]))(?=.*[a-f])[0-9a-f]{16,64}|[0-9a-f]{32,64})(?![A-Za-z0-9_])",
+    re.I,
+)
+_PREFIXED_HEX_HASH = re.compile(
+    r"\b[A-Za-z][A-Za-z0-9-]*_(?:(?=[0-9a-f]{8,64}\b)(?=.*[a-f])[0-9a-f]{8,64}|[0-9a-f]{16,64})\b",
+    re.I,
+)
+_UNDERSCORE_HEX_SUFFIX = re.compile(
+    r"_(?:(?=[0-9a-f]{8,64}\b)(?=.*[a-f])[0-9a-f]{8,64}|[0-9a-f]{16,64})\b",
     re.I,
 )
 _MACHINE_SUFFIX = re.compile(r"(?:\s*·\s*|\s*-\s*)[0-9a-f]{6,12}\b", re.I)
@@ -243,8 +252,11 @@ def sanitize_proactive_text(text: str, *, preserve_markdown: bool = False) -> st
         if _STACK_FRAME_LINE.match(raw):
             continue
         line = _HTML_TAG.sub("", raw)
+        line = _INLINE_STACK_FRAME.sub("", line)
         line = _INTERNAL_ID_KV.sub("", line)
         line = _UUID_TOKEN.sub("", line)
+        line = _PREFIXED_HEX_HASH.sub("", line)
+        line = _UNDERSCORE_HEX_SUFFIX.sub("", line)
         line = _HEX_HASH.sub("", line)
         line = _MACHINE_SUFFIX.sub("", line)
         if not preserve_markdown:

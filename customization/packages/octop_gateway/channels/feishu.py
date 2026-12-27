@@ -12,13 +12,13 @@ import html
 import inspect
 import json
 import logging
+import queue
 import re
 import threading
 import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Iterable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
@@ -73,6 +73,7 @@ _PROACTIVE_TERMINAL_STATUSES = frozenset(
 )
 _PROACTIVE_SKIP_STATES = frozenset({"invalid", "stale", "repeated", "rejected"})
 _PROACTIVE_CARD_MAX_WORKERS = 4
+_PROACTIVE_CARD_QUEUE_MAXSIZE = 64
 
 # WebSocket health: detect dead threads / stuck reconnects and hard-restart.
 _WS_WATCHDOG_INTERVAL = 30.0
@@ -165,11 +166,14 @@ class FeishuChannel(BaseChannel):
         self._card_action_handler: Any = None
         self._proactive_card_handler: Any = None
         self._proactive_card_lock = threading.Lock()
-        self._proactive_card_executor: ThreadPoolExecutor | None = None
+        self._proactive_card_queue: queue.Queue[Any] = queue.Queue(
+            maxsize=_PROACTIVE_CARD_QUEUE_MAXSIZE
+        )
+        self._proactive_card_workers: list[threading.Thread] = []
         self._seen_proactive_events: OrderedDict[str, float] = OrderedDict()
         self._proactive_card_contexts: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._proactive_msg_state: OrderedDict[str, dict[str, Any]] = OrderedDict()
-        self._proactive_pending_patches: dict[str, dict[str, Any]] = {}
+        self._proactive_pending_patches: dict[str, tuple[tuple[int, int, int], dict[str, Any]]] = {}
         self._proactive_patching_msgs: set[str] = set()
         self._async_patch_pending: dict[str, dict[str, Any]] = {}
         self._async_patch_tasks: dict[str, asyncio.Task[None]] = {}
@@ -182,6 +186,7 @@ class FeishuChannel(BaseChannel):
         """Start the Feishu channel: refresh token and connect WebSocket."""
         self._running = True
         self._main_loop = asyncio.get_running_loop()
+        self._ensure_proactive_card_workers()
         await self._refresh_token()
         await self._ensure_bot_open_id()
         await self._start_ws_client()
@@ -194,11 +199,7 @@ class FeishuChannel(BaseChannel):
     async def stop(self) -> None:
         """Stop the Feishu channel: disconnect and cleanup."""
         self._running = False
-        with self._proactive_card_lock:
-            executor = self._proactive_card_executor
-            self._proactive_card_executor = None
-        if executor is not None:
-            executor.shutdown(wait=False, cancel_futures=True)
+        self._stop_proactive_card_workers()
         await self._cancel_watchdog()
         await self._stop_ws_client(force=True)
         tasks = list(self._meeting_invite_tasks)
@@ -1437,14 +1438,37 @@ class FeishuChannel(BaseChannel):
         }
         return self._run_proactive_card_handler(handler, payload, open_message_id, invalid)
 
-    def _get_proactive_card_executor(self) -> ThreadPoolExecutor:
+    def _proactive_worker_loop(self) -> None:
+        while True:
+            task = self._proactive_card_queue.get()
+            if task is None:
+                return
+            try:
+                task()
+            except Exception:
+                logger.exception("Feishu proactive card worker task failed")
+
+    def _ensure_proactive_card_workers(self) -> None:
         with self._proactive_card_lock:
-            if self._proactive_card_executor is None:
-                self._proactive_card_executor = ThreadPoolExecutor(
-                    max_workers=_PROACTIVE_CARD_MAX_WORKERS,
-                    thread_name_prefix="feishu-proactive-card",
+            alive = [t for t in self._proactive_card_workers if t.is_alive()]
+            while len(alive) < _PROACTIVE_CARD_MAX_WORKERS:
+                idx = len(alive) + 1
+                worker = threading.Thread(
+                    target=self._proactive_worker_loop,
+                    name=f"feishu-proactive-card-{idx}",
+                    daemon=True,
                 )
-            return self._proactive_card_executor
+                worker.start()
+                alive.append(worker)
+            self._proactive_card_workers = alive
+
+    def _stop_proactive_card_workers(self) -> None:
+        with self._proactive_card_lock:
+            count = len(self._proactive_card_workers)
+            self._proactive_card_workers = []
+        for _ in range(count):
+            with contextlib.suppress(queue.Full):
+                self._proactive_card_queue.put_nowait(None)
 
     def _next_proactive_msg_seq(self, open_message_id: str) -> int:
         with self._proactive_card_lock:
@@ -1459,32 +1483,33 @@ class FeishuChannel(BaseChannel):
             state["next_seq"] = int(state["next_seq"]) + 1
             return int(state["next_seq"])
 
-    def _accept_proactive_patch(
+    def _apply_proactive_patch_result(
         self,
         *,
         open_message_id: str,
         action_name: str,
         seq: int,
         result: dict[str, Any],
-    ) -> dict[str, Any] | None:
-        """Gate PATCH strictly by server-trusted state/revision so stale updates never overwrite."""
+    ) -> None:
+        """Atomically gate by server state/revision and enqueue/coalesce per message_id."""
         toast = result.get("toast")
         if isinstance(toast, dict) and toast.get("type") == "error":
-            return None
+            return
         if (
             result.get("rejected") is True
             or result.get("ok") is False
+            or bool(result.get("repeated"))
             or result.get("stale") is True
             or result.get("noop") is True
             or result.get("unchanged") is True
             or result.get("should_patch") is False
             or result.get("apply_patch") is False
         ):
-            return None
+            return
         for key in ("state", "outcome", "status"):
             val = str(result.get(key) or "").strip().lower()
             if val in _PROACTIVE_SKIP_STATES:
-                return None
+                return
 
         card_wrap = result.get("card")
         card: dict[str, Any] | None = None
@@ -1495,7 +1520,7 @@ class FeishuChannel(BaseChannel):
             elif "header" in card_wrap or "elements" in card_wrap:
                 card = card_wrap
         if not isinstance(card, dict):
-            return None
+            return
 
         rev: int | None = None
         for key in ("revision", "card_revision", "state_version"):
@@ -1508,6 +1533,15 @@ class FeishuChannel(BaseChannel):
             not status and action_name != "proactive_expand"
         )
 
+        patch_card = dict(card)
+        cfg = dict(patch_card.get("config") or {})
+        cfg.setdefault("wide_screen_mode", True)
+        cfg["update_multi"] = True
+        cfg["enable_forward"] = False
+        patch_card["config"] = cfg
+        rank_key = (1, rev, seq) if rev is not None else (0, 0, seq)
+
+        should_drain = False
         with self._proactive_card_lock:
             state = self._proactive_msg_state.get(open_message_id)
             if state is None:
@@ -1518,45 +1552,38 @@ class FeishuChannel(BaseChannel):
             applied_terminal = bool(state["terminal"])
             if rev is not None:
                 if applied_rev is not None and rev <= int(applied_rev):
-                    return None
+                    return
                 if applied_terminal and not is_terminal and applied_rev is None:
-                    return None
+                    return
                 state["applied_rev"] = rev
                 state["applied_seq"] = max(applied_seq, seq)
             else:
                 if applied_terminal and not is_terminal:
-                    return None
+                    return
                 if seq <= applied_seq:
-                    return None
+                    return
                 state["applied_seq"] = seq
             if is_terminal:
                 state["terminal"] = True
             self._proactive_msg_state.move_to_end(open_message_id)
 
-        patch_card = dict(card)
-        cfg = dict(patch_card.get("config") or {})
-        cfg.setdefault("wide_screen_mode", True)
-        cfg["update_multi"] = True
-        cfg["enable_forward"] = False
-        patch_card["config"] = cfg
-        return patch_card
+            existing = self._proactive_pending_patches.get(open_message_id)
+            if existing is None or rank_key > existing[0]:
+                self._proactive_pending_patches[open_message_id] = (rank_key, patch_card)
+            if open_message_id not in self._proactive_patching_msgs:
+                self._proactive_patching_msgs.add(open_message_id)
+                should_drain = True
 
-    def _enqueue_proactive_card_patch(
-        self, open_message_id: str, patch_card: dict[str, Any]
-    ) -> None:
-        """Coalesce and serialize PATCH dispatch per message_id."""
-        with self._proactive_card_lock:
-            self._proactive_pending_patches[open_message_id] = patch_card
-            if open_message_id in self._proactive_patching_msgs:
-                return
-            self._proactive_patching_msgs.add(open_message_id)
+        if not should_drain:
+            return
         try:
             while True:
                 with self._proactive_card_lock:
-                    next_card = self._proactive_pending_patches.pop(open_message_id, None)
-                    if next_card is None:
+                    queued = self._proactive_pending_patches.pop(open_message_id, None)
+                    if queued is None:
                         self._proactive_patching_msgs.discard(open_message_id)
                         return
+                    _, next_card = queued
                 self._schedule_interactive_card_patch(open_message_id, next_card)
         except Exception:
             with self._proactive_card_lock:
@@ -1570,6 +1597,7 @@ class FeishuChannel(BaseChannel):
         open_message_id: str,
         invalid: dict[str, Any],
     ) -> dict[str, Any]:
+        self._ensure_proactive_card_workers()
         seq = self._next_proactive_msg_seq(open_message_id)
         action_name = str(payload.get("action") or "")
 
@@ -1592,19 +1620,17 @@ class FeishuChannel(BaseChannel):
                 return
             if not isinstance(result, dict):
                 return
-            patch_card = self._accept_proactive_patch(
+            self._apply_proactive_patch_result(
                 open_message_id=open_message_id,
                 action_name=action_name,
                 seq=seq,
                 result=result,
             )
-            if patch_card is not None:
-                self._enqueue_proactive_card_patch(open_message_id, patch_card)
 
         try:
-            self._get_proactive_card_executor().submit(_execute)
-        except RuntimeError:
-            return invalid
+            self._proactive_card_queue.put_nowait(_execute)
+        except queue.Full:
+            return {"toast": {"type": "info", "content": "当前操作较多，请稍后重试"}}
         return {"toast": {"type": "info", "content": "处理中，请稍候…"}}
 
     def _brief_subscription_card_response(self, data: Any, value: dict[str, Any]) -> dict[str, Any]:

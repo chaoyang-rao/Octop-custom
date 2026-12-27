@@ -434,7 +434,10 @@ def build_brief_card(
     if proactive_findings is not None:
         try:
             if proactive_findings:
-                from octop.infra.briefs.proactive_card import build_brief_proactive_elements
+                from octop.infra.briefs.proactive_card import (
+                    PROACTIVE_CARD_MAX_BYTES,
+                    build_brief_proactive_elements,
+                )
 
                 proactive_block = build_brief_proactive_elements(proactive_findings, locale=locale)
                 if proactive_block:
@@ -450,7 +453,7 @@ def build_brief_card(
                         ],
                     }
                     encoded = json.dumps(candidate, ensure_ascii=False).encode("utf-8")
-                    if len(encoded) <= CARD_MAX_BYTES:
+                    if len(encoded) <= PROACTIVE_CARD_MAX_BYTES:
                         card = candidate
         except Exception:
             logger.warning(
