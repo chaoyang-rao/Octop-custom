@@ -4886,6 +4886,9 @@ class AgentManager:
         merged_tools.extend(plugin_tools)
         if not team_host:
             from octop.infra.agents.middleware.team_context import TeamConversationContextMiddleware
+            from octop.infra.agents.middleware.user_brief_preferences import (
+                UserBriefPreferenceMiddleware,
+            )
             from octop.infra.history.conversations import build_conversation_tools
 
             merged_tools.extend(
@@ -4903,6 +4906,13 @@ class AgentManager:
                 agent_middleware.insert(
                     0, TaskDispatchMiddleware(self._teams, lambda: self._task_manager)
                 )
+            agent_middleware.insert(
+                0,
+                UserBriefPreferenceMiddleware(
+                    brief_repo=self._repos.user_brief_repo,
+                    agent_id=row.agent_id,
+                ),
+            )
             agent_middleware.insert(
                 0,
                 TeamConversationContextMiddleware(

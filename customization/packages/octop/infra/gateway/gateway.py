@@ -24,6 +24,11 @@ from octop.infra.db.repos.channels import ChannelRow
 from octop.infra.db.repos.sessions import SessionRow
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.gateway.cli import CLI_CHANNEL_ID, CliChannel, CliHub
+from octop.infra.gateway.feishu_delivery import (
+    FeishuCardPush,
+    is_feishu_personal_dm,
+    send_feishu_card,
+)
 from octop.infra.gateway.history_backfill import HistoryBackfillQueue
 from octop.infra.gateway.process import media_backend_for_agent
 from octop.infra.gateway.process.processor import GlobalProcessor, ImActorResolver
@@ -158,6 +163,7 @@ class Gateway:
         self._claim_channels = True
         self._reconcile_task: asyncio.Task[None] | None = None
         self._history_backfill = HistoryBackfillQueue()
+        self._brief_card_handler: Any = None
 
     def replace_repos(self, repos: RepoBundle) -> None:
         """Point channel/thread persistence at a rebound control-plane pool."""
@@ -169,6 +175,22 @@ class Gateway:
         if self._processor is not None:
             self._processor.replace_thread_message_repo(repos.thread_message_repo)
             self._processor.hitl_coordinator.session_policies.replace_repo(repos.thread_repo)
+
+    def bind_brief_card_handler(self, handler: Any) -> None:
+        """Attach the daily-brief Feishu card callback to current and future channels."""
+        self._brief_card_handler = handler
+        manager = self._channel_manager
+        if manager is None:
+            return
+        for channel_id in list(getattr(manager, "channel_ids", []) or []):
+            channel = manager.get_channel(channel_id)
+            if channel is not None and getattr(channel, "channel_type", "") == "feishu":
+                self._bind_feishu_brief_card_handler(channel)
+
+    def _bind_feishu_brief_card_handler(self, channel: Any) -> None:
+        setter = getattr(channel, "set_card_action_handler", None)
+        if callable(setter) and self._brief_card_handler is not None:
+            setter(self._brief_card_handler)
 
     @property
     def ws_hub(self) -> WebSocketHub:
@@ -546,11 +568,26 @@ class Gateway:
         agent_id: str,
         session_key: str,
         text: str,
+        *,
+        feishu_card: FeishuCardPush | None = None,
+        pre_send_check: Callable[[], bool] | None = None,
     ) -> None:
-        """Push complete text without running the agent."""
+        """Push a complete proactive message without running the agent."""
 
         async def _locked() -> None:
             session = self.require_session(agent_id, session_key)
+            if feishu_card is not None:
+                if not is_feishu_personal_dm(session):
+                    raise ValueError("Feishu card requires a private Feishu session")
+                await send_feishu_card(
+                    self._channel_manager,
+                    self._channel_id_for_session(session),
+                    feishu_card,
+                    pre_send_check=pre_send_check,
+                )
+                return
+            if pre_send_check is not None and not pre_send_check():
+                raise RuntimeError("session push no longer authorized")
             await self.push_session_text(session, text, title_source=text)
             if session.channel_type == ThreadRegistry.CHANNEL_DASHBOARD:
                 await self.notify_dashboard_push(session, agent_id, text)
@@ -986,6 +1023,8 @@ class Gateway:
             backend = media_backend_for_agent(self._agent_manager, row.agent_id)
             if backend is not None:
                 registered.set_media_backend(backend)
+        if registered is not None and row.kind == "feishu":
+            self._bind_feishu_brief_card_handler(registered)
         self._set_runtime_status(row.channel_id, connected=True)
         if row.kind == "weixin" and registered is not None:
             self._listen_for_weixin_context_token(registered, row)

@@ -2400,6 +2400,7 @@ class GlobalProcessor:
             await asyncio.to_thread(self._thread_registry.mark_reply_completed, thread_id)
         except Exception:
             logger.warning("failed to mark reply complete thread=%s", thread_id, exc_info=True)
+        self._schedule_brief_digest_extract(thread_id)
         if self._chat_sync_notifier is not None:
             try:
                 row = await asyncio.to_thread(self._thread_registry.get_thread, thread_id)
@@ -2408,6 +2409,32 @@ class GlobalProcessor:
                 logger.debug(
                     "failed to notify enterprise chat sync thread=%s", thread_id, exc_info=True
                 )
+
+    def _schedule_brief_digest_extract(self, thread_id: str) -> None:
+        """Best-effort async incremental digest update for a newly completed turn."""
+        repos = getattr(self._gateway, "_repos", None)
+        brief_repo = getattr(repos, "user_brief_repo", None)
+        db = getattr(repos, "db", None)
+        if brief_repo is None or db is None:
+            return
+        from octop.infra.briefs.extractor import UserBriefExtractor  # noqa: PLC0415
+
+        def _extract() -> None:
+            try:
+                UserBriefExtractor(db, brief_repo).extract_incremental(thread_id=thread_id)
+            except Exception:
+                logger.debug("brief digest extract skipped thread=%s", thread_id, exc_info=True)
+
+        try:
+            loop = asyncio.get_running_loop()
+            tasks: set[asyncio.Task[Any]] = getattr(self, "_bg_brief_tasks", set())
+            if not hasattr(self, "_bg_brief_tasks"):
+                self._bg_brief_tasks = tasks
+            task = loop.create_task(asyncio.to_thread(_extract))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+        except RuntimeError:
+            pass
 
     async def _append_slash_checkpoint(
         self,

@@ -152,7 +152,7 @@ def test_migration_035_idempotent_and_preserves_proactive_care(repos: RepoBundle
             r["name"]
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
-    assert version == 35
+    assert version == 36
     assert {
         "user_expert_preferences",
         "user_query_digests",
@@ -450,9 +450,32 @@ async def test_daily_brief_schedule_idempotency_anomaly_and_dry_run(repos: RepoB
     assert "_time_meta" in prompt
     assert "corp_2a48_get_metric_overview" in prompt
 
+    repos.channel_repo.create(
+        channel_id="ch_feishu_1",
+        agent_id=agent_id,
+        user_id=u1,
+        kind="feishu",
+        name="feishu",
+        config_json="{}",
+    )
+    claimed = repos.channel_repo.claim_runtime_lease(
+        "ch_feishu_1", owner="node-a", lease_seconds=120
+    )
+    assert claimed is not None
     gateway = MagicMock()
     gateway.push_text_from_session = AsyncMock()
     gateway._channel_manager.get_channel.return_value = object()
+    gateway._instance_id = "node-a"
+    gateway._held_channels = {
+        "ch_feishu_1": type(
+            "Lease",
+            (),
+            {
+                "token": claimed.runtime_lease_token,
+                "generation": claimed.runtime_generation,
+            },
+        )()
+    }
     invoked_users: list[int] = []
 
     async def fake_generator(uid: int, aid: str, _prompt: str, _subs: Any, _pref: Any) -> str:
@@ -1090,10 +1113,26 @@ async def test_p0_r1_r2_realistic_feishu_inbound_union_id_direct_and_p1_r1_histo
     gw.push_text_from_session = AsyncMock()
     feishu_adapter = MagicMock()
     feishu_adapter.channel_type = "feishu"
+    feishu_adapter._running = True
     feishu_adapter._acquire_rate_slot = AsyncMock()
     feishu_adapter._send_message = AsyncMock(return_value={"code": 0})
     gw._channel_manager.get_channel.return_value = feishu_adapter
     gw.channel_manager = gw._channel_manager
+    gw._instance_id = "node-a"
+    claimed = repos.channel_repo.claim_runtime_lease(
+        "ch_feishu_live", owner="node-a", lease_seconds=120
+    )
+    assert claimed is not None
+    gw._held_channels = {
+        "ch_feishu_live": type(
+            "Lease",
+            (),
+            {
+                "token": claimed.runtime_lease_token,
+                "generation": claimed.runtime_generation,
+            },
+        )()
+    }
 
     async def gen_brief(uid: int, _aid: str, _p: str, _s: Any, _pref: Any) -> str:
         return f"[ALL_STABLE]\n## 平稳项\n### **质退率**\n私密早报内容 user={uid}"

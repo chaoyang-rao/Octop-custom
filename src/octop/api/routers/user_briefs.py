@@ -16,13 +16,18 @@ from octop.api.deps import current_user, get_server
 from octop.infra.briefs.card import BriefPresentation
 from octop.infra.briefs.extractor import UserBriefExtractor
 from octop.infra.briefs.normalize import normalize_question_template
-from octop.infra.briefs.runner import DailyBriefService, parse_hhmm
+from octop.infra.briefs.runner import (
+    DailyBriefService,
+    agent_can_host_brief_hub,
+    parse_hhmm,
+)
 from octop.infra.db.repos.user_briefs import (
     VALID_DELIVERY_CHANNELS,
     VALID_SUBSCRIPTION_STATUSES,
     UserBriefPushLogRow,
     UserBriefSubscriptionRow,
     UserExpertPreferenceRow,
+    merge_hub_preference_keys,
 )
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.groups import expert_visible_to
@@ -234,10 +239,21 @@ async def put_brief_preferences(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     uid = _resolve_target_user_id(agent_id=agent_id, user=user, as_user=as_user, server=server)
+    preferences = body.preferences
+    if preferences is not None:
+        current = server.services.repos.user_brief_repo.get_preference(uid, agent_id)
+        preferences = merge_hub_preference_keys(current.preferences, preferences)
+        if preferences.get("brief_hub_mode"):
+            agent_row = server.services.repos.agent_repo.get(agent_id)
+            if not agent_can_host_brief_hub(agent_row, uid):
+                raise OctopError(
+                    ErrorCode.FORBIDDEN,
+                    "brief_hub_mode is only allowed on an enabled unshared expert or team owned by this user",
+                )
     updated = server.services.repos.user_brief_repo.upsert_preference(
         user_id=uid,
         agent_id=agent_id,
-        preferences=body.preferences,
+        preferences=preferences,
         daily_brief_enabled=body.daily_brief_enabled,
         push_time=body.push_time,
         weekdays_only=body.weekdays_only,

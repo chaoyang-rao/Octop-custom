@@ -46,6 +46,7 @@ from octop.infra.db.repos.thread_messages import ThreadMessageRepo
 from octop.infra.db.repos.threads import ThreadRepo
 from octop.infra.db.repos.trajectory_events import TrajectoryEventRepo
 from octop.infra.db.repos.usage import CompanyAwareUsageRepo, UsageRepo
+from octop.infra.db.repos.user_briefs import UserBriefRepo
 from octop.infra.db.repos.user_group_members import UserGroupMemberRepo
 from octop.infra.db.repos.user_groups import UserGroupRepo
 from octop.infra.db.repos.user_policies import UserPolicyRepo
@@ -89,6 +90,7 @@ class RepoBundle:
     voice_provider_repo: SealedVoiceProviderRepo
     care_push_repo: CarePushRepo
     proactive_care_config_repo: ProactiveCareConfigRepo
+    user_brief_repo: UserBriefRepo
     sso_repo: SsoRepo
     task_repo: TaskRepo
     task_dispatch_repo: TaskDispatchRepo
@@ -137,6 +139,7 @@ class RepoBundle:
             voice_provider_repo=SealedVoiceProviderRepo(VoiceProviderRepo(db), secret_repo),
             care_push_repo=CarePushRepo(db),
             proactive_care_config_repo=ProactiveCareConfigRepo(db),
+            user_brief_repo=UserBriefRepo(db),
             sso_repo=SsoRepo(db),
             task_repo=TaskRepo(db),
             task_dispatch_repo=TaskDispatchRepo(db),
@@ -267,6 +270,10 @@ class SharedServices:
     @property
     def proactive_care_config_repo(self) -> ProactiveCareConfigRepo:
         return self.repos.proactive_care_config_repo
+
+    @property
+    def user_brief_repo(self) -> UserBriefRepo:
+        return self.repos.user_brief_repo
 
     @property
     def sso_repo(self) -> SsoRepo:

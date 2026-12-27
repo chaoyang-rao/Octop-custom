@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -27,7 +28,9 @@ from octop.infra.briefs.card import (
     FOLLOWUP,
     SECTION_HEADINGS,
     WATERMARK_HEADING,
+    BriefMetric,
     BriefPresentation,
+    BriefSection,
     build_brief_card,
     plain_brief_line,
     present_brief,
@@ -35,6 +38,17 @@ from octop.infra.briefs.card import (
 )
 from octop.infra.briefs.extractor import UserBriefExtractor
 from octop.infra.briefs.normalize import render_preference_context
+from octop.infra.briefs.suggestion import (
+    BRIEF_SUB_ACTIONS,
+    BRIEF_SUB_DISMISS,
+    MAX_SUBSCRIBED_PER_EXPERT,
+    SUGGESTION_DAY_END_HOUR,
+    SUGGESTION_DAY_START_HOUR,
+    build_suggestion_card,
+    build_suggestion_result_card,
+    suggestion_fallback_text,
+    suggestion_schedule_label,
+)
 from octop.infra.connectors.accounts.actor import actor_stream
 from octop.infra.crypto.fernet import decrypt_json
 from octop.infra.db.repos.audit import ACTOR_SYSTEM
@@ -45,6 +59,7 @@ from octop.infra.db.repos.user_briefs import (
 )
 from octop.infra.gateway.feishu_delivery import (
     FeishuCardPush,
+    interactive_card_accepted,
     is_feishu_personal_dm,
     send_feishu_card,
 )
@@ -70,7 +85,9 @@ BRIEF_EXTRACT_JOB_ID = "octop_brief_digest_extract"
 
 _ENTERPRISE_SECRET_PURPOSE = "enterprise_identity_fernet"
 _MAX_SUBSCRIPTIONS_PER_BRIEF = 5
+_MAX_HUB_SUBSCRIPTIONS = 8
 _DEFAULT_MAX_DELAY_MINUTES = 120
+_DEFAULT_PER_SOURCE_TIMEOUT_SECONDS = 45.0
 _PUSH_LEASE_SECONDS = 600
 
 _MARKER_RE = re.compile(
@@ -134,6 +151,38 @@ def _resolve_tz(timezone_name: str) -> ZoneInfo:
         return ZoneInfo(timezone_name or "Asia/Shanghai")
     except ZoneInfoNotFoundError:
         return ZoneInfo("Asia/Shanghai")
+
+
+def preference_is_brief_hub(pref: UserExpertPreferenceRow) -> bool:
+    return bool(pref.preferences.get("brief_hub_mode"))
+
+
+def hub_aggregate_agent_ids(pref: UserExpertPreferenceRow) -> list[str] | None:
+    raw = pref.preferences.get("aggregate_agent_ids")
+    if not isinstance(raw, list) or not raw:
+        return None
+    ids = [str(item).strip() for item in raw if str(item).strip()]
+    return ids or None
+
+
+def hub_covers_agent(hub_pref: UserExpertPreferenceRow, agent_id: str) -> bool:
+    """Return whether ``agent_id`` is inside this hub's aggregation scope."""
+    if agent_id == hub_pref.agent_id:
+        return True
+    whitelist = hub_aggregate_agent_ids(hub_pref)
+    if whitelist is None:
+        return True
+    return agent_id in whitelist
+
+
+def agent_can_host_brief_hub(agent_row: Any, user_id: int) -> bool:
+    """Hub mode is limited to an enabled, unshared expert/team owned by this user."""
+    if agent_row is None or not getattr(agent_row, "enabled", False):
+        return False
+    if bool(getattr(agent_row, "is_shared", False)):
+        return False
+    owner_id = getattr(agent_row, "user_id", None)
+    return owner_id is not None and int(owner_id) == int(user_id)
 
 
 def parse_hhmm(hhmm: str) -> tuple[int, int]:
@@ -329,12 +378,14 @@ class DailyBriefService:
         agent_manager: AgentManager | None = None,
         timezone: str = "Asia/Shanghai",
         brief_generator: BriefGenerator | None = None,
+        per_source_timeout_seconds: float = _DEFAULT_PER_SOURCE_TIMEOUT_SECONDS,
     ) -> None:
         self._repos = repos
         self._gateway = gateway
         self._agent_manager = agent_manager
         self._timezone = timezone or "Asia/Shanghai"
         self._brief_generator = brief_generator
+        self._per_source_timeout_seconds = float(per_source_timeout_seconds)
 
     def replace_repos(self, repos: RepoBundle) -> None:
         self._repos = repos
@@ -402,7 +453,33 @@ class DailyBriefService:
         manager = getattr(self._gateway, "_channel_manager", None)
         if manager is None or not hasattr(manager, "get_channel"):
             return True
-        return manager.get_channel(channel_id) is not None
+        channel = manager.get_channel(channel_id)
+        if channel is None:
+            return False
+        if getattr(channel, "_running", True) is False:
+            return False
+        held = getattr(self._gateway, "_held_channels", None)
+        if isinstance(held, dict) and channel_id not in held:
+            return False
+        row = self._repos.channel_repo.get(channel_id)
+        if row is None or not row.enabled:
+            return False
+        now = int(time.time())
+        instance_id = getattr(self._gateway, "_instance_id", None)
+        lease_until = row.runtime_lease_until
+        lease_owner = row.runtime_lease_owner
+        lease_token = row.runtime_lease_token
+        if not lease_owner or not lease_token or lease_until is None or lease_until < now:
+            return False
+        if isinstance(instance_id, str) and instance_id and lease_owner != instance_id:
+            return False
+        if isinstance(held, dict):
+            held_lease = held.get(channel_id)
+            held_token = getattr(held_lease, "token", None)
+            held_generation = getattr(held_lease, "generation", None)
+            if held_token != lease_token or held_generation != row.runtime_generation:
+                return False
+        return True
 
     def _node_holds_session_channel(self, session: SessionRow) -> bool:
         """Check whether this process holds the live IM channel lease for ``session``."""
@@ -437,6 +514,131 @@ class DailyBriefService:
             if self._channel_held_locally(row.channel_id):
                 return (row.channel_id, union_id, True)
         return (feishu_channels[0].channel_id, union_id, False)
+
+    def _selected_brief_hub(
+        self, user_id: int, *, require_enabled: bool
+    ) -> UserExpertPreferenceRow | None:
+        user_row = self._repos.user_repo.get(user_id)
+        if user_row is None or user_row.disabled:
+            return None
+        is_admin = str(user_row.role or "") == "admin"
+        candidates: list[UserExpertPreferenceRow] = []
+        for pref in self._repos.user_brief_repo.list_preferences_for_user(user_id):
+            if not preference_is_brief_hub(pref):
+                continue
+            if require_enabled and not pref.daily_brief_enabled:
+                continue
+            agent_row = self._repos.agent_repo.get(pref.agent_id)
+            if not agent_can_host_brief_hub(agent_row, user_id):
+                continue
+            if not expert_visible_to(self._repos, agent_row, user_id=user_id, is_admin=is_admin):
+                continue
+            candidates.append(pref)
+        if not candidates:
+            return None
+        enabled = [pref for pref in candidates if pref.daily_brief_enabled]
+        pool = enabled or candidates
+        return sorted(pool, key=lambda pref: pref.agent_id)[0]
+
+    def _user_enabled_brief_hub(self, user_id: int) -> UserExpertPreferenceRow | None:
+        return self._selected_brief_hub(user_id, require_enabled=True)
+
+    def _hub_covers_agent(self, hub_pref: UserExpertPreferenceRow, agent_id: str) -> bool:
+        return hub_covers_agent(hub_pref, agent_id)
+
+    def _hub_join_preference(
+        self,
+        *,
+        user_id: int,
+        agent_id: str,
+        subscription_id: str | None = None,
+    ) -> UserExpertPreferenceRow | None:
+        hub = self._user_enabled_brief_hub(user_id)
+        if hub is None or not self._hub_covers_agent(hub, agent_id):
+            return None
+        if subscription_id is None:
+            return hub
+        collected = self._collect_hub_subscriptions(
+            user_id=user_id, hub_agent_id=hub.agent_id, pref=hub
+        )
+        if any(item.subscription_id == subscription_id for item in collected):
+            return hub
+        return None
+
+    def _collect_hub_subscriptions(
+        self,
+        *,
+        user_id: int,
+        hub_agent_id: str,
+        pref: UserExpertPreferenceRow,
+    ) -> list[UserBriefSubscriptionRow]:
+        picked: list[UserBriefSubscriptionRow] = []
+        for sub in self._repos.user_brief_repo.list_user_subscriptions(
+            user_id, status="subscribed", limit=200
+        ):
+            if not self._hub_covers_agent(pref, sub.agent_id):
+                continue
+            if not self._brief_actor_allowed(user_id, sub.agent_id):
+                continue
+            picked.append(sub)
+            if len(picked) >= _MAX_HUB_SUBSCRIPTIONS:
+                break
+        return picked
+
+    def _hub_includes_agent(
+        self, hub_pref: UserExpertPreferenceRow, user_id: int, agent_id: str
+    ) -> bool:
+        collected = self._collect_hub_subscriptions(
+            user_id=user_id, hub_agent_id=hub_pref.agent_id, pref=hub_pref
+        )
+        collected_ids = {item.subscription_id for item in collected}
+        child_subs = self._repos.user_brief_repo.list_subscriptions(
+            user_id, agent_id, status="subscribed", limit=200
+        )
+        return bool(child_subs) and all(
+            item.subscription_id in collected_ids for item in child_subs
+        )
+
+    def _hub_would_accept_subscription(
+        self,
+        *,
+        hub_pref: UserExpertPreferenceRow,
+        user_id: int,
+        subscription: UserBriefSubscriptionRow,
+    ) -> bool:
+        if not self._hub_covers_agent(hub_pref, subscription.agent_id):
+            return False
+        if not self._brief_actor_allowed(user_id, subscription.agent_id):
+            return False
+        ranked = [
+            item
+            for item in self._repos.user_brief_repo.list_user_subscriptions(
+                user_id, status="subscribed", limit=200
+            )
+            if item.subscription_id != subscription.subscription_id
+            and self._hub_covers_agent(hub_pref, item.agent_id)
+            and self._brief_actor_allowed(user_id, item.agent_id)
+        ]
+        ranked.append(subscription)
+        ranked.sort(key=lambda item: (item.hit_count, item.last_asked_at, item.id), reverse=True)
+        return any(
+            item.subscription_id == subscription.subscription_id
+            for item in ranked[:_MAX_HUB_SUBSCRIPTIONS]
+        )
+
+    def _resolve_suggestion_feishu_target(
+        self, *, user_id: int, agent_id: str
+    ) -> tuple[str, str, bool] | None:
+        target = self._resolve_feishu_direct_target(user_id=user_id, agent_id=agent_id)
+        if target is not None and target[2]:
+            return target
+        hub = self._user_enabled_brief_hub(user_id)
+        if hub is None or hub.agent_id == agent_id or not self._hub_covers_agent(hub, agent_id):
+            return target
+        hub_target = self._resolve_feishu_direct_target(user_id=user_id, agent_id=hub.agent_id)
+        if hub_target is not None and hub_target[2]:
+            return hub_target
+        return target
 
     def resolve_target_session(
         self,
@@ -560,12 +762,37 @@ class DailyBriefService:
                 error="user no longer has access to this expert",
             )
 
-        subscriptions = brief_repo.list_subscriptions(
-            user_id,
-            agent_id,
-            status="subscribed",
-            limit=_MAX_SUBSCRIPTIONS_PER_BRIEF,
-        )
+        selected_hub = self._selected_brief_hub(user_id, require_enabled=False)
+        is_hub_run = selected_hub is not None and selected_hub.agent_id == agent_id
+        if is_hub_run:
+            subscriptions = self._collect_hub_subscriptions(
+                user_id=user_id, hub_agent_id=agent_id, pref=pref
+            )
+        else:
+            subscriptions = brief_repo.list_subscriptions(
+                user_id,
+                agent_id,
+                status="subscribed",
+                limit=_MAX_SUBSCRIPTIONS_PER_BRIEF,
+            )
+            enabled_hub = self._user_enabled_brief_hub(user_id)
+            if enabled_hub is not None and enabled_hub.agent_id != agent_id:
+                collected_ids = {
+                    item.subscription_id
+                    for item in self._collect_hub_subscriptions(
+                        user_id=user_id,
+                        hub_agent_id=enabled_hub.agent_id,
+                        pref=enabled_hub,
+                    )
+                }
+                overflow = [
+                    item
+                    for item in brief_repo.list_subscriptions(
+                        user_id, agent_id, status="subscribed", limit=200
+                    )
+                    if item.subscription_id not in collected_ids
+                ]
+                subscriptions = overflow[:_MAX_SUBSCRIPTIONS_PER_BRIEF]
         if not subscriptions and dry_run and include_suggested_in_dry_run:
             subscriptions = brief_repo.list_subscriptions(
                 user_id,
@@ -734,57 +961,52 @@ class DailyBriefService:
             for s in subscriptions
         ]
 
-        prompt = build_daily_brief_prompt(
-            biz_date=biz_date,
-            timezone_name=self._timezone,
-            pref=pref,
-            subscriptions=subscriptions,
-        )
-
         agent_name = str(agent_row.name) if agent_row.name else agent_id
         locale = locale_from_user_row(user_row)
         # Generate brief content under the user's own identity (or preview mode).
         try:
-            if self._brief_generator is not None:
-                raw_text = await self._brief_generator(
-                    user_id, agent_id, prompt, subscriptions, pref
+            rendered_source_ids = [agent_id]
+            if is_hub_run:
+                (
+                    brief_text,
+                    has_anomaly,
+                    presentation,
+                    rendered_source_ids,
+                ) = await self._generate_hub_brief(
+                    user_id=user_id,
+                    hub_agent_id=agent_id,
+                    hub_name=agent_name,
+                    hub_pref=pref,
+                    subscriptions=subscriptions,
+                    biz_date=biz_date,
+                    use_live_agent=use_live_agent,
+                    session=session,
+                    locale=locale,
+                    want_presentation=dry_run or resolved_channel == "feishu",
                 )
-                has_anomaly, brief_text = detect_anomaly_status(raw_text)
-            elif use_live_agent and self._agent_manager is not None:
-                raw_text = await self._run_live_agent_as_user(
+            else:
+                brief_text, has_anomaly = await self._generate_source_brief(
                     user_id=user_id,
                     agent_id=agent_id,
-                    prompt=prompt,
-                    session=session,
-                )
-                has_anomaly, brief_text = detect_anomaly_status(raw_text)
-            else:
-                latest_digests: dict[str, UserQueryDigestRow] = {}
-                for sub in subscriptions:
-                    d = brief_repo.latest_digest_for_template(user_id, agent_id, sub.template_key)
-                    if d is not None:
-                        latest_digests[sub.template_key] = d
-                brief_text, has_anomaly = render_preview_brief(
-                    biz_date=biz_date,
-                    timezone_name=self._timezone,
                     agent_name=agent_name,
                     pref=pref,
                     subscriptions=subscriptions,
-                    latest_digests=latest_digests,
+                    biz_date=biz_date,
+                    use_live_agent=use_live_agent,
+                    session=session,
                 )
-
-            presentation = (
-                present_brief(
-                    brief_text,
-                    expert_name=agent_name,
-                    has_anomaly=has_anomaly,
-                    timezone_name=self._timezone,
-                    preference=_brief_preference_note(pref, locale),
-                    locale=locale,
+                presentation = (
+                    present_brief(
+                        brief_text,
+                        expert_name=agent_name,
+                        has_anomaly=has_anomaly,
+                        timezone_name=self._timezone,
+                        preference=_brief_preference_note(pref, locale),
+                        locale=locale,
+                    )
+                    if dry_run or resolved_channel == "feishu"
+                    else None
                 )
-                if dry_run or resolved_channel == "feishu"
-                else None
-            )
         except Exception as exc:
             if push_id is not None:
                 brief_repo.release_push_slot(push_id)
@@ -808,6 +1030,42 @@ class DailyBriefService:
                 brief_text="",
                 items=items_payload,
                 error=str(exc),
+            )
+
+        if not self._brief_actor_allowed(user_id, agent_id):
+            if push_id is not None:
+                brief_repo.release_push_slot(push_id)
+            return BriefRunResult(
+                user_id=user_id,
+                agent_id=agent_id,
+                biz_date=biz_date,
+                status="access_revoked",
+                delivered=False,
+                dry_run=dry_run,
+                has_anomaly=False,
+                delivery_channel=resolved_channel,
+                session_key=resolved_session_key,
+                brief_text="",
+                items=items_payload,
+                error="user or expert became unavailable before delivery",
+            )
+
+        if is_hub_run and not brief_text.strip():
+            if push_id is not None:
+                brief_repo.release_push_slot(push_id)
+            return BriefRunResult(
+                user_id=user_id,
+                agent_id=agent_id,
+                biz_date=biz_date,
+                status="no_subscriptions",
+                delivered=False,
+                dry_run=dry_run,
+                has_anomaly=False,
+                delivery_channel=resolved_channel,
+                session_key=resolved_session_key,
+                brief_text="",
+                items=items_payload,
+                error="no remaining authorized hub sources before delivery",
             )
 
         preview = presentation if dry_run and brief_text else None
@@ -856,7 +1114,16 @@ class DailyBriefService:
             brief_repo.release_push_slot(push_id)
             raise RuntimeError("gateway is required for non-dry-run brief delivery")
 
+        def _rendered_sources_still_allowed() -> bool:
+            if not self._brief_actor_allowed(user_id, agent_id):
+                return False
+            return all(
+                self._brief_actor_allowed(user_id, source_id) for source_id in rendered_source_ids
+            )
+
         try:
+            if not _rendered_sources_still_allowed():
+                raise RuntimeError("hub source became unavailable before send")
             if direct_feishu is not None or feishu_recipient:
                 assert presentation is not None
                 card_push = FeishuCardPush(
@@ -870,18 +1137,33 @@ class DailyBriefService:
                 )
                 if direct_feishu is not None:
                     await send_feishu_card(
-                        self._gateway.channel_manager, direct_feishu[0], card_push
+                        self._gateway.channel_manager,
+                        direct_feishu[0],
+                        card_push,
+                        pre_send_check=_rendered_sources_still_allowed,
                     )
                 else:
                     assert session is not None
                     await self._gateway.push_text_from_session(
-                        agent_id, session.session_key, brief_text, feishu_card=card_push
+                        agent_id,
+                        session.session_key,
+                        brief_text,
+                        feishu_card=card_push,
+                        pre_send_check=_rendered_sources_still_allowed,
                     )
             else:
                 assert session is not None
-                await self._gateway.push_text_from_session(
-                    agent_id, session.session_key, brief_text
-                )
+                if is_hub_run:
+                    await self._gateway.push_text_from_session(
+                        agent_id,
+                        session.session_key,
+                        brief_text,
+                        pre_send_check=_rendered_sources_still_allowed,
+                    )
+                else:
+                    await self._gateway.push_text_from_session(
+                        agent_id, session.session_key, brief_text
+                    )
         except Exception as exc:
             brief_repo.release_push_slot(push_id)
             logger.warning(
@@ -925,11 +1207,15 @@ class DailyBriefService:
             session_key=resolved_session_key,
             summary_preview=brief_text[:240],
         )
-        brief_repo.mark_subscriptions_pushed(
-            user_id=user_id,
-            agent_id=agent_id,
-            subscription_ids=[s.subscription_id for s in subscriptions],
-        )
+        marked: dict[str, list[str]] = {}
+        for sub in subscriptions:
+            marked.setdefault(sub.agent_id, []).append(sub.subscription_id)
+        for source_agent_id, subscription_ids in marked.items():
+            brief_repo.mark_subscriptions_pushed(
+                user_id=user_id,
+                agent_id=source_agent_id,
+                subscription_ids=subscription_ids,
+            )
         return BriefRunResult(
             user_id=user_id,
             agent_id=agent_id,
@@ -944,6 +1230,153 @@ class DailyBriefService:
             items=items_payload,
         )
 
+    async def _generate_source_brief(
+        self,
+        *,
+        user_id: int,
+        agent_id: str,
+        agent_name: str,
+        pref: UserExpertPreferenceRow,
+        subscriptions: list[UserBriefSubscriptionRow],
+        biz_date: str,
+        use_live_agent: bool,
+        session: SessionRow | None,
+    ) -> tuple[str, bool]:
+        prompt = build_daily_brief_prompt(
+            biz_date=biz_date,
+            timezone_name=self._timezone,
+            pref=pref,
+            subscriptions=subscriptions,
+        )
+        if self._brief_generator is not None:
+            raw_text = await self._brief_generator(user_id, agent_id, prompt, subscriptions, pref)
+            has_anomaly, brief_text = detect_anomaly_status(raw_text)
+            return brief_text, has_anomaly
+        if use_live_agent and self._agent_manager is not None:
+            raw_text = await self._run_live_agent_as_user(
+                user_id=user_id,
+                agent_id=agent_id,
+                prompt=prompt,
+                session=session,
+            )
+            has_anomaly, brief_text = detect_anomaly_status(raw_text)
+            return brief_text, has_anomaly
+        latest_digests: dict[str, UserQueryDigestRow] = {}
+        for sub in subscriptions:
+            digest = self._repos.user_brief_repo.latest_digest_for_template(
+                user_id, agent_id, sub.template_key
+            )
+            if digest is not None:
+                latest_digests[sub.template_key] = digest
+        return render_preview_brief(
+            biz_date=biz_date,
+            timezone_name=self._timezone,
+            agent_name=agent_name,
+            pref=pref,
+            subscriptions=subscriptions,
+            latest_digests=latest_digests,
+        )
+
+    async def _generate_hub_brief(
+        self,
+        *,
+        user_id: int,
+        hub_agent_id: str,
+        hub_name: str,
+        hub_pref: UserExpertPreferenceRow,
+        subscriptions: list[UserBriefSubscriptionRow],
+        biz_date: str,
+        use_live_agent: bool,
+        session: SessionRow | None,
+        locale: Locale,
+        want_presentation: bool,
+    ) -> tuple[str, bool, BriefPresentation | None, list[str]]:
+        grouped: dict[str, list[UserBriefSubscriptionRow]] = {}
+        for sub in subscriptions:
+            grouped.setdefault(sub.agent_id, []).append(sub)
+        anomaly_metrics: list[BriefMetric] = []
+        stable_metrics: list[BriefMetric] = []
+        notes: list[str] = []
+        text_parts: list[str] = []
+        rendered_source_ids: list[str] = []
+        has_anomaly = False
+        completed: list[tuple[str, str, str, bool, BriefPresentation | None]] = []
+        for source_id, source_subs in grouped.items():
+            if not self._brief_actor_allowed(user_id, source_id):
+                continue
+            source_name = source_id
+            try:
+                source_row = self._repos.agent_repo.get(source_id)
+                source_name = str(source_row.name) if source_row and source_row.name else source_id
+                source_pref = self._repos.user_brief_repo.get_preference(user_id, source_id)
+                brief_text, source_anomaly = await asyncio.wait_for(
+                    self._generate_source_brief(
+                        user_id=user_id,
+                        agent_id=source_id,
+                        agent_name=source_name,
+                        pref=source_pref,
+                        subscriptions=source_subs,
+                        biz_date=biz_date,
+                        use_live_agent=use_live_agent,
+                        session=session if source_id == hub_agent_id else None,
+                    ),
+                    timeout=self._per_source_timeout_seconds,
+                )
+                presented = present_brief(
+                    brief_text,
+                    expert_name=source_name,
+                    has_anomaly=source_anomaly,
+                    timezone_name=self._timezone,
+                    locale=locale,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "DailyBriefService: hub source failed user=%s hub=%s source=%s: %s",
+                    user_id,
+                    hub_agent_id,
+                    source_id,
+                    exc,
+                )
+                completed.append((source_id, source_name, "来源暂不可用", True, None))
+                continue
+            completed.append((source_id, source_name, brief_text, source_anomaly, presented))
+        for source_id, source_name, brief_text, source_anomaly, source_presented in completed:
+            if not self._brief_actor_allowed(user_id, source_id):
+                continue
+            rendered_source_ids.append(source_id)
+            if source_presented is None:
+                has_anomaly = True
+                anomaly_metrics.append(
+                    BriefMetric(title=f"{source_name} · 来源暂不可用", lines=["来源暂不可用"])
+                )
+                text_parts.append(f"## {source_name}\n来源暂不可用")
+                continue
+            has_anomaly = has_anomaly or source_anomaly
+            text_parts.append(f"## {source_name}\n{brief_text}")
+            for section in source_presented.sections:
+                bucket = anomaly_metrics if section.kind == "anomaly" else stable_metrics
+                for metric in section.metrics:
+                    title = f"{source_name} · {metric.title}" if metric.title else source_name
+                    bucket.append(BriefMetric(title=title, lines=list(metric.lines)))
+            notes.extend(f"{source_name}：{note}" for note in source_presented.notes)
+        brief_text = "\n\n".join(text_parts)
+        presentation = None
+        if want_presentation:
+            sections: list[BriefSection] = []
+            if anomaly_metrics:
+                sections.append(BriefSection("anomaly", anomaly_metrics))
+            if stable_metrics:
+                sections.append(BriefSection("stable", stable_metrics))
+            presentation = BriefPresentation(
+                expert_name=hub_name,
+                preference=_brief_preference_note(hub_pref, locale),
+                sections=sections,
+                notes=notes[:6] or [f"时区 {self._timezone}"],
+            )
+        return brief_text, has_anomaly, presentation, rendered_source_ids
+
     async def run_due_briefs(
         self,
         *,
@@ -954,7 +1387,16 @@ class DailyBriefService:
         now = now_utc or datetime.now(UTC)
         prefs = self._repos.user_brief_repo.list_enabled_brief_preferences()
         results: list[BriefRunResult] = []
+        hub_by_user: dict[int, UserExpertPreferenceRow | None] = {}
         for pref in prefs:
+            if pref.user_id not in hub_by_user:
+                hub_by_user[pref.user_id] = self._user_enabled_brief_hub(pref.user_id)
+            hub = hub_by_user[pref.user_id]
+            if preference_is_brief_hub(pref):
+                if hub is None or hub.agent_id != pref.agent_id:
+                    continue
+            elif hub is not None and self._hub_includes_agent(hub, pref.user_id, pref.agent_id):
+                continue
             due, biz_date, _reason = is_brief_due(
                 pref,
                 now_utc=now,
@@ -1155,6 +1597,404 @@ class DailyBriefService:
             raise RuntimeError("daily brief run produced empty output")
         return re.sub(r"^\s+", "", outbound)
 
+    def suggestion_day_bounds(self, now_utc: datetime | None = None) -> tuple[datetime, int, int]:
+        """Return Shanghai-local now plus [start, end) unix bounds for the daytime window."""
+        now = now_utc or datetime.now(UTC)
+        local_now = now.astimezone(_resolve_tz("Asia/Shanghai"))
+        start = local_now.replace(hour=SUGGESTION_DAY_START_HOUR, minute=0, second=0, microsecond=0)
+        return (
+            local_now,
+            int(start.timestamp()),
+            int(
+                local_now.replace(
+                    hour=SUGGESTION_DAY_END_HOUR, minute=0, second=0, microsecond=0
+                ).timestamp()
+            ),
+        )
+
+    def is_suggestion_daytime(self, now_utc: datetime | None = None) -> bool:
+        local_now, start_ts, end_ts = self.suggestion_day_bounds(now_utc)
+        now_ts = int(local_now.timestamp())
+        return start_ts <= now_ts < end_ts
+
+    async def push_suggestion_cards(self, *, now_utc: datetime | None = None) -> int:
+        """Send at most one daytime Feishu suggestion card per user for pending items."""
+        if not self.is_suggestion_daytime(now_utc):
+            return 0
+        local_now, day_start_ts, _end_ts = self.suggestion_day_bounds(now_utc)
+        sent = 0
+        seen_users: set[int] = set()
+        for sub in self._repos.user_brief_repo.list_pending_suggestion_cards():
+            if sub.user_id in seen_users:
+                continue
+            if self._repos.user_brief_repo.user_sent_suggestion_card_since(
+                sub.user_id, day_start_ts
+            ):
+                seen_users.add(sub.user_id)
+                continue
+            if (
+                self._repos.user_brief_repo.count_subscriptions(
+                    sub.user_id, sub.agent_id, status="subscribed"
+                )
+                >= MAX_SUBSCRIBED_PER_EXPERT
+            ):
+                continue
+            if not self._brief_actor_allowed(sub.user_id, sub.agent_id):
+                continue
+            agent_row = self._repos.agent_repo.get(sub.agent_id)
+            if agent_row is None:
+                continue
+            target = self._resolve_suggestion_feishu_target(
+                user_id=sub.user_id, agent_id=sub.agent_id
+            )
+            if target is None:
+                continue
+            channel_id, union_id, held_locally = target
+            if not held_locally:
+                continue
+            claimed_at = self._repos.user_brief_repo.claim_suggestion_card_send(
+                subscription_id=sub.subscription_id,
+                user_id=sub.user_id,
+                day_start_ts=day_start_ts,
+                claimed_at=int(local_now.timestamp()),
+            )
+            if claimed_at is None:
+                if self._repos.user_brief_repo.user_sent_suggestion_card_since(
+                    sub.user_id, day_start_ts
+                ):
+                    seen_users.add(sub.user_id)
+                continue
+            manager = (
+                getattr(self._gateway, "_channel_manager", None)
+                if self._gateway is not None
+                else None
+            )
+            schedule_pref = self._repos.user_brief_repo.get_preference(sub.user_id, sub.agent_id)
+            hub = self._user_enabled_brief_hub(sub.user_id)
+            hub_mode = hub is not None and self._hub_would_accept_subscription(
+                hub_pref=hub, user_id=sub.user_id, subscription=sub
+            )
+            if hub_mode and hub is not None:
+                schedule_pref = hub
+            card = build_suggestion_card(
+                expert_name=agent_row.name,
+                template_title=sub.template_title,
+                hit_count=sub.hit_count,
+                subscription_id=sub.subscription_id,
+                user_id=sub.user_id,
+                agent_id=sub.agent_id,
+                push_time=schedule_pref.push_time,
+                weekdays_only=schedule_pref.weekdays_only,
+                hub_mode=hub_mode,
+            )
+            biz_date = local_now.date().isoformat()
+            delivery_key = f"brief_sug:{sub.subscription_id}:{biz_date}"
+
+            adapter_before = manager.get_channel(channel_id) if manager is not None else None
+
+            def _lease_still_held(
+                cid: str = channel_id,
+                adapter: Any = adapter_before,
+                mgr: Any = manager,
+            ) -> bool:
+                current = mgr.get_channel(cid) if mgr is not None else None
+                return current is adapter and self._channel_held_locally(cid)
+
+            send_started = [False]
+            try:
+                result = await send_feishu_card(
+                    manager,
+                    channel_id,
+                    FeishuCardPush(
+                        receive_id=union_id,
+                        card=card,
+                        fallback_text=suggestion_fallback_text(
+                            expert_name=agent_row.name,
+                            template_title=sub.template_title,
+                            hit_count=sub.hit_count,
+                        ),
+                        allow_text_fallback=False,
+                        delivery_key=delivery_key,
+                    ),
+                    pre_send_check=_lease_still_held,
+                    send_started=send_started,
+                )
+            except asyncio.CancelledError:
+                if not send_started[0]:
+                    self._repos.user_brief_repo.release_suggestion_card_claim(
+                        subscription_id=sub.subscription_id,
+                        claimed_at=claimed_at,
+                    )
+                raise
+            except Exception as exc:
+                if self._suggestion_send_definitely_unsent(exc):
+                    self._repos.user_brief_repo.release_suggestion_card_claim(
+                        subscription_id=sub.subscription_id,
+                        claimed_at=claimed_at,
+                    )
+                    logger.exception(
+                        "brief suggestion card rejected user=%s agent=%s sub=%s",
+                        sub.user_id,
+                        sub.agent_id,
+                        sub.subscription_id,
+                    )
+                else:
+                    logger.warning(
+                        "brief suggestion card receipt uncertain; keeping daily claim "
+                        "user=%s agent=%s sub=%s err=%s",
+                        sub.user_id,
+                        sub.agent_id,
+                        sub.subscription_id,
+                        exc,
+                    )
+                continue
+            if not interactive_card_accepted(result):
+                code = result.get("code") if isinstance(result, dict) else None
+                if type(code) is int and code != 0:
+                    self._repos.user_brief_repo.release_suggestion_card_claim(
+                        subscription_id=sub.subscription_id,
+                        claimed_at=claimed_at,
+                    )
+                logger.warning(
+                    "brief suggestion card was not accepted as interactive "
+                    "user=%s agent=%s sub=%s result=%s",
+                    sub.user_id,
+                    sub.agent_id,
+                    sub.subscription_id,
+                    result,
+                )
+                continue
+            seen_users.add(sub.user_id)
+            sent += 1
+        return sent
+
+    def _suggestion_send_definitely_unsent(self, exc: BaseException) -> bool:
+        text = str(exc)
+        return any(
+            marker in text
+            for marker in (
+                "card rejected",
+                "lease lost",
+                "not available",
+                "plain-text fallback rejected",
+                "aborted before request",
+            )
+        )
+
+    def _brief_actor_allowed(self, user_id: int, agent_id: str) -> bool:
+        """Reuse the daily-brief account and expert visibility checks."""
+        user_row = self._repos.user_repo.get(user_id)
+        if user_row is None or user_row.disabled:
+            return False
+        agent_row = self._repos.agent_repo.get(agent_id)
+        if agent_row is None or not agent_row.enabled:
+            return False
+        return expert_visible_to(
+            self._repos,
+            agent_row,
+            user_id=user_id,
+            is_admin=(str(user_row.role or "") == "admin"),
+        )
+
+    def _suggestion_result_payload(
+        self,
+        *,
+        confirmed: bool,
+        template_title: str,
+        preference: UserExpertPreferenceRow | None = None,
+        hub_pref: UserExpertPreferenceRow | None = None,
+    ) -> dict[str, Any]:
+        schedule_pref = hub_pref if hub_pref is not None else preference
+        push_time = schedule_pref.push_time if schedule_pref is not None else "08:30"
+        weekdays_only = schedule_pref.weekdays_only if schedule_pref is not None else True
+        brief_enabled = preference.daily_brief_enabled if preference is not None else True
+        hub_mode = confirmed and hub_pref is not None
+        schedule = suggestion_schedule_label(push_time=push_time, weekdays_only=weekdays_only)
+        paused = "已订阅此主题（当前每日早报已暂停推送）"
+        hub_joined = f"✅ 已加入你的每日总早报（{schedule} 由总助手统一汇总推送）"
+        if hub_mode:
+            toast = hub_joined
+        elif confirmed and not brief_enabled:
+            toast = paused
+        elif confirmed:
+            toast = f"已加入每日早报，{schedule} 自动推送"
+        else:
+            toast = "已忽略该项建议"
+        return {
+            "toast": {
+                "type": "success" if confirmed else "info",
+                "content": toast,
+            },
+            "card": {
+                "type": "raw",
+                "data": build_suggestion_result_card(
+                    confirmed=confirmed,
+                    template_title=template_title,
+                    push_time=push_time,
+                    weekdays_only=weekdays_only,
+                    brief_enabled=brief_enabled,
+                    hub_mode=hub_mode,
+                ),
+            },
+        }
+
+    def handle_feishu_card_action(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Apply a verified Feishu card click and return toast + in-place card update."""
+        action = str(payload.get("action") or "")
+        subscription_id = str(payload.get("subscription_id") or "").strip()
+        operator_ids = {
+            str(payload.get("operator_union_id") or "").strip(),
+            str(payload.get("operator_open_id") or "").strip(),
+        }
+        operator_ids.discard("")
+        invalid = {
+            "toast": {"type": "error", "content": "无法处理该操作，请稍后重试"},
+        }
+        if action not in BRIEF_SUB_ACTIONS or not subscription_id or not operator_ids:
+            return invalid
+        repo = self._repos.user_brief_repo
+        sub = repo.get_subscription_by_id(subscription_id)
+        if sub is None:
+            return {"toast": {"type": "error", "content": "未找到对应的早报建议"}}
+        claimed_user = payload.get("user_id")
+        claimed_agent = str(payload.get("agent_id") or "").strip()
+        if claimed_user is not None:
+            try:
+                claimed_uid = int(claimed_user)
+            except (TypeError, ValueError):
+                return {"toast": {"type": "error", "content": "只能由本人操作这张卡片"}}
+            if claimed_uid != sub.user_id:
+                return {"toast": {"type": "error", "content": "只能由本人操作这张卡片"}}
+        if claimed_agent and claimed_agent != sub.agent_id:
+            return {"toast": {"type": "error", "content": "只能由本人操作这张卡片"}}
+        verified = self._verified_feishu_ids_for_user(sub.user_id)
+        if not (verified & operator_ids):
+            return {"toast": {"type": "error", "content": "只能由本人操作这张卡片"}}
+        if not self._brief_actor_allowed(sub.user_id, sub.agent_id):
+            return {"toast": {"type": "error", "content": "无权限执行该操作"}}
+
+        if sub.status == "dismissed":
+            return self._suggestion_result_payload(
+                confirmed=False, template_title=sub.template_title
+            )
+        hub_pref = self._hub_join_preference(
+            user_id=sub.user_id,
+            agent_id=sub.agent_id,
+            subscription_id=sub.subscription_id if sub.status == "subscribed" else None,
+        )
+        if sub.status == "subscribed":
+            preference = repo.get_preference(sub.user_id, sub.agent_id)
+            payload = self._suggestion_result_payload(
+                confirmed=True,
+                template_title=sub.template_title,
+                preference=preference,
+                hub_pref=hub_pref,
+            )
+            payload["toast"]["type"] = "info"
+            if hub_pref is None and preference.daily_brief_enabled:
+                payload["toast"]["content"] = "已加入每日早报"
+            return payload
+        if sub.status != "suggested":
+            return invalid
+
+        if action == BRIEF_SUB_DISMISS:
+            updated = repo.transition_subscription_status(
+                user_id=sub.user_id,
+                agent_id=sub.agent_id,
+                subscription_id=sub.subscription_id,
+                from_status="suggested",
+                to_status="dismissed",
+            )
+            if updated is None or updated.status not in {"subscribed", "dismissed"}:
+                latest = repo.get_subscription_by_id(subscription_id)
+                if latest is None or latest.status not in {"subscribed", "dismissed"}:
+                    return invalid
+                updated = latest
+            if updated.status == "subscribed":
+                preference = repo.get_preference(sub.user_id, sub.agent_id)
+                replay_hub = self._hub_join_preference(
+                    user_id=sub.user_id,
+                    agent_id=sub.agent_id,
+                    subscription_id=updated.subscription_id,
+                )
+                payload = self._suggestion_result_payload(
+                    confirmed=True,
+                    template_title=updated.template_title,
+                    preference=preference,
+                    hub_pref=replay_hub,
+                )
+                payload["toast"]["type"] = "info"
+                if replay_hub is None and preference.daily_brief_enabled:
+                    payload["toast"]["content"] = "已加入每日早报"
+                return payload
+            return {
+                "toast": {"type": "success", "content": "已忽略，后续不再推荐此项"},
+                "card": {
+                    "type": "raw",
+                    "data": build_suggestion_result_card(
+                        confirmed=False, template_title=updated.template_title
+                    ),
+                },
+            }
+
+        covering_hub = self._user_enabled_brief_hub(sub.user_id)
+        join_without_child = covering_hub is not None and self._hub_covers_agent(
+            covering_hub, sub.agent_id
+        )
+        confirmed_row = repo.confirm_subscription_and_enable_brief(
+            user_id=sub.user_id,
+            agent_id=sub.agent_id,
+            subscription_id=sub.subscription_id,
+            enable_brief=not join_without_child,
+        )
+        if confirmed_row is None or confirmed_row[0].status not in {"subscribed", "dismissed"}:
+            latest = repo.get_subscription_by_id(subscription_id)
+            if latest is None or latest.status not in {"subscribed", "dismissed"}:
+                return invalid
+            if latest.status == "dismissed":
+                return self._suggestion_result_payload(
+                    confirmed=False, template_title=latest.template_title
+                )
+            preference = repo.get_preference(sub.user_id, sub.agent_id)
+            payload = self._suggestion_result_payload(
+                confirmed=True,
+                template_title=latest.template_title,
+                preference=preference,
+                hub_pref=self._hub_join_preference(
+                    user_id=sub.user_id,
+                    agent_id=sub.agent_id,
+                    subscription_id=latest.subscription_id,
+                ),
+            )
+            payload["toast"]["type"] = "info"
+            if hub_pref is None and preference.daily_brief_enabled:
+                payload["toast"]["content"] = "已加入每日早报"
+            return payload
+        updated, preference = confirmed_row
+        if updated.status != "subscribed":
+            return self._suggestion_result_payload(
+                confirmed=False, template_title=updated.template_title
+            )
+        hub_pref = self._hub_join_preference(
+            user_id=sub.user_id,
+            agent_id=sub.agent_id,
+            subscription_id=updated.subscription_id,
+        )
+        if join_without_child and hub_pref is None and not preference.daily_brief_enabled:
+            repo.upsert_preference(
+                user_id=sub.user_id,
+                agent_id=sub.agent_id,
+                daily_brief_enabled=True,
+                delivery_channel="feishu",
+            )
+            preference = repo.get_preference(sub.user_id, sub.agent_id)
+        return self._suggestion_result_payload(
+            confirmed=True,
+            template_title=updated.template_title,
+            preference=preference,
+            hub_pref=hub_pref,
+        )
+
 
 def install_daily_brief_jobs(
     cron_manager: CronManager,
@@ -1176,6 +2016,10 @@ def install_daily_brief_jobs(
             await asyncio.to_thread(brief_service.extractor.extract_incremental)
         except Exception:
             logger.exception("incremental brief digest extraction failed")
+        try:
+            await brief_service.push_suggestion_cards()
+        except Exception:
+            logger.exception("brief suggestion card push failed")
 
     cron_manager.schedule_system_job(
         DAILY_BRIEF_TICK_JOB_ID,

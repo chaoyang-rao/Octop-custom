@@ -171,3 +171,79 @@ async def test_card_only_delivery_does_not_send_fallback_on_rejection() -> None:
     with pytest.raises(RuntimeError, match="card rejected"):
         await send_feishu_card(manager, "ch1", FeishuCardPush("on_verified", {}, None))
     channel._send_message.assert_awaited_once()
+
+
+async def test_send_feishu_card_passes_stable_uuid_and_rechecks_lease() -> None:
+    manager = MagicMock()
+    channel = manager.get_channel.return_value
+    channel.channel_type = "feishu"
+    channel._acquire_rate_slot = AsyncMock()
+    channel._send_message = AsyncMock(return_value={"code": 0, "data": {"msg_type": "interactive"}})
+    push = FeishuCardPush(
+        "on_verified",
+        {"config": {"update_multi": True}},
+        None,
+        allow_text_fallback=False,
+        delivery_key="brief_sug:sub_1:2026-12-28",
+    )
+    assert (await send_feishu_card(manager, "ch1", push))["code"] == 0
+    assert channel._send_message.await_args.kwargs["delivery_key"] == push.delivery_key
+
+    channel._send_message.reset_mock()
+    with pytest.raises(RuntimeError, match="lease lost"):
+        await send_feishu_card(manager, "ch1", push, pre_send_check=lambda: False)
+    channel._send_message.assert_not_awaited()
+
+
+async def test_send_feishu_card_skips_unsupported_delivery_key() -> None:
+    manager = MagicMock()
+    channel = manager.get_channel.return_value
+    channel.channel_type = "feishu"
+    channel._acquire_rate_slot = AsyncMock()
+    calls: list[dict[str, object]] = []
+
+    async def legacy_send(
+        *, receive_id: str, receive_id_type: str, msg_type: str, content: str
+    ) -> dict[str, object]:
+        calls.append(
+            {
+                "receive_id": receive_id,
+                "receive_id_type": receive_id_type,
+                "msg_type": msg_type,
+                "content": content,
+            }
+        )
+        return {"code": 0, "data": {"msg_type": "interactive"}}
+
+    channel._send_message = legacy_send
+    daily = FeishuCardPush("on_verified", {"header": {"template": "blue"}}, "早报")
+    suggestion = FeishuCardPush(
+        "on_verified",
+        {"config": {"update_multi": True}},
+        None,
+        allow_text_fallback=False,
+        delivery_key="brief_sug:sub_1:2026-12-28",
+    )
+    assert (await send_feishu_card(manager, "ch1", daily))["code"] == 0
+    assert (await send_feishu_card(manager, "ch1", suggestion))["code"] == 0
+    assert len(calls) == 2
+    assert all("delivery_key" not in call for call in calls)
+
+
+async def test_send_feishu_card_rejects_replaced_adapter_after_rate_wait() -> None:
+    manager = MagicMock()
+    first = MagicMock()
+    first.channel_type = "feishu"
+    first._acquire_rate_slot = AsyncMock()
+    first._send_message = AsyncMock(return_value={"code": 0, "data": {"msg_type": "interactive"}})
+    second = MagicMock()
+    second.channel_type = "feishu"
+    manager.get_channel.return_value = first
+
+    async def _swap() -> None:
+        manager.get_channel.return_value = second
+
+    first._acquire_rate_slot.side_effect = _swap
+    with pytest.raises(RuntimeError, match="lease lost"):
+        await send_feishu_card(manager, "ch1", FeishuCardPush("on_verified", {}, None))
+    first._send_message.assert_not_awaited()

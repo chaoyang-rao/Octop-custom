@@ -101,6 +101,7 @@ async def test_matching_channel_receives_shared_options_without_the_personal_bac
     gateway._repos = company.center.services.repos
     gateway._agent_manager = None
     gateway._processor = AsyncMock()
+    gateway._brief_card_handler = None
     gateway._channel_manager = MagicMock()
     gateway._channel_manager.add_channel = AsyncMock()
     gateway._set_runtime_status = MagicMock()

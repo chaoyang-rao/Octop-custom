@@ -12,6 +12,7 @@ import html
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from collections import OrderedDict
@@ -23,7 +24,11 @@ import aiohttp
 
 from octop_gateway.channel import BaseChannel, ChannelConfig, MessageProcessor
 from octop_gateway.channels.feishu_meetings import FeishuMeetingRuntime, meeting_open_id
-from octop_gateway.channels.feishu_shared_meetings import MEETING_MINUTES_ACTION, SharedMeetingOptions, SharedMeetings
+from octop_gateway.channels.feishu_shared_meetings import (
+    MEETING_MINUTES_ACTION,
+    SharedMeetingOptions,
+    SharedMeetings,
+)
 from octop_gateway.channels.feishu_transcripts import meeting_topic
 from octop_gateway.models import (
     AudioContent,
@@ -46,6 +51,9 @@ _DEDUP_MAX_SIZE = 2000
 
 # Token refresh interval (1.5 hours, token valid for 2 hours)
 _TOKEN_REFRESH_INTERVAL = 5400
+
+# Feishu card callbacks must ACK within 3s; keep DB work off the WS thread.
+_BRIEF_CARD_ACTION_FALLBACK_WAIT_SECONDS = 0.5
 
 # WebSocket health: detect dead threads / stuck reconnects and hard-restart.
 _WS_WATCHDOG_INTERVAL = 30.0
@@ -132,7 +140,10 @@ class FeishuChannel(BaseChannel):
         self._seen_message_ids: OrderedDict[str, float] = OrderedDict()
         self._meeting_invite_tasks: set[asyncio.Task[None]] = set()
         self._meetings = FeishuMeetingRuntime(self)
-        self._shared_meetings = SharedMeetings(self, shared_meeting_options) if shared_meeting_options else None
+        self._shared_meetings = (
+            SharedMeetings(self, shared_meeting_options) if shared_meeting_options else None
+        )
+        self._card_action_handler: Any = None
 
     # =========================================================================
     # Lifecycle
@@ -213,7 +224,9 @@ class FeishuChannel(BaseChannel):
                 async with http.post(url, json=payload) as resp:
                     data = await resp.json()
                     if data.get("code") != 0:
-                        raise RuntimeError(f"Feishu token refresh failed: {data.get('msg', 'unknown error')}")
+                        raise RuntimeError(
+                            f"Feishu token refresh failed: {data.get('msg', 'unknown error')}"
+                        )
                     self._tenant_token = data["tenant_access_token"]
                     expire = data.get("expire", 7200)
                     # Refresh slightly before actual expiry
@@ -250,7 +263,9 @@ class FeishuChannel(BaseChannel):
         try:
             import lark_oapi as lark
         except ImportError as e:
-            raise ImportError("lark-oapi is required for FeishuChannel. Install with: pip install lark-oapi") from e
+            raise ImportError(
+                "lark-oapi is required for FeishuChannel. Install with: pip install lark-oapi"
+            ) from e
 
         # Generate a new session ID for this WebSocket connection
         self._ws_session_id = str(uuid.uuid4())
@@ -264,12 +279,14 @@ class FeishuChannel(BaseChannel):
                 self._config.verification_token or "",
             )
             .register_p2_im_message_receive_v1(self._on_message_event)
-            .register_p2_customized_event("vc.bot.meeting_invited_v1", self._on_meeting_invited_event)
+            .register_p2_customized_event(
+                "vc.bot.meeting_invited_v1", self._on_meeting_invited_event
+            )
             .register_p2_customized_event("vc.bot.meeting_ended_v1", self._on_meeting_ended_event)
+            .register_p2_card_action_trigger(self._on_card_action_trigger)
         )
-        if self._shared_meetings and self._config.shared_list_buttons is True:
-            event_builder.register_p2_card_action_trigger(self._on_shared_meeting_card_action)
         event_handler = event_builder.build()
+        logger.info("Feishu card action handler enabled (channel=%s)", self.channel_id)
         logger.info("Feishu meeting invitation handler enabled (channel=%s)", self.channel_id)
 
         # Create WebSocket client (lark_oapi.ws.Client)
@@ -290,7 +307,9 @@ class FeishuChannel(BaseChannel):
             name=f"feishu-ws-{self.channel_id[:8]}",
         )
         self._ws_thread.start()
-        logger.info("Feishu WebSocket client connecting (daemon thread, session=%s)", self._ws_session_id)
+        logger.info(
+            "Feishu WebSocket client connecting (daemon thread, session=%s)", self._ws_session_id
+        )
 
     def _run_ws_thread(self) -> None:
         """WebSocket client thread entry point."""
@@ -478,7 +497,9 @@ class FeishuChannel(BaseChannel):
                 if not force:
                     return False
                 self._ws_orphan_threads.append(thread)
-                logger.error("Feishu WebSocket thread orphaned; connection slot may remain until it exits")
+                logger.error(
+                    "Feishu WebSocket thread orphaned; connection slot may remain until it exits"
+                )
 
         self._ws_thread = None
         self._ws_client = None
@@ -510,7 +531,9 @@ class FeishuChannel(BaseChannel):
             if sender_type == "bot":
                 return
             if self._shared_meetings and (
-                sender_type != "user" or message.chat_type != "p2p" or message.message_type != "text"
+                sender_type != "user"
+                or message.chat_type != "p2p"
+                or message.message_type != "text"
             ):
                 return
 
@@ -590,9 +613,13 @@ class FeishuChannel(BaseChannel):
         tenant_key = str(getattr(header, "tenant_key", "") or "")
         try:
             if self._shared_meetings:
-                self._main_loop.call_soon_threadsafe(self._schedule_meeting_invitation, event, event_id, tenant_key)
+                self._main_loop.call_soon_threadsafe(
+                    self._schedule_meeting_invitation, event, event_id, tenant_key
+                )
             else:
-                self._main_loop.call_soon_threadsafe(self._schedule_meeting_invitation, event, event_id)
+                self._main_loop.call_soon_threadsafe(
+                    self._schedule_meeting_invitation, event, event_id
+                )
         except RuntimeError:
             logger.warning("Feishu meeting invitation ignored: channel loop is closed")
 
@@ -602,9 +629,13 @@ class FeishuChannel(BaseChannel):
             meeting = event.get("meeting") or {}
             meeting_id = str(meeting.get("id") or "")
             with contextlib.suppress(RuntimeError):
-                self._main_loop.call_soon_threadsafe(self._meetings.end_for_app, meeting_id, meeting.get("topic"))
+                self._main_loop.call_soon_threadsafe(
+                    self._meetings.end_for_app, meeting_id, meeting.get("topic")
+                )
 
-    def _schedule_meeting_invitation(self, event: dict[str, Any], event_id: str, tenant_key: str = "") -> None:
+    def _schedule_meeting_invitation(
+        self, event: dict[str, Any], event_id: str, tenant_key: str = ""
+    ) -> None:
         """Validate and deduplicate on the main loop, including SDK redeliveries."""
         if not self._running:
             return
@@ -618,7 +649,9 @@ class FeishuChannel(BaseChannel):
         call_id = str(event.get("call_id") or "").strip()
         invitation_id = call_id or event_id
         if not re.fullmatch(r"[0-9]{9}", meeting_no) or not inviter_id or not invitation_id:
-            logger.warning("Feishu meeting invitation ignored: invalid meeting number, inviter or event ID")
+            logger.warning(
+                "Feishu meeting invitation ignored: invalid meeting number, inviter or event ID"
+            )
             return
         self._mark_ws_activity()
         if self._is_duplicate(f"meeting-invite:{invitation_id}"):
@@ -649,7 +682,9 @@ class FeishuChannel(BaseChannel):
         topic: str = "",
     ) -> None:
         """Accept only explicit invitations using this channel's application token."""
-        if self._shared_meetings and not await self._shared_meetings.member_allowed(inviter_id, tenant_key):
+        if self._shared_meetings and not await self._shared_meetings.member_allowed(
+            inviter_id, tenant_key
+        ):
             return
         payload: dict[str, Any] = {"join_type": 1, "join_identify": {"meeting_no": meeting_no}}
         if call_id:
@@ -658,13 +693,20 @@ class FeishuChannel(BaseChannel):
             async with asyncio.timeout(30):
                 http = await self._ensure_http()
                 headers = await self._get_auth_headers()
-                async with http.post(f"{_API_BASE}/vc/v1/bots/join", headers=headers, json=payload) as resp:
+                async with http.post(
+                    f"{_API_BASE}/vc/v1/bots/join", headers=headers, json=payload
+                ) as resp:
                     data = await resp.json()
                     code = data.get("code", -1)
                     if resp.status == 200 and code == 0:
                         meeting = (data.get("data") or {}).get("meeting") or {}
-                        logger.info("Feishu meeting invitation accepted: meeting_id=%s", meeting.get("id", ""))
-                        session = self._meetings.open_session(str(meeting.get("id") or ""), inviter_id)
+                        logger.info(
+                            "Feishu meeting invitation accepted: meeting_id=%s",
+                            meeting.get("id", ""),
+                        )
+                        session = self._meetings.open_session(
+                            str(meeting.get("id") or ""), inviter_id
+                        )
                         if session is not None:
                             session.set_topic(meeting_topic(meeting.get("topic")) or topic)
                         # The request can still be waiting for the host to admit us.
@@ -755,7 +797,9 @@ class FeishuChannel(BaseChannel):
     # Sending
     # =========================================================================
 
-    def _enrich_push_metadata(self, subject: ChannelSubject, meta: dict[str, Any]) -> dict[str, Any]:
+    def _enrich_push_metadata(
+        self, subject: ChannelSubject, meta: dict[str, Any]
+    ) -> dict[str, Any]:
         out = dict(meta)
         if subject.chat_type:
             out.setdefault("chat_type", subject.chat_type)
@@ -788,12 +832,16 @@ class FeishuChannel(BaseChannel):
             evidence = subject.metadata.get("feishu_meeting_evidence", [])
             selected = subject.metadata.get("meeting_card_id")
             for meeting in evidence if isinstance(evidence, list) else []:
-                if not isinstance(meeting, dict) or (selected and meeting.get("meeting_id") != selected):
+                if not isinstance(meeting, dict) or (
+                    selected and meeting.get("meeting_id") != selected
+                ):
                     continue
                 people = meeting.get("participants", [])
                 if isinstance(people, list):
                     participants.extend(person for person in people if isinstance(person, dict))
-            mentions = resolve_minute_people(participants, self._config.minutes_people, app_id=self._config.app_id)
+            mentions = resolve_minute_people(
+                participants, self._config.minutes_people, app_id=self._config.app_id
+            )
             card = build_meeting_minutes_card(text, people=mentions)
             if card is not None:
                 result = await self._deliver(
@@ -856,7 +904,9 @@ class FeishuChannel(BaseChannel):
         For files/audio: same flow with the file API.
         """
         if subject.metadata.get("meeting_id"):
-            await self._send_text(subject, f"[附件：{self._get_media_label(media)}；请在小通会话中查看文件。]")  # noqa: RUF001
+            await self._send_text(
+                subject, f"[附件：{self._get_media_label(media)}；请在小通会话中查看文件。]"
+            )  # noqa: RUF001
             return
         try:
             if isinstance(media, ImageContent):
@@ -885,7 +935,9 @@ class FeishuChannel(BaseChannel):
             elif getattr(media, "local_path", None):
                 await self._send_text(subject, f"[{label} (local upload failed)]")
 
-    async def _deliver(self, subject: ChannelSubject, *, msg_type: str, content: str) -> dict[str, Any]:
+    async def _deliver(
+        self, subject: ChannelSubject, *, msg_type: str, content: str
+    ) -> dict[str, Any]:
         """Route one outbound message, staying inside the originating thread.
 
         Messages that arrived in a Feishu thread are answered with the reply
@@ -915,7 +967,9 @@ class FeishuChannel(BaseChannel):
             content=content,
         )
 
-    async def _reply_message(self, message_id: str, *, msg_type: str, content: str) -> dict[str, Any]:
+    async def _reply_message(
+        self, message_id: str, *, msg_type: str, content: str
+    ) -> dict[str, Any]:
         """Reply to a message inside its thread via the Feishu reply API."""
         http = await self._ensure_http()
         headers = await self._get_auth_headers()
@@ -930,7 +984,9 @@ class FeishuChannel(BaseChannel):
             async with http.post(url, headers=headers, json=payload) as resp:
                 data = await resp.json()
                 if data.get("code") == 0:
-                    logger.info("Feishu thread reply sent: parent=%s msg_type=%s", message_id[:16], msg_type)
+                    logger.info(
+                        "Feishu thread reply sent: parent=%s msg_type=%s", message_id[:16], msg_type
+                    )
                 else:
                     logger.error(
                         "Feishu reply_message failed: code=%s msg=%s parent=%s",
@@ -981,7 +1037,9 @@ class FeishuChannel(BaseChannel):
             and re.fullmatch(r"ou_[a-f0-9]{32}", open_id := meeting_open_id(person.get("id")))
         }
 
-    async def send_meeting_summary(self, recipient: str, card: dict[str, Any], *, delivery_key: str) -> dict[str, Any]:
+    async def send_meeting_summary(
+        self, recipient: str, card: dict[str, Any], *, delivery_key: str
+    ) -> dict[str, Any]:
         return await self._send_message(
             recipient,
             "open_id",
@@ -1033,7 +1091,9 @@ class FeishuChannel(BaseChannel):
                         receive_id[:16],
                     )
                 else:
-                    logger.info("Feishu message sent: receive_id=%s msg_type=%s", receive_id[:16], msg_type)
+                    logger.info(
+                        "Feishu message sent: receive_id=%s msg_type=%s", receive_id[:16], msg_type
+                    )
                 return data  # type: ignore[no-any-return]
         except (aiohttp.ClientError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError):
             logger.exception("HTTP error sending Feishu message to %s", receive_id[:16])
@@ -1182,7 +1242,10 @@ class FeishuChannel(BaseChannel):
             url = f"{_API_BASE}/im/v1/messages/{message_id}/reactions"
             payload = {"reaction_type": {"emoji_type": emoji_type}}
 
-            async with aiohttp.ClientSession() as session, session.post(url, headers=headers, json=payload) as resp:
+            async with (
+                aiohttp.ClientSession() as session,
+                session.post(url, headers=headers, json=payload) as resp,
+            ):
                 if resp.status == 200:
                     logger.debug("Feishu reaction added: %s on %s", emoji_type, message_id[:16])
                 else:
@@ -1195,8 +1258,141 @@ class FeishuChannel(BaseChannel):
     # Inbound Parsing
     # =========================================================================
 
+    def set_card_action_handler(self, handler: Any) -> None:
+        """Register a host callback for non-meeting Feishu card buttons."""
+        self._card_action_handler = handler
+
+    def _on_card_action_trigger(self, data: Any) -> Any:
+        from lark_oapi.event.callback.model.p2_card_action_trigger import (
+            P2CardActionTriggerResponse,
+        )
+
+        return P2CardActionTriggerResponse(self._card_action_response(data))
+
+    def _card_action_response(self, data: Any) -> dict[str, Any]:
+        event = getattr(data, "event", None)
+        action = getattr(event, "action", None)
+        value = getattr(action, "value", None)
+        action_name = value.get("action") if isinstance(value, dict) else None
+        if action_name in {"brief_sub_confirm", "brief_sub_dismiss"}:
+            return self._brief_subscription_card_response(
+                data, value if isinstance(value, dict) else {}
+            )
+        return self._shared_meeting_card_response(data)
+
+    def _brief_subscription_card_response(self, data: Any, value: dict[str, Any]) -> dict[str, Any]:
+        handler = self._card_action_handler
+        invalid = {"toast": {"type": "error", "content": "无法处理该操作，请稍后重试"}}
+        if not callable(handler) or not self._running:
+            return invalid
+        event = getattr(data, "event", None)
+        operator = getattr(event, "operator", None)
+        header = getattr(data, "header", None)
+        event_app = getattr(header, "app_id", "") or self._config.app_id
+        if event_app != self._config.app_id:
+            return invalid
+        open_message_id = self._card_open_message_id(data)
+        payload = {
+            "action": str(value.get("action") or ""),
+            "subscription_id": str(value.get("subscription_id") or ""),
+            "user_id": value.get("user_id"),
+            "agent_id": str(value.get("agent_id") or ""),
+            "operator_union_id": str(getattr(operator, "union_id", "") or ""),
+            "operator_open_id": str(getattr(operator, "open_id", "") or ""),
+            "open_message_id": open_message_id,
+        }
+        return self._run_brief_card_handler(handler, payload, open_message_id, invalid)
+
+    def _card_open_message_id(self, data: Any) -> str:
+        event = getattr(data, "event", None)
+        context = getattr(event, "context", None)
+        for source in (context, event, data):
+            if source is None:
+                continue
+            raw = (
+                source.get("open_message_id")
+                if isinstance(source, dict)
+                else getattr(source, "open_message_id", None)
+            )
+            if isinstance(raw, str) and raw.strip():
+                return raw.strip()
+        return ""
+
+    def _run_brief_card_handler(
+        self,
+        handler: Any,
+        payload: dict[str, Any],
+        open_message_id: str,
+        invalid: dict[str, Any],
+    ) -> dict[str, Any]:
+        box: dict[str, Any] = {}
+        done = threading.Event()
+
+        def _call() -> dict[str, Any]:
+            try:
+                result = handler(payload)
+            except Exception:
+                logger.exception("Feishu brief card action handler failed")
+                return invalid
+            return result if isinstance(result, dict) else invalid
+
+        def _worker() -> None:
+            try:
+                box["result"] = _call()
+            finally:
+                done.set()
+
+        threading.Thread(target=_worker, name="feishu-brief-card-action", daemon=True).start()
+        processing = {"toast": {"type": "info", "content": "处理中，请稍候…"}}
+        if not open_message_id and done.wait(_BRIEF_CARD_ACTION_FALLBACK_WAIT_SECONDS):
+            result = box.get("result")
+            return result if isinstance(result, dict) else invalid
+
+        def _after_ack() -> None:
+            done.wait()
+            result = box.get("result")
+            card_wrap = result.get("card") if isinstance(result, dict) else None
+            card = card_wrap.get("data") if isinstance(card_wrap, dict) else None
+            if open_message_id and isinstance(card, dict):
+                self._schedule_interactive_card_patch(open_message_id, card)
+
+        threading.Thread(target=_after_ack, name="feishu-brief-card-patch", daemon=True).start()
+        return processing
+
+    def _schedule_interactive_card_patch(self, message_id: str, card: dict[str, Any]) -> None:
+        loop = self._main_loop
+        if loop is not None and loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._patch_interactive_card(message_id, card), loop)
+            return
+        logger.debug("Feishu: main loop not available, skipping card patch")
+
+    async def _patch_interactive_card(self, message_id: str, card: dict[str, Any]) -> None:
+        """Update an existing interactive card after a delayed brief-button action."""
+        try:
+            token = await self._refresh_token()
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            }
+            url = f"{_API_BASE}/im/v1/messages/{quote(message_id, safe='')}"
+            payload = {"content": json.dumps(card, ensure_ascii=False)}
+            http = await self._ensure_http()
+            async with http.patch(url, headers=headers, json=payload) as resp:
+                data = await resp.json()
+            if data.get("code") != 0:
+                logger.warning(
+                    "Feishu card patch failed: code=%s msg=%s message_id=%s",
+                    data.get("code"),
+                    data.get("msg", "unknown"),
+                    message_id[:16],
+                )
+        except (aiohttp.ClientError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError):
+            logger.debug("Feishu card patch error for %s", message_id[:16], exc_info=True)
+
     def _on_shared_meeting_card_action(self, data: Any) -> Any:
-        from lark_oapi.event.callback.model.p2_card_action_trigger import P2CardActionTriggerResponse
+        from lark_oapi.event.callback.model.p2_card_action_trigger import (
+            P2CardActionTriggerResponse,
+        )
 
         return P2CardActionTriggerResponse(self._shared_meeting_card_response(data))
 
@@ -1205,7 +1401,9 @@ class FeishuChannel(BaseChannel):
         loop = self._main_loop
         if not shared or self._config.shared_list_buttons is not True:
             return {}
-        invalid = {"toast": {"type": "error", "content": shared.options.message("card_action_invalid")}}
+        invalid = {
+            "toast": {"type": "error", "content": shared.options.message("card_action_invalid")}
+        }
         event = getattr(data, "event", None)
         action = getattr(event, "action", None)
         value = getattr(action, "value", None)
@@ -1234,12 +1432,16 @@ class FeishuChannel(BaseChannel):
         ):
             return invalid
         try:
-            loop.call_soon_threadsafe(self._enqueue_shared_meeting_card, event_id, sender, tenant, meeting_id)
+            loop.call_soon_threadsafe(
+                self._enqueue_shared_meeting_card, event_id, sender, tenant, meeting_id
+            )
         except RuntimeError:
             return invalid
         return {"toast": {"type": "info", "content": shared.options.message("card_action_queued")}}
 
-    def _enqueue_shared_meeting_card(self, event_id: str, sender: str, tenant: str, meeting_id: str) -> None:
+    def _enqueue_shared_meeting_card(
+        self, event_id: str, sender: str, tenant: str, meeting_id: str
+    ) -> None:
         if not self._running or self._is_duplicate(f"shared-meeting-card:{event_id}"):
             return
         # Clicks and typed commands use the same membership and archive checks.
@@ -1452,7 +1654,9 @@ class FeishuChannel(BaseChannel):
         elif message_type == "image":
             image_key = content_data.get("image_key", "")
             if image_key and message_id:
-                download_url = self._build_resource_url(message_id, image_key, resource_type="image")
+                download_url = self._build_resource_url(
+                    message_id, image_key, resource_type="image"
+                )
                 parts.append(ImageContent(url=download_url, alt_text=image_key))
 
         elif message_type == "file":
@@ -1556,15 +1760,23 @@ class FeishuChannel(BaseChannel):
                 elif tag == "img":
                     image_key = str(element.get("image_key", "") or "")
                     if image_key and message_id:
-                        download_url = FeishuChannel._build_resource_url(message_id, image_key, resource_type="image")
+                        download_url = FeishuChannel._build_resource_url(
+                            message_id, image_key, resource_type="image"
+                        )
                         media.append(ImageContent(url=download_url, alt_text=image_key))
                     elif image_key:
                         line_parts.append(f"[Image: {image_key}]")
                 elif tag == "media":
                     file_key = str(element.get("file_key", "") or "")
                     if file_key and message_id:
-                        download_url = FeishuChannel._build_resource_url(message_id, file_key, resource_type="file")
-                        media.append(FileContent(url=download_url, filename=str(element.get("file_name") or "")))
+                        download_url = FeishuChannel._build_resource_url(
+                            message_id, file_key, resource_type="file"
+                        )
+                        media.append(
+                            FileContent(
+                                url=download_url, filename=str(element.get("file_name") or "")
+                            )
+                        )
                     elif file_key:
                         line_parts.append(f"[File: {file_key}]")
                 elif tag == "code_block":

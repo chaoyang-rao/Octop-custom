@@ -820,6 +820,21 @@
     "publisher-multi-platform": "多平台发布",
     "docker-management": "Docker 管理"
   },
+  "briefs": {
+    "truncated": "部分内容已精简，更多明细请直接回复追问",
+    "title": "每日专家早报",
+    "anomaly": "发现需关注变化",
+    "stable": "核心指标平稳",
+    "sections": {
+      "anomaly": "异常关注",
+      "stable": "平稳追踪"
+    },
+    "followup": "直接回复本消息即可继续追问任意指标明细",
+    "timeMeta": "统计期间、数据水位线及完整性以各指标所列时间元数据为准（{timezone}）。",
+    "preference": "偏好已应用",
+    "previewPending": "等待定时查询获取最新数据并核验水位线。",
+    "previewWatermark": "预演基于最近一次沉淀摘要。统计期间、数据水位线与完整性由定时查询按 {timezone} 的 _time_meta 核验。"
+  },
   "channel": {
     "tool_hint_start": "🔧 正在调用工具：{tool_name}",
     "tool_hint_end": "✅ {tool_name} 已完成",

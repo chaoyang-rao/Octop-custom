@@ -12,6 +12,16 @@ from octop.infra.utils.ulid import new_ulid
 
 VALID_DELIVERY_CHANNELS = frozenset({"auto", "web", "feishu"})
 VALID_SUBSCRIPTION_STATUSES = frozenset({"candidate", "suggested", "subscribed", "dismissed"})
+HUB_PREFERENCE_KEYS = ("brief_hub_mode", "aggregate_agent_ids")
+
+
+def merge_hub_preference_keys(current: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    """Keep hub routing keys unless the incoming payload explicitly replaces them."""
+    merged = dict(incoming)
+    for key in HUB_PREFERENCE_KEYS:
+        if key not in merged and key in current:
+            merged[key] = current[key]
+    return merged
 
 
 def _parse_json_dict(raw: Any) -> dict[str, Any]:
@@ -22,6 +32,14 @@ def _parse_json_dict(raw: Any) -> dict[str, Any]:
     except (TypeError, ValueError):
         return {}
     return val if isinstance(val, dict) else {}
+
+
+def _optional_int(row: DbRow, key: str) -> int | None:
+    try:
+        value = row[key]
+    except (KeyError, IndexError):
+        return None
+    return int(value) if value is not None else None
 
 
 def _parse_json_list(raw: Any) -> list[dict[str, Any]]:
@@ -114,6 +132,7 @@ class UserBriefSubscriptionRow:
     suggested_at: int | None
     confirmed_at: int | None
     last_pushed_at: int | None
+    suggestion_card_sent_at: int | None
     created_at: int
     updated_at: int
 
@@ -134,6 +153,7 @@ class UserBriefSubscriptionRow:
             suggested_at=int(r["suggested_at"]) if r["suggested_at"] is not None else None,
             confirmed_at=int(r["confirmed_at"]) if r["confirmed_at"] is not None else None,
             last_pushed_at=int(r["last_pushed_at"]) if r["last_pushed_at"] is not None else None,
+            suggestion_card_sent_at=_optional_int(r, "suggestion_card_sent_at"),
             created_at=int(r["created_at"]),
             updated_at=int(r["updated_at"]),
         )
@@ -219,6 +239,29 @@ class UserBriefRepo:
         resolved_edited = current.user_edited if user_edited is None else bool(user_edited)
         ts = now_ts()
         with self._db.transaction() as conn:
+            if merged_prefs.get("brief_hub_mode"):
+                if self._db.dialect == "postgresql":
+                    conn.execute(
+                        "SELECT id FROM users WHERE id = ? FOR UPDATE",
+                        (user_id,),
+                    ).fetchone()
+                rows = conn.execute(
+                    "SELECT agent_id, preferences_json FROM user_expert_preferences WHERE user_id = ?",
+                    (user_id,),
+                ).fetchall()
+                for row in rows:
+                    other_id = str(row["agent_id"])
+                    if other_id == agent_id:
+                        continue
+                    other_prefs = _parse_json_dict(row["preferences_json"])
+                    if not other_prefs.get("brief_hub_mode"):
+                        continue
+                    other_prefs["brief_hub_mode"] = False
+                    conn.execute(
+                        "UPDATE user_expert_preferences SET preferences_json = ?, updated_at = ? "
+                        "WHERE user_id = ? AND agent_id = ?",
+                        (json.dumps(other_prefs, ensure_ascii=False), ts, user_id, other_id),
+                    )
             conn.execute(
                 "INSERT INTO user_expert_preferences("
                 "user_id, agent_id, preferences_json, daily_brief_enabled, push_time, "
@@ -259,15 +302,37 @@ class UserBriefRepo:
         current = self.get_preference(user_id, agent_id)
         if current.user_edited:
             return False
-        if not inferred or current.preferences == inferred:
+        merged = merge_hub_preference_keys(current.preferences, inferred)
+        if not inferred or current.preferences == merged:
             return False
         self.upsert_preference(
             user_id=user_id,
             agent_id=agent_id,
-            preferences=inferred,
+            preferences=merged,
             user_edited=False,
         )
         return True
+
+    def clear_other_brief_hubs(self, user_id: int, keep_agent_id: str) -> None:
+        """Keep at most one ``brief_hub_mode`` preference for ``user_id``."""
+        for pref in self.list_preferences_for_user(user_id):
+            if pref.agent_id == keep_agent_id or not pref.preferences.get("brief_hub_mode"):
+                continue
+            cleared = dict(pref.preferences)
+            cleared["brief_hub_mode"] = False
+            self.upsert_preference(
+                user_id=user_id,
+                agent_id=pref.agent_id,
+                preferences=cleared,
+            )
+
+    def list_preferences_for_user(self, user_id: int) -> list[UserExpertPreferenceRow]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM user_expert_preferences WHERE user_id = ? ORDER BY agent_id ASC",
+                (user_id,),
+            ).fetchall()
+        return [UserExpertPreferenceRow.from_row(r) for r in rows]
 
     def list_enabled_brief_preferences(self) -> list[UserExpertPreferenceRow]:
         with self._db.connect() as conn:
@@ -430,6 +495,14 @@ class UserBriefRepo:
             ).fetchone()
         return UserBriefSubscriptionRow.from_row(row) if row else None
 
+    def get_subscription_by_id(self, subscription_id: str) -> UserBriefSubscriptionRow | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM user_brief_subscriptions WHERE subscription_id = ?",
+                (subscription_id,),
+            ).fetchone()
+        return UserBriefSubscriptionRow.from_row(row) if row else None
+
     def get_subscription_by_template(
         self,
         user_id: int,
@@ -462,6 +535,224 @@ class UserBriefRepo:
         with self._db.connect() as conn:
             rows = conn.execute(sql, tuple(params)).fetchall()
         return [UserBriefSubscriptionRow.from_row(r) for r in rows]
+
+    def list_user_subscriptions(
+        self,
+        user_id: int,
+        *,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[UserBriefSubscriptionRow]:
+        sql = "SELECT * FROM user_brief_subscriptions WHERE user_id = ?"
+        params: list[object] = [user_id]
+        if status is not None:
+            sql += " AND status = ?"
+            params.append(status)
+        sql += " ORDER BY hit_count DESC, last_asked_at DESC, id DESC LIMIT ?"
+        params.append(max(1, limit))
+        with self._db.connect() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [UserBriefSubscriptionRow.from_row(r) for r in rows]
+
+    def count_subscriptions(self, user_id: int, agent_id: str, *, status: str) -> int:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM user_brief_subscriptions "
+                "WHERE user_id = ? AND agent_id = ? AND status = ?",
+                (user_id, agent_id, status),
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    def list_pending_suggestion_cards(self, *, limit: int = 200) -> list[UserBriefSubscriptionRow]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM user_brief_subscriptions "
+                "WHERE status = 'suggested' AND suggestion_card_sent_at IS NULL "
+                "ORDER BY hit_count DESC, suggested_at ASC, id ASC LIMIT ?",
+                (max(1, limit),),
+            ).fetchall()
+        return [UserBriefSubscriptionRow.from_row(r) for r in rows]
+
+    def user_sent_suggestion_card_since(self, user_id: int, since_ts: int) -> bool:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM user_brief_subscriptions "
+                "WHERE user_id = ? AND suggestion_card_sent_at IS NOT NULL "
+                "AND suggestion_card_sent_at >= ? LIMIT 1",
+                (user_id, since_ts),
+            ).fetchone()
+        return row is not None
+
+    def mark_suggestion_card_sent(
+        self,
+        *,
+        subscription_id: str,
+        sent_at: int | None = None,
+    ) -> bool:
+        ts = sent_at if sent_at is not None else now_ts()
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE user_brief_subscriptions SET suggestion_card_sent_at = ?, updated_at = ? "
+                "WHERE subscription_id = ? AND suggestion_card_sent_at IS NULL",
+                (ts, ts, subscription_id),
+            )
+        return int(cursor.rowcount or 0) > 0
+
+    def claim_suggestion_card_send(
+        self,
+        *,
+        subscription_id: str,
+        user_id: int,
+        day_start_ts: int,
+        claimed_at: int | None = None,
+    ) -> int | None:
+        """Atomically reserve today's suggestion-card slot before Feishu send.
+
+        Returns the claim timestamp when this process won the slot, else ``None``.
+        """
+        ts = claimed_at if claimed_at is not None else now_ts()
+        with self._db.transaction() as conn:
+            if self._db.dialect == "postgresql":
+                conn.execute(
+                    "SELECT subscription_id FROM user_brief_subscriptions "
+                    "WHERE user_id = ? FOR UPDATE",
+                    (user_id,),
+                ).fetchall()
+            already = conn.execute(
+                "SELECT 1 FROM user_brief_subscriptions "
+                "WHERE user_id = ? AND suggestion_card_sent_at IS NOT NULL "
+                "AND suggestion_card_sent_at >= ? LIMIT 1",
+                (user_id, day_start_ts),
+            ).fetchone()
+            if already is not None:
+                return None
+            cursor = conn.execute(
+                "UPDATE user_brief_subscriptions SET suggestion_card_sent_at = ?, updated_at = ? "
+                "WHERE subscription_id = ? AND user_id = ? AND status = 'suggested' "
+                "AND suggestion_card_sent_at IS NULL",
+                (ts, ts, subscription_id, user_id),
+            )
+        return ts if int(cursor.rowcount or 0) > 0 else None
+
+    def release_suggestion_card_claim(
+        self,
+        *,
+        subscription_id: str,
+        claimed_at: int,
+    ) -> bool:
+        """Clear a failed send claim so a later tick may retry."""
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE user_brief_subscriptions SET suggestion_card_sent_at = NULL, updated_at = ? "
+                "WHERE subscription_id = ? AND suggestion_card_sent_at = ?",
+                (now_ts(), subscription_id, claimed_at),
+            )
+        return int(cursor.rowcount or 0) > 0
+
+    def confirm_subscription_and_enable_brief(
+        self,
+        *,
+        user_id: int,
+        agent_id: str,
+        subscription_id: str,
+        enable_brief: bool = True,
+    ) -> tuple[UserBriefSubscriptionRow, UserExpertPreferenceRow] | None:
+        """Subscribe and enable daily brief in one transaction, keeping custom prefs."""
+        ts = now_ts()
+        with self._db.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM user_brief_subscriptions "
+                "WHERE subscription_id = ? AND user_id = ? AND agent_id = ?",
+                (subscription_id, user_id, agent_id),
+            ).fetchone()
+            if row is None:
+                return None
+            cursor = conn.execute(
+                "UPDATE user_brief_subscriptions SET status = ?, confirmed_at = ?, "
+                "updated_at = ? WHERE subscription_id = ? AND user_id = ? AND agent_id = ? "
+                "AND status IN ('candidate', 'suggested')",
+                ("subscribed", ts, ts, subscription_id, user_id, agent_id),
+            )
+            first_subscribe = int(cursor.rowcount or 0) > 0
+            row = conn.execute(
+                "SELECT * FROM user_brief_subscriptions "
+                "WHERE subscription_id = ? AND user_id = ? AND agent_id = ?",
+                (subscription_id, user_id, agent_id),
+            ).fetchone()
+            if row is None:
+                return None
+            status = str(row["status"])
+            if status != "subscribed" or not first_subscribe or not enable_brief:
+                pref_row = conn.execute(
+                    "SELECT * FROM user_expert_preferences WHERE user_id = ? AND agent_id = ?",
+                    (user_id, agent_id),
+                ).fetchone()
+                preference = (
+                    UserExpertPreferenceRow.from_row(pref_row)
+                    if pref_row is not None
+                    else UserExpertPreferenceRow(user_id=user_id, agent_id=agent_id, preferences={})
+                )
+                latest = row
+                return UserBriefSubscriptionRow.from_row(latest), preference
+            pref_row = conn.execute(
+                "SELECT * FROM user_expert_preferences WHERE user_id = ? AND agent_id = ?",
+                (user_id, agent_id),
+            ).fetchone()
+            if pref_row is None:
+                conn.execute(
+                    "INSERT INTO user_expert_preferences("
+                    "user_id, agent_id, preferences_json, daily_brief_enabled, push_time, "
+                    "weekdays_only, only_on_anomaly, delivery_channel, user_edited, updated_at"
+                    ") VALUES (?, ?, '{}', 1, '08:30', 1, 0, 'feishu', 0, ?)",
+                    (user_id, agent_id, ts),
+                )
+            elif not bool(pref_row["daily_brief_enabled"]):
+                conn.execute(
+                    "UPDATE user_expert_preferences SET daily_brief_enabled = 1, updated_at = ? "
+                    "WHERE user_id = ? AND agent_id = ?",
+                    (ts, user_id, agent_id),
+                )
+            pref_row = conn.execute(
+                "SELECT * FROM user_expert_preferences WHERE user_id = ? AND agent_id = ?",
+                (user_id, agent_id),
+            ).fetchone()
+            latest = conn.execute(
+                "SELECT * FROM user_brief_subscriptions "
+                "WHERE subscription_id = ? AND user_id = ? AND agent_id = ?",
+                (subscription_id, user_id, agent_id),
+            ).fetchone()
+        if latest is None or pref_row is None:
+            return None
+        return UserBriefSubscriptionRow.from_row(latest), UserExpertPreferenceRow.from_row(pref_row)
+
+    def transition_subscription_status(
+        self,
+        *,
+        user_id: int,
+        agent_id: str,
+        subscription_id: str,
+        from_status: str,
+        to_status: str,
+    ) -> UserBriefSubscriptionRow | None:
+        """Atomically move ``from_status`` → ``to_status``; return the latest row."""
+        if to_status not in VALID_SUBSCRIPTION_STATUSES:
+            raise ValueError(f"invalid subscription status: {to_status!r}")
+        ts = now_ts()
+        confirmed_at = ts if to_status == "subscribed" else None
+        with self._db.transaction() as conn:
+            if confirmed_at is None:
+                conn.execute(
+                    "UPDATE user_brief_subscriptions SET status = ?, updated_at = ? "
+                    "WHERE subscription_id = ? AND user_id = ? AND agent_id = ? AND status = ?",
+                    (to_status, ts, subscription_id, user_id, agent_id, from_status),
+                )
+            else:
+                conn.execute(
+                    "UPDATE user_brief_subscriptions SET status = ?, confirmed_at = ?, updated_at = ? "
+                    "WHERE subscription_id = ? AND user_id = ? AND agent_id = ? AND status = ?",
+                    (to_status, confirmed_at, ts, subscription_id, user_id, agent_id, from_status),
+                )
+        return self.get_subscription(user_id, agent_id, subscription_id)
 
     def upsert_observed_subscription(
         self,

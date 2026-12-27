@@ -731,6 +731,7 @@ class OctopServer:
             agent_manager=registry,
             timezone=config.default_timezone,
         )
+        gateway.bind_brief_card_handler(daily_brief_service.handle_feishu_card_action)
 
         registry.set_cron_manager(cron_mgr)
         registry.set_team_processor(gateway.processor.teams)
@@ -922,6 +923,7 @@ class OctopServer:
         install_auto_backup_job(rt.cron_manager, server=self)
         if rt.daily_brief_service is not None:
             install_daily_brief_jobs(rt.cron_manager, brief_service=rt.daily_brief_service)
+            rt.gateway.bind_brief_card_handler(rt.daily_brief_service.handle_feishu_card_action)
         await rt.proactive_scheduler.start_all()
         if rt.task_manager is not None:
             await rt.task_manager.start()

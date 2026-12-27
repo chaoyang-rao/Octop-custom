@@ -134,6 +134,16 @@ async def test_push_card_from_verified_feishu_session(
     assert json.loads(payload["content"]) == card
     gateway._channel_manager.push_text.assert_not_awaited()
 
+    check = MagicMock(side_effect=[True, False])
+    adapter._send_message.reset_mock()
+    adapter._send_message.return_value = {"code": 230001}
+    with pytest.raises(RuntimeError, match="lease lost"):
+        await gateway.push_text_from_session(
+            "a1", sk, "早报", feishu_card=push, pre_send_check=check
+        )
+    adapter._send_message.assert_awaited_once()
+    assert adapter._send_message.await_args.kwargs["msg_type"] == "interactive"
+
 
 @pytest.mark.asyncio
 async def test_rebind_repairs_stale_session_agent_id(gateway: Gateway) -> None:

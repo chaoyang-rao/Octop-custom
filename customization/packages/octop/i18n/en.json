@@ -820,6 +820,21 @@
     "publisher-multi-platform": "Multi-platform Publisher",
     "docker-management": "Docker Management"
   },
+  "briefs": {
+    "truncated": "Some content was shortened. Reply for more details.",
+    "title": "Daily Expert Brief",
+    "anomaly": "Changes need attention",
+    "stable": "Core metrics are stable",
+    "sections": {
+      "anomaly": "Needs attention",
+      "stable": "Stable metrics"
+    },
+    "followup": "Reply to this message to ask for details on any metric",
+    "timeMeta": "See each metric's time metadata for its reporting period, cutoff, and completeness ({timezone}).",
+    "preference": "Preferences applied",
+    "previewPending": "The scheduled query will fetch the latest data and verify its cutoff.",
+    "previewWatermark": "This preview uses the latest saved summary. The scheduled query will verify the reporting period, cutoff and completeness using _time_meta in {timezone}."
+  },
   "channel": {
     "tool_hint_start": "🔧 Calling tool: {tool_name}",
     "tool_hint_end": "✅ {tool_name} done",

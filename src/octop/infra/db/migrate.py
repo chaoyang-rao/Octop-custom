@@ -2334,6 +2334,11 @@ def _apply_sqlite_migration(db: DatabasePool, version: int, path: Path) -> None:
         with db.connect() as conn:
             conn.execute("UPDATE _schema_version SET version = ?", (version,))
         return
+    if version == 36:
+        _ensure_user_brief_schema(db)
+        with db.connect() as conn:
+            conn.execute("UPDATE _schema_version SET version = ?", (version,))
+        return
     sql = path.read_text(encoding="utf-8")
     with db.connect() as conn:
         conn.executescript(sql)
@@ -2572,15 +2577,24 @@ def _ensure_chat_fault_details(db: DatabasePool) -> None:
 
 def _ensure_user_brief_schema(db: DatabasePool) -> None:
     """Idempotently ensure P1 user-expert brief/preference tables exist."""
-    if not _table_exists(db, "users") or not _table_exists(db, "agents"):
-        return
-    suffix = ".pg.sql" if db.dialect == "postgresql" else ".sql"
-    sql = (_MIGRATIONS_DIR / ("035_user_brief_preferences" + suffix)).read_text(encoding="utf-8")
-    with db.transaction() as conn:
-        for statement in _split_pg_sql(sql):
-            upper = statement.upper()
-            if upper.startswith(("CREATE TABLE", "CREATE INDEX", "CREATE UNIQUE INDEX")):
-                conn.execute(statement)
+    if _table_exists(db, "users") and _table_exists(db, "agents"):
+        suffix = ".pg.sql" if db.dialect == "postgresql" else ".sql"
+        sql = (_MIGRATIONS_DIR / ("035_user_brief_preferences" + suffix)).read_text(
+            encoding="utf-8"
+        )
+        with db.transaction() as conn:
+            for statement in _split_pg_sql(sql):
+                upper = statement.upper()
+                if upper.startswith(("CREATE TABLE", "CREATE INDEX", "CREATE UNIQUE INDEX")):
+                    conn.execute(statement)
+    if _table_exists(db, "user_brief_subscriptions"):
+        sent_at = "BIGINT" if db.dialect == "postgresql" else "INTEGER"
+        _ensure_column(db, "user_brief_subscriptions", "suggestion_card_sent_at", sent_at)
+        with db.transaction() as conn:
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_user_brief_subscriptions_suggested_card "
+                "ON user_brief_subscriptions(status, suggestion_card_sent_at, user_id)"
+            )
 
 
 def run_migrations(db: DatabasePool) -> None:

@@ -216,7 +216,7 @@ format:
 .PHONY: typecheck
 typecheck:
 	@echo "[typecheck] mypy..."
-	$(RUN) mypy src/octop
+	PYTHONPATH=src:customization/packages $(RUN) mypy src/octop
 
 .PHONY: test
 test:
