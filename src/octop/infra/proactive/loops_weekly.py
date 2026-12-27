@@ -125,6 +125,12 @@ _PROGRESSED_STATUSES = frozenset(
     }
 )
 _EMPTY_PROGRESS_TOKENS = frozenset({"", "-", "--", "无", "暂无", "none", "n/a", "null"})
+_PLACEHOLDER_TOKENS = _EMPTY_PROGRESS_TOKENS | frozenset(
+    {"unknown", "未知", "待补充", "待确认", "无结论", "暂无结论", "暂无更新", "无更新"}
+)
+_INVALID_WATERMARK_STATUSES = frozenset(
+    {"unknown", "missing", "stale", "invalid", "discontinued", "unknown_external_mcp"}
+)
 _PRIVATE_ORIGINS = frozenset(
     {"feishu_private_raw", "private_chat_raw", "approval_opinion", "meeting_transcript"}
 )
@@ -228,6 +234,10 @@ def _status_lower(record: Observation) -> str:
     return str(raw).strip().casefold() if isinstance(raw, str) else ""
 
 
+def _is_placeholder_text(text: str) -> bool:
+    return text.strip().casefold() in _PLACEHOLDER_TOKENS
+
+
 def _is_private_raw(record: Observation) -> bool:
     if record.get("is_private_raw") is True:
         return True
@@ -238,7 +248,17 @@ def _is_private_raw(record: Observation) -> bool:
         return True
     if chat_type in {"p2p", "private", "dm", "direct"}:
         return True
-    for key in ("title", "summary", "text", "conclusion", "meeting_title"):
+    for key in (
+        "title",
+        "name",
+        "summary",
+        "text",
+        "assertion",
+        "conclusion",
+        "meeting_title",
+        "description",
+        "action",
+    ):
         val = record.get(key)
         if isinstance(val, str) and _PRIVATE_TEXT_RE.search(val):
             return True
@@ -470,7 +490,7 @@ def evaluate_c1_unlanded_meeting_actions(
     zone = ZoneInfo(timezone)
     min_age_sec = max(1, int(min_age_hours * 3600))
 
-    normalized_tasks: list[tuple[str, str, str]] = []
+    normalized_tasks: list[tuple[str, str, str, str]] = []
     for task in existing_tasks:
         if _is_private_raw(task):
             continue
@@ -490,8 +510,8 @@ def evaluate_c1_unlanded_meeting_actions(
             task.get("source_action_id") or task.get("meeting_action_id"),
             100,
         )
-        if task_extra or linked_action:
-            normalized_tasks.append((task_extra, task_owner, linked_action))
+        if task_title or task_extra or linked_action:
+            normalized_tasks.append((task_title, task_extra, task_owner, linked_action))
 
     unlanded: list[dict[str, str]] = []
     source_refs: list[str] = []
@@ -523,13 +543,19 @@ def evaluate_c1_unlanded_meeting_actions(
         match_text = " ".join([action_title, *keywords])
 
         landed = False
-        for task_title, task_owner, linked_action in normalized_tasks:
+        for task_title, task_extra, task_owner, linked_action in normalized_tasks:
             if action_id and linked_action and action_id == linked_action:
                 landed = True
                 break
             same_owner = _owners_match(owner, task_owner)
-            if _titles_similar(action_title, task_title, same_owner=same_owner) or (
-                keywords and _titles_similar(match_text, task_title, same_owner=same_owner)
+            candidates = (task_title, task_extra) if task_extra != task_title else (task_title,)
+            if any(
+                cand
+                and (
+                    _titles_similar(action_title, cand, same_owner=same_owner)
+                    or (keywords and _titles_similar(match_text, cand, same_owner=same_owner))
+                )
+                for cand in candidates
             ):
                 landed = True
                 break
@@ -674,7 +700,9 @@ def evaluate_c4_stagnant_projects(
             or "（周进展为空）"
         )
         watermark = _watermark(item)
-        waterline = f"数据截至 {watermark}" if watermark else "数据水位线以采集时间为准"
+        if watermark and _is_placeholder_text(watermark):
+            watermark = None
+        waterline = f"数据截至 {watermark}" if watermark else "数据源水位线未知"
 
         effective_days = days_stagnant if days_stagnant is not None else threshold_days
         if over_threshold:
@@ -692,7 +720,7 @@ def evaluate_c4_stagnant_projects(
             else "- **停滞状态**：本周进展为空",
             f"- **负责人**：{owner}",
             f"- **最后进展原文**：{last_progress}",
-            f"- **数据源水位线**：{watermark or datetime.fromtimestamp(now, zone).strftime('%Y-%m-%d %H:%M')}",
+            f"- **数据源水位线**：{watermark or '未知（源数据未提供水位线）'}",
             "",
             f"**建议跟进草稿（待确认）**：@{owner} 请同步「{name}」最新进展及当前卡点。",
         ]
@@ -702,7 +730,7 @@ def evaluate_c4_stagnant_projects(
                 _parse_ts(item.get("collected_at"), zone) or now, zone
             ).isoformat(timespec="seconds"),
             "completeness": _text(item.get("completeness"), 32) or "complete",
-            "watermark_status": "verified" if watermark else "reference",
+            "watermark_status": "verified" if watermark else "unknown",
             "source_refs": _str_list(item.get("source_refs")) or [f"{source_name}:{item_id}"],
             "memory_refs": [],
         }
@@ -811,15 +839,23 @@ def evaluate_c5_pre_meeting_memo(
                 continue
             if not _event_matches_record(event_title, event_topic, event_series, meeting):
                 continue
-            conclusions = _str_list(meeting.get("conclusions"), limit=200)
+            conclusions = [
+                line
+                for line in _str_list(meeting.get("conclusions"), limit=200)
+                if not _is_placeholder_text(line)
+            ]
             if not conclusions:
                 single_conclusion = _text(meeting.get("conclusion") or meeting.get("summary"), 240)
-                if single_conclusion:
+                if single_conclusion and not _is_placeholder_text(single_conclusion):
                     conclusions = [single_conclusion]
-            open_items = _str_list(
-                meeting.get("open_action_items") or meeting.get("action_items"),
-                limit=180,
-            )
+            open_items = [
+                line
+                for line in _str_list(
+                    meeting.get("open_action_items") or meeting.get("action_items"),
+                    limit=180,
+                )
+                if not _is_placeholder_text(line)
+            ]
             if not conclusions and not open_items:
                 continue
             ts = (
@@ -834,7 +870,7 @@ def evaluate_c5_pre_meeting_memo(
             matched_meetings.append((ts, meeting, conclusions, open_items))
         matched_meetings.sort(key=lambda pair: -pair[0])
 
-        # Match authorized business metrics with real numeric values, units, and watermarks (<=2)
+        # Match authorized business metrics with real numeric values, units, and verified watermarks (<=2)
         matched_metrics: list[dict[str, str]] = []
         for metric in business_metrics:
             if _is_private_raw(metric):
@@ -845,12 +881,23 @@ def evaluate_c5_pre_meeting_memo(
             val = _number(metric.get("value"))
             unit = _text(metric.get("unit"), 20)
             watermark = _watermark(metric)
+            wm_status = (
+                str(
+                    metric.get("watermark_status")
+                    or _mapping(metric.get("_time_meta")).get("watermark_status")
+                    or ""
+                )
+                .strip()
+                .casefold()
+            )
             if (
                 not metric_name
                 or val is None
                 or not unit
                 or not any(c.isalpha() or c in "%‰°¥$€" for c in unit)
                 or not watermark
+                or _is_placeholder_text(watermark)
+                or wm_status in _INVALID_WATERMARK_STATUSES
             ):
                 continue
             src_name = _text(metric.get("source_name"), 60) or "业务看板"
@@ -1267,6 +1314,8 @@ def _coerce_stale_fact(
     if isinstance(item, MemoryFact):
         if item.state not in allowed_states:
             return None
+        if _PRIVATE_TEXT_RE.search(item.text):
+            return None
         text = sanitize_personal_text(item.text, max_len=160)
         memory_id = sanitize_personal_text(item.memory_id, max_len=100)
         if not text or not memory_id:
@@ -1342,7 +1391,13 @@ def evaluate_e5_memory_health_check(
 
     raw_items: list[MemoryFact | Observation] = []
     if memory_guard is not None:
-        raw_items.extend(memory_guard.list_stale_or_unverified_memories(now=now, limit=5))
+        # Read full candidate set before filtering by allowed_states / privacy so valid
+        # expired items are never dropped behind older needs_verification items before Top-5 cut.
+        facts_fn = getattr(memory_guard, "_facts", None)
+        if callable(facts_fn):
+            raw_items.extend(cast(Sequence[MemoryFact], facts_fn(now)))
+        else:
+            raw_items.extend(memory_guard.list_stale_or_unverified_memories(now=now, limit=5))
     raw_items.extend(stale_memories)
 
     deduped: dict[str, dict[str, object]] = {}

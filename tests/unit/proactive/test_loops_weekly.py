@@ -770,3 +770,180 @@ def test_e5_sanitizes_pii_and_separates_sunday_vs_weekday_expired_hit() -> None:
     assert "13812345678" not in draft
     assert "a***@example.com" in draft
     assert "138****5678" in draft
+
+
+def test_c1_pure_title_match_not_diluted_by_long_task_description() -> None:
+    actions = [
+        {
+            "action_id": "act_short_1",
+            "title": "输出华东仓质退方案",
+            "owner": "张三",
+            "meeting_title": "售后例会",
+            "published_at": _MONDAY_NOW - 30 * 3600,
+            "verified_attendance": True,
+        }
+    ]
+    existing_tasks = [
+        {
+            "task_id": "t_long_desc",
+            "title": "输出华东仓质退方案",
+            "description": (
+                "附带非常长的背景说明、历史工单列表、跨部门评审记录、仓库排班表、"
+                "物流 SLA 对比、客户满意度调研问卷以及季度预算拆解细节"
+            ),
+            "owner": "李四",
+            "source_id": "promanage",
+        }
+    ]
+    assert (
+        evaluate_c1_unlanded_meeting_actions(101, "hub_1", actions, existing_tasks, now=_MONDAY_NOW)
+        == []
+    )
+
+
+def test_c4_missing_watermark_never_stamps_patrol_now_as_source_watermark() -> None:
+    items = [
+        {
+            "item_id": "proj_no_wm",
+            "source_id": "promanage",
+            "source_name": "项目管理",
+            "name": "无水位线停滞项目",
+            "status": "in_progress",
+            "owner": "张三",
+            "last_updated_at": _MONDAY_NOW - 10 * 86400,
+        }
+    ]
+    findings = evaluate_c4_stagnant_projects(101, "hub_1", items, now=_MONDAY_NOW)
+    assert len(findings) == 1
+    f = findings[0]
+    assert f["evidence_meta"]["watermark"] is None
+    assert f["evidence_meta"]["watermark_status"] == "unknown"
+    patrol_time_str = datetime.fromtimestamp(_MONDAY_NOW, _SH).strftime("%Y-%m-%d %H:%M")
+    assert patrol_time_str not in f["draft_markdown"]
+    assert "未知" in f["draft_markdown"]
+
+
+def test_c5_rejects_placeholder_conclusions_and_unknown_watermark_metrics() -> None:
+    upcoming = [
+        {
+            "event_id": "evt_placeholder",
+            "title": "售后质量周例会",
+            "domain": "aftersales",
+            "start_at": _MONDAY_NOW + 25 * 60,
+            "status": "confirmed",
+        }
+    ]
+    placeholder_history = [
+        {
+            "title": "售后质量周例会",
+            "domain": "aftersales",
+            "verified_attendance": True,
+            "ended_at": _MONDAY_NOW - 7 * 86400,
+            "conclusions": ["暂无", "N/A", "-"],
+            "open_action_items": ["无"],
+        }
+    ]
+    unknown_wm_metrics = [
+        {
+            "domain": "aftersales",
+            "metric_name": "返修率",
+            "value": 0.9,
+            "unit": "%",
+            "watermark_status": "unknown",
+            "_time_meta": {"watermark": "2026-12-28 08:00"},
+        },
+        {
+            "domain": "aftersales",
+            "metric_name": "质退率",
+            "value": 1.1,
+            "unit": "%",
+            "_time_meta": {"watermark": "暂无"},
+        },
+    ]
+    assert (
+        evaluate_c5_pre_meeting_memo(
+            101, "hub_1", upcoming, placeholder_history, unknown_wm_metrics, now=_MONDAY_NOW
+        )
+        == []
+    )
+
+
+def test_e4_name_and_e5_assertion_block_private_raw_markers() -> None:
+    # E4 task using `name` field with private marker MUST be dropped
+    e4_findings = evaluate_e4_weekly_report_draft(
+        101,
+        "hub_1",
+        tasks=[
+            {
+                "name": "私聊原文：老板交代内部调整 30%",
+                "status": "completed",
+                "source_name": "飞书任务",
+                "completed_at": _FRIDAY_NOW - 3600,
+            }
+        ],
+        now=_FRIDAY_NOW,
+    )
+    assert e4_findings == []
+
+    # E5 memory using `assertion` field with private marker MUST be dropped
+    e5_findings = evaluate_e5_memory_health_check(
+        101,
+        "hub_1",
+        stale_memories=[
+            {
+                "memory_id": "m_priv_assertion",
+                "fact_type": "in_progress",
+                "assertion": "私聊原文：绝对不能进入记忆体检",
+                "written_at": _SUNDAY_NOW - 10 * 86400,
+                "last_verified_at": _SUNDAY_NOW - 10 * 86400,
+                "state": "needs_verification",
+            }
+        ],
+        now=_SUNDAY_NOW,
+    )
+    assert e5_findings == []
+
+
+def test_e5_filters_expired_items_before_top5_truncation(tmp_path: Path) -> None:
+    memory = Memory(
+        namespace="test-e5-filter-before-top5",
+        backend_config={"db_path": str(tmp_path / "memory.sqlite")},
+    )
+    try:
+        guard = ProactiveMemory(memory)
+        # Seed 6 older needs_verification items (15-20 days old)
+        for idx in range(6):
+            fact = guard.capture(
+                fact_type="in_progress",
+                domain="售后",
+                text=f"较早待核实事项 {idx}",
+                source_session_id=f"sess_old_{idx}",
+                origin="confirmed_summary",
+                now=_MONDAY_NOW - (20 - idx) * 86400,
+            )
+            assert fact is not None
+
+        # Seed 1 newer expired business_snapshot (1 day old, newer than the 6 above!)
+        snap = guard.capture(
+            fact_type="business_snapshot",
+            domain="售后",
+            text="昨日华东仓结案量 256 单",
+            source_session_id="sess_snap",
+            origin="verified_business_summary",
+            now=_MONDAY_NOW - 86400,
+        )
+        assert snap is not None
+
+        # On Monday with recall_hit_stale=True, E5 MUST filter to expired FIRST and find snap!
+        findings = evaluate_e5_memory_health_check(
+            101,
+            "hub_1",
+            memory_guard=guard,
+            recall_hit_stale=True,
+            now=_MONDAY_NOW,
+        )
+        assert len(findings) == 1
+        assert "昨日华东仓结案量 256 单" in findings[0]["draft_markdown"]
+        assert "较早待核实事项" not in findings[0]["draft_markdown"]
+    finally:
+        close_memory(memory)

@@ -821,7 +821,9 @@ def build_proactive_card(
 
     if view.scenario_code in _MEMORY_CHECK_SCENARIOS:
         if summary:
-            elements.append(_rich_text(safe_brief_markdown(_clip(summary, 280))))
+            elements.append(
+                _rich_text(safe_brief_markdown(sanitize_personal_text(summary, max_len=280)))
+            )
         mem_lines = _memory_check_lines(view)
         body_text = "\n".join(mem_lines) or "当前无可展示的待核实或过期记忆。"
         trimmable_div = _rich_text(f"**待体检记忆（Top 5）**\n{body_text}")
@@ -908,8 +910,21 @@ def build_proactive_action_result_card(
     if action == PROACTIVE_ACTION_EXPAND:
         elements: list[dict[str, Any]] = []
         if view.summary:
-            elements.append(_rich_text(safe_brief_markdown(_clip(view.summary, 400))))
-        draft_div = _rich_text(view.draft_markdown or "暂无补充草稿详情。")
+            summary_text = (
+                sanitize_personal_text(view.summary, max_len=400)
+                if view.scenario_code in _MEMORY_CHECK_SCENARIOS
+                else view.summary
+            )
+            elements.append(_rich_text(safe_brief_markdown(_clip(summary_text, 400))))
+        if view.scenario_code in _MEMORY_CHECK_SCENARIOS and view.draft_markdown:
+            draft_text = "\n".join(
+                sanitize_personal_text(line, max_len=300)
+                for line in view.draft_markdown.splitlines()
+                if line.strip()
+            )
+        else:
+            draft_text = view.draft_markdown
+        draft_div = _rich_text(draft_text or "暂无补充草稿详情。")
         elements.append(draft_div)
 
         source_refs = _format_ref_list(view.evidence_meta.get("source_refs"))

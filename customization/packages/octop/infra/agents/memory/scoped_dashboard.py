@@ -7,12 +7,12 @@ import os
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime, tzinfo
+from pathlib import Path
 from typing import Any, Literal, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from octop.infra.agents.memory.thread_cleanup import close_memory
 from octop.infra.errors import ErrorCode, OctopError
-from octop.infra.utils.paths import PathLayout
 
 MemoryFactType = Literal["preference", "in_progress", "closed", "business_snapshot"]
 MemoryStalenessStatus = Literal["valid", "needs_verification", "expired"]
@@ -217,12 +217,25 @@ def load_hub_proactive_meta(
     """Read-only lookup of proactive_fact metadata in the user's hub proactive namespace."""
     if not isinstance(user_id, int) or isinstance(user_id, bool) or not agent_id or repos is None:
         return {}
-    brief_repo = getattr(repos, "user_brief_repo", None)
-    agent_repo = getattr(repos, "agent_repo", None)
-    user_repo = getattr(repos, "user_repo", None)
-    if brief_repo is None or agent_repo is None or user_repo is None:
+    cfg = (
+        getattr(config_source, "config", None)
+        or getattr(config_source, "_config", None)
+        or getattr(getattr(config_source, "services", None), "config", None)
+        or config_source
+    )
+    if cfg is None or getattr(cfg, "database", None) is None:
         return {}
     try:
+        from octop_memory import Memory
+
+        from octop.infra.agents.memory.scopes import MemoryScopePolicy
+
+        policy = MemoryScopePolicy(repos, None, cfg)
+        user_repo = getattr(repos, "user_repo", None)
+        agent_repo = getattr(repos, "agent_repo", None)
+        brief_repo = getattr(repos, "user_brief_repo", None)
+        if user_repo is None or agent_repo is None or brief_repo is None:
+            return {}
         user = user_repo.get(user_id)
         hub = agent_repo.get(agent_id)
         if user is None or getattr(user, "disabled", False) or hub is None:
@@ -233,31 +246,15 @@ def load_hub_proactive_meta(
         prefs = getattr(pref, "preferences", None)
         if not isinstance(prefs, Mapping) or prefs.get("brief_hub_mode") is not True:
             return {}
-    except Exception:
-        return {}
 
-    namespace = f"user:{user_id}:hub:{agent_id}"
-    cfg = (
-        getattr(config_source, "config", None)
-        or getattr(config_source, "_config", None)
-        or getattr(getattr(config_source, "services", None), "config", None)
-        or config_source
-    )
-    db_cfg = getattr(cfg, "database", None)
-    is_pg = bool(getattr(db_cfg, "is_postgresql", False))
-    try:
-        from octop_memory import Memory
-
-        if is_pg and db_cfg is not None:
-            backend = "postgres"
-            backend_config: dict[str, Any] = {"dsn": db_cfg.url}
-        else:
-            db_path = PathLayout.from_env().root / "shared-memory" / f"{namespace}.sqlite"
-            if not db_path.exists():
-                return {}
-            backend = "sqlite"
-            backend_config = {"db_path": str(db_path)}
-        mem = Memory(namespace=namespace, backend=backend, backend_config=backend_config)
+        spec = policy._build_specs({"hub_proactive": f"user:{user_id}:hub:{agent_id}"})[
+            "hub_proactive"
+        ]
+        backend_cfg = dict(spec["backend"])
+        kind = backend_cfg.pop("type")
+        if kind == "sqlite" and not Path(str(backend_cfg.get("db_path") or "")).exists():
+            return {}
+        mem = Memory(namespace=spec["namespace"], backend=kind, backend_config=backend_cfg)
         try:
             return extract_proactive_meta_from_memory(mem)
         finally:

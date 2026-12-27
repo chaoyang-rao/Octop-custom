@@ -580,13 +580,10 @@ def test_g10_respects_configured_timezone_and_reads_proactive_metadata(tmp_path,
 
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from octop_memory import Memory
 
     from octop.api.deps import current_user, get_server
     from octop.api.routers import memory as memory_router
     from octop.infra.agents.memory.scoped_dashboard import enrich_memory_staleness
-    from octop.infra.agents.memory.thread_cleanup import close_memory
-    from octop.infra.proactive.memory_guard import ProactiveMemory
 
     # 2026-12-28 02:00 UTC:
     # - In Asia/Shanghai (UTC+8): 2026-12-28 10:00 (same day as 2026-12-27 22:00 UTC -> 2026-12-28 06:00 -> valid)
@@ -629,14 +626,22 @@ def test_g10_respects_configured_timezone_and_reads_proactive_metadata(tmp_path,
     )
     assert atom_utc["staleness_status"] == "expired"
 
-    # Verify memory router POST /agents/{id}/memory/atoms/list reads proactive namespace metadata + server timezone
+    # Verify memory router POST /agents/{id}/memory/atoms/list reads the REAL hashed
+    # MemoryScopePolicy hub proactive store + server OctopConfig timezone end-to-end.
+    from octop.config import OctopConfig
+
     monkeypatch.setenv("OCTOP_HOME", str(tmp_path / "octop-home"))
-    hub_ns = "user:7:hub:hub_agent"
-    hub_db = tmp_path / "octop-home" / "shared-memory" / f"{hub_ns}.sqlite"
-    hub_db.parent.mkdir(parents=True, exist_ok=True)
-    hub_mem = Memory(namespace=hub_ns, backend_config={"db_path": str(hub_db)})
-    try:
-        guard = ProactiveMemory(hub_mem, timezone="UTC")
+    cfg = OctopConfig(default_timezone="UTC")
+    fake_services = NS(
+        config=cfg,
+        user_repo=NS(get=lambda uid: NS(id=uid, disabled=False)),
+        agent_repo=NS(get=lambda aid: NS(agent_id=aid, user_id=7, is_shared=False)),
+        user_brief_repo=NS(
+            get_preference=lambda uid, aid: NS(preferences={"brief_hub_mode": True})
+        ),
+    )
+    policy = MemoryScopePolicy(fake_services, None, cfg)
+    with policy.open_proactive_memory(7, "hub_agent") as guard:
         fact = guard.capture(
             fact_type="business_snapshot",
             domain="aftersales",
@@ -646,20 +651,10 @@ def test_g10_respects_configured_timezone_and_reads_proactive_metadata(tmp_path,
             now=written_ts,
         )
         assert fact is not None
-    finally:
-        close_memory(hub_mem)
 
     app = FastAPI()
     app.include_router(memory_router.router, prefix="/api")
     app.dependency_overrides[current_user] = lambda: NS(id=7, is_admin=True)
-    fake_services = NS(
-        config=NS(default_timezone="UTC", database=NS(is_postgresql=False)),
-        user_repo=NS(get=lambda uid: NS(id=uid, disabled=False)),
-        agent_repo=NS(get=lambda aid: NS(agent_id=aid, user_id=7, is_shared=False)),
-        user_brief_repo=NS(
-            get_preference=lambda uid, aid: NS(preferences={"brief_hub_mode": True})
-        ),
-    )
     app.dependency_overrides[get_server] = lambda: NS(services=fake_services)
 
     with (

@@ -758,3 +758,32 @@ def test_memory_refs_footer_and_expanded_card_redact_plaintext_pii() -> None:
         assert "sk-secret1234567890abcdef" not in raw
         assert "a***@example.com" in raw
         assert "138****5678" in raw
+
+
+def test_e5_expanded_card_body_redacts_plaintext_pii() -> None:
+    finding = {
+        "finding_id": "pf_e5_pii_expand",
+        "scenario_code": "E5",
+        "category": "efficiency",
+        "priority": "P3",
+        "source_id": "proactive_memory_guard",
+        "source_name": "记忆体检",
+        "title": "周日记忆体检：待核实/过期 1 条",
+        "summary": "待核实联系 bob@example.com（电话 13900001111）。",
+        "draft_markdown": "1. 【进行中事项】联系 bob@example.com 或 13900001111 核对方案",
+        "evidence_meta": {
+            "watermark": "2026-12-27 10:00",
+            "memory_refs": ["进行中事项：联系 bob@example.com"],
+        },
+    }
+    initial = build_proactive_card(finding, action_tokens=_ALL_TOKENS)
+    expanded = build_proactive_action_result_card(
+        finding, action=PROACTIVE_ACTION_EXPAND, action_tokens=_ALL_TOKENS
+    )
+    for card in (initial, expanded):
+        _assert_feishu_json10_card(card)
+        raw = json.dumps(card, ensure_ascii=False)
+        assert "bob@example.com" not in raw
+        assert "13900001111" not in raw
+        assert "b***@example.com" in raw
+        assert "139****1111" in raw
