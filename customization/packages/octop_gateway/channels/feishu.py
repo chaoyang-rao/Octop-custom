@@ -166,6 +166,7 @@ class FeishuChannel(BaseChannel):
         self._card_action_handler: Any = None
         self._proactive_card_handler: Any = None
         self._proactive_card_lock = threading.Lock()
+        self._proactive_generation = 0
         self._proactive_workers_stop = threading.Event()
         self._proactive_card_queue: queue.Queue[Any] = queue.Queue(
             maxsize=_PROACTIVE_CARD_QUEUE_MAXSIZE
@@ -1466,6 +1467,7 @@ class FeishuChannel(BaseChannel):
 
     def _stop_proactive_card_workers(self) -> None:
         with self._proactive_card_lock:
+            self._proactive_generation += 1
             stop_event = self._proactive_workers_stop
             stop_event.set()
             workers = self._proactive_card_workers
@@ -1479,11 +1481,19 @@ class FeishuChannel(BaseChannel):
             for _ in range(len(workers)):
                 with contextlib.suppress(queue.Full):
                     work_queue.put_nowait(None)
+            self._proactive_pending_patches.clear()
+            self._proactive_patching_msgs.clear()
             self._proactive_card_queue = queue.Queue(maxsize=_PROACTIVE_CARD_QUEUE_MAXSIZE)
             self._proactive_workers_stop = threading.Event()
-        for worker in workers:
-            if worker is not threading.current_thread() and worker.is_alive():
-                worker.join(timeout=0.5)
+
+    def _proactive_generation_active(
+        self, generation: int | None, stop_event: threading.Event | None
+    ) -> bool:
+        if not self._running:
+            return False
+        if stop_event is not None and stop_event.is_set():
+            return False
+        return generation is None or generation == self._proactive_generation
 
     def _apply_proactive_patch_result(
         self,
@@ -1492,6 +1502,8 @@ class FeishuChannel(BaseChannel):
         action_name: str,
         seq: int,
         result: dict[str, Any],
+        generation: int | None = None,
+        stop_event: threading.Event | None = None,
     ) -> None:
         """Atomically gate by server state/revision and enqueue/coalesce per message_id."""
         toast = result.get("toast")
@@ -1545,6 +1557,8 @@ class FeishuChannel(BaseChannel):
 
         should_drain = False
         with self._proactive_card_lock:
+            if not self._proactive_generation_active(generation, stop_event):
+                return
             state = self._proactive_msg_state.get(open_message_id)
             if state is None:
                 state = {"next_seq": seq, "applied_seq": 0, "applied_rev": None, "terminal": False}
@@ -1581,6 +1595,9 @@ class FeishuChannel(BaseChannel):
         try:
             while True:
                 with self._proactive_card_lock:
+                    if not self._proactive_generation_active(generation, stop_event):
+                        self._proactive_patching_msgs.discard(open_message_id)
+                        return
                     queued = self._proactive_pending_patches.pop(open_message_id, None)
                     if queued is None:
                         self._proactive_patching_msgs.discard(open_message_id)
@@ -1606,6 +1623,8 @@ class FeishuChannel(BaseChannel):
         with self._proactive_card_lock:
             if event_id and event_id in self._seen_proactive_events:
                 return {"toast": {"type": "info", "content": "该操作已处理"}}
+            generation = self._proactive_generation
+            stop_event = self._proactive_workers_stop
             state = self._proactive_msg_state.get(open_message_id)
             if state is None:
                 state = {"next_seq": 0, "applied_seq": 0, "applied_rev": None, "terminal": False}
@@ -1640,6 +1659,8 @@ class FeishuChannel(BaseChannel):
                     action_name=action_name,
                     seq=seq,
                     result=result,
+                    generation=generation,
+                    stop_event=stop_event,
                 )
 
             try:

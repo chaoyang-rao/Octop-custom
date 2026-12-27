@@ -386,9 +386,13 @@ def test_stop_and_restart_on_full_64_queue_drains_backlog_without_leaking_worker
         channel._proactive_card_queue.put_nowait(lambda i=idx: backlog_ran.append(i))
     assert channel._proactive_card_queue.full()
 
-    # Stop while queue is completely full; release busy workers shortly so they exit immediately.
-    threading.Timer(0.02, release_busy.set).start()
+    # Stop is non-blocking even while queue is full & workers are busy; backlog never runs.
+    started_stop = time.monotonic()
     channel._stop_proactive_card_workers()
+    assert time.monotonic() - started_stop < 0.05
+    release_busy.set()
+    for worker in old_workers:
+        worker.join(timeout=1)
     assert all(not w.is_alive() for w in old_workers)
     assert backlog_ran == []
 
@@ -398,7 +402,49 @@ def test_stop_and_restart_on_full_64_queue_drains_backlog_without_leaking_worker
     assert len(new_workers) == 4
     assert sum(1 for w in (*old_workers, *new_workers) if w.is_alive()) == 4
     channel._stop_proactive_card_workers()
+    for worker in new_workers:
+        worker.join(timeout=1)
     assert all(not w.is_alive() for w in new_workers)
+
+
+def test_in_flight_callback_finishing_after_stop_and_restart_never_patches() -> None:
+    channel = _channel()
+    in_flight_entered = threading.Event()
+    release_in_flight = threading.Event()
+    in_flight_returned = threading.Event()
+    patcher = Mock()
+
+    def slow_handler(payload: dict[str, Any]) -> dict[str, Any]:
+        in_flight_entered.set()
+        release_in_flight.wait(5)
+        in_flight_returned.set()
+        return {
+            "revision": 10,
+            "status": "done",
+            "card": {"header": {"template": "green"}, "elements": []},
+        }
+
+    channel.bind_proactive_card_handler(slow_handler)
+    channel._schedule_interactive_card_patch = patcher  # type: ignore[method-assign]
+
+    resp = channel._card_action_response(_proactive_event(event_id="evt_cross_gen"))
+    assert resp["toast"]["type"] == "info"
+    assert in_flight_entered.wait(2)
+
+    # Stop (non-blocking) and restart channel while old-generation callback is still running.
+    channel._running = False
+    started_stop = time.monotonic()
+    channel._stop_proactive_card_workers()
+    assert time.monotonic() - started_stop < 0.05
+    channel._running = True
+    channel._ensure_proactive_card_workers()
+
+    # Now let the stale in-flight callback finish -> MUST NOT emit any PATCH in the new generation!
+    release_in_flight.set()
+    assert in_flight_returned.wait(2)
+    time.sleep(0.05)
+    patcher.assert_not_called()
+    channel._stop_proactive_card_workers()
 
 
 @pytest.mark.asyncio
