@@ -22,25 +22,25 @@ def db(tmp_path: Path) -> SqlitePool:
     return pool
 
 
-def test_db_pool_creates_file(tmp_path: Path):
+def test_db_pool_creates_file(tmp_path: Path) -> None:
     db_path = tmp_path / "octop.db"
     SqlitePool(db_path)
     assert db_path.exists()
 
 
-def test_close_waits_for_inflight_query(tmp_path: Path):
+def test_close_waits_for_inflight_query(tmp_path: Path) -> None:
     pool = SqlitePool(tmp_path / "closing.db")
     reading = threading.Event()
     release = threading.Event()
     closing = threading.Event()
 
-    def read():
+    def read() -> int:
         with pool.connect() as conn:
             reading.set()
             assert release.wait(5)
-            return conn.execute("SELECT 1").fetchone()[0]
+            return int(conn.execute("SELECT 1").fetchone()[0])
 
-    def close():
+    def close() -> None:
         closing.set()
         pool.close()
 
@@ -59,14 +59,14 @@ def test_close_waits_for_inflight_query(tmp_path: Path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX-only mode bits")
-def test_db_pool_file_is_0600(tmp_path: Path):
+def test_db_pool_file_is_0600(tmp_path: Path) -> None:
     db_path = tmp_path / "octop.db"
     SqlitePool(db_path)
     mode = db_path.stat().st_mode & 0o777
     assert mode == 0o600
 
 
-def test_run_migrations_creates_tables(db: SqlitePool):
+def test_run_migrations_creates_tables(db: SqlitePool) -> None:
     with db.connect() as conn:
         rows = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
@@ -104,7 +104,7 @@ def test_run_migrations_creates_tables(db: SqlitePool):
     assert "knowledge_base_members" not in names
 
 
-def test_run_migrations_idempotent(db: SqlitePool):
+def test_run_migrations_idempotent(db: SqlitePool) -> None:
     run_migrations(db)
     with db.connect() as conn:
         v = conn.execute("SELECT version FROM _schema_version").fetchone()[0]
@@ -130,7 +130,7 @@ def test_run_migrations_idempotent(db: SqlitePool):
         sso_indexes = {
             r["name"] for r in conn.execute("PRAGMA index_list(sso_providers)").fetchall()
         }
-    assert v == 36
+    assert v == 37
     assert "login_failed_count" in cols
     assert "login_locked_until" in cols
     assert {"mfa_version", "mfa_failed_count", "mfa_locked_until", "password_version"}.issubset(
@@ -265,7 +265,7 @@ def test_migration_002_idempotent_when_column_already_present(tmp_path: Path) ->
     with pool.connect() as conn:
         v = conn.execute("SELECT version FROM _schema_version").fetchone()[0]
         cron_cols = {r["name"] for r in conn.execute("PRAGMA table_info(cron_jobs)").fetchall()}
-    assert v == 36
+    assert v == 37
     assert "mcp_servers" in cron_cols
     assert "skill_packages" in {
         r["name"]
@@ -408,7 +408,7 @@ def test_stuck_version_6_without_permissions_column_is_repaired(tmp_path: Path) 
     with pool.connect() as conn:
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
         version = conn.execute("SELECT version FROM _schema_version").fetchone()[0]
-    assert version == 36
+    assert version == 37
     assert "permissions" in cols
 
 
@@ -433,7 +433,7 @@ def test_schema_v10_without_projection_tables_is_repaired(tmp_path: Path) -> Non
         }
         kb_cols = {r["name"] for r in conn.execute("PRAGMA table_info(knowledge_bases)").fetchall()}
         cron_cols = {r["name"] for r in conn.execute("PRAGMA table_info(cron_jobs)").fetchall()}
-    assert version == 36
+    assert version == 37
     assert {"thread_messages", "thread_history_projection", "trajectory_events"}.issubset(
         table_names
     )
@@ -468,7 +468,7 @@ def test_ahead_of_max_schema_version_clamps_to_max(tmp_path: Path) -> None:
             r["name"]
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
-    assert version == 36
+    assert version == 37
     assert "skill_package_id" in pkg_cols
     assert "published_expert_id" in pub_cols
     assert "user_invites" in invite_tables
@@ -518,13 +518,13 @@ def test_current_watermark_repairs_pre_v13_connectors_schema(tmp_path: Path) -> 
     pool.close()
 
 
-def test_foreign_keys_enabled(db: SqlitePool):
+def test_foreign_keys_enabled(db: SqlitePool) -> None:
     with db.connect() as conn:
         fk = conn.execute("PRAGMA foreign_keys").fetchone()[0]
     assert fk == 1
 
 
-def test_wal_synchronous_is_normal_only_on_windows(tmp_path: Path):
+def test_wal_synchronous_is_normal_only_on_windows(tmp_path: Path) -> None:
     pool = SqlitePool(tmp_path / "octop.db")
     with pool.connect() as conn:
         mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
@@ -562,7 +562,7 @@ def test_pre_squash_schema_version_clamped_and_knowledge_tables_filled(
             for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
         user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
-    assert version == 36
+    assert version == 37
     assert "permissions" in user_cols
     assert {
         "published_experts",
@@ -579,7 +579,7 @@ def test_pre_squash_schema_version_clamped_and_knowledge_tables_filled(
     assert "published_expert_id" in pub_cols
 
 
-def test_transaction_rolls_back_on_exception(db: SqlitePool):
+def test_transaction_rolls_back_on_exception(db: SqlitePool) -> None:
     with pytest.raises(RuntimeError), db.transaction() as conn:
         conn.execute(
             "INSERT INTO users(username, password_hash, role, created_at) VALUES (?, ?, ?, 0)",
@@ -768,7 +768,7 @@ def test_v14_to_v15_adds_sso_provider_kind_without_rebuilding(tmp_path: Path) ->
         bound = conn.execute(
             "SELECT sso_provider_id FROM users WHERE username = 'sso-admin'"
         ).fetchone()[0]
-    assert version == 36
+    assert version == 37
     assert int(row["id"]) == int(provider_id)
     assert row["kind"] == "oidc"
     assert row["extra"] == "{}"

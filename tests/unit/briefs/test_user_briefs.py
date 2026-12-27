@@ -152,7 +152,7 @@ def test_migration_035_idempotent_and_preserves_proactive_care(repos: RepoBundle
             r["name"]
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
-    assert version == 36
+    assert version == 37
     assert {
         "user_expert_preferences",
         "user_query_digests",

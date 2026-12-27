@@ -7,9 +7,16 @@ revision history remain octop-memory services assembled by octop-harness.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
+from octop_memory import Memory
+
+from octop.infra.agents.memory.thread_cleanup import close_memory
 from octop.infra.agents.teams.primary import current_primary_room, request_user_id
+from octop.infra.proactive.memory_guard import ProactiveMemory
 from octop.infra.users.groups import expert_visible_to
 from octop.infra.utils.feishu_colleague import feishu_group_colleague_enabled
 from octop.infra.utils.paths import PathLayout
@@ -37,6 +44,29 @@ class MemoryScopePolicy:
                 }
             specs[name] = {"namespace": namespace, "backend": backend}
         return specs
+
+    @contextmanager
+    def open_proactive_memory(self, user_id: int, hub_agent_id: str) -> Iterator[ProactiveMemory]:
+        """Authorize the hub facts store without exposing it to transcript extraction."""
+        user = self._repos.user_repo.get(user_id)
+        hub = self._repos.agent_repo.get(hub_agent_id)
+        if user is None or user.disabled or hub is None or hub.user_id != user_id or hub.is_shared:
+            raise PermissionError("proactive memory scope unavailable")
+        preference = self._repos.user_brief_repo.get_preference(user_id, hub_agent_id)
+        if preference.preferences.get("brief_hub_mode") is not True:
+            raise PermissionError("proactive memory requires the user's hub")
+        spec = self._build_specs({"hub_proactive": f"user:{user_id}:hub:{hub_agent_id}"})[
+            "hub_proactive"
+        ]
+        backend = dict(spec["backend"])
+        kind = backend.pop("type")
+        if kind == "sqlite":
+            Path(backend["db_path"]).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        memory = Memory(namespace=spec["namespace"], backend=kind, backend_config=backend)
+        try:
+            yield ProactiveMemory(memory, timezone=self._config.default_timezone)
+        finally:
+            close_memory(memory)
 
     def _resolve_colleague_group(self, thread: Any) -> tuple[str, str] | None:
         session_repo = getattr(self._repos, "session_repo", None)
