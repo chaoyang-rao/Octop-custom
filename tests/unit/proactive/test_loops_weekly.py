@@ -881,6 +881,29 @@ def test_c5_rejects_placeholder_conclusions_and_unknown_watermark_metrics() -> N
             "unit": "%",
             "_time_meta": {"watermark": "暂无。"},
         },
+        # Invalid time on otherwise valid date -> MUST reject (no substring date fallback)
+        {
+            "domain": "aftersales",
+            "metric_name": "非法时间指标",
+            "value": 2.3,
+            "unit": "%",
+            "_time_meta": {"watermark": "2026-12-25 25:61"},
+        },
+        # Future watermark (> now / > today) -> MUST reject
+        {
+            "domain": "aftersales",
+            "metric_name": "未来时间指标",
+            "value": 3.1,
+            "unit": "%",
+            "_time_meta": {"watermark": "2026-12-28 23:00"},
+        },
+        {
+            "domain": "aftersales",
+            "metric_name": "未来日期指标",
+            "value": 4.2,
+            "unit": "%",
+            "_time_meta": {"watermark": "2026-12-29"},
+        },
     ]
     assert (
         evaluate_c5_pre_meeting_memo(

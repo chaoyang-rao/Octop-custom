@@ -235,6 +235,11 @@ def _status_lower(record: Observation) -> str:
 
 
 _EDGE_PUNCT_CHARS = " \t\r\n.,;:!?()[]{}<>\"'`~-–—。，；：！？（）【】《》「」『』、…·"
+_WATERMARK_PREFIX_RE = re.compile(
+    r"^(?:(?:数据)?(?:截至|截止)|watermark|as\s+of|data\s+cutoff)\s*[:：]?\s*",
+    re.IGNORECASE,
+)
+_SLASH_DATE_PREFIX_RE = re.compile(r"^(\d{4})/(\d{2})/(\d{2})(?=$|[ T])")
 
 
 def _is_placeholder_text(text: str) -> bool:
@@ -242,19 +247,17 @@ def _is_placeholder_text(text: str) -> bool:
     return not stripped or stripped in _PLACEHOLDER_TOKENS
 
 
-def _has_valid_watermark_date(watermark: str, zone: ZoneInfo) -> bool:
+def _has_valid_watermark_date(watermark: str, zone: ZoneInfo, *, now: int) -> bool:
     if _is_placeholder_text(watermark):
         return False
-    if _parse_ts(watermark, zone) is not None:
-        return True
-    m = re.search(r"(?<!\d)(\d{4})[-/](\d{2})[-/](\d{2})(?!\d)", watermark)
-    if not m:
+    normalized = _WATERMARK_PREFIX_RE.sub("", watermark.strip()).strip()
+    normalized = _SLASH_DATE_PREFIX_RE.sub(r"\1-\2-\3", normalized)
+    ts = _parse_ts(normalized, zone)
+    if ts is None:
         return False
-    try:
-        datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), tzinfo=zone)
-        return True
-    except ValueError:
-        return False
+    today = datetime.fromtimestamp(now, zone).date()
+    wm_date = datetime.fromtimestamp(ts, zone).date()
+    return ts <= now and wm_date <= today
 
 
 def _is_private_raw(record: Observation) -> bool:
@@ -914,7 +917,7 @@ def evaluate_c5_pre_meeting_memo(
                 or not unit
                 or not any(c.isalpha() or c in "%‰°¥$€" for c in unit)
                 or not watermark
-                or not _has_valid_watermark_date(watermark, zone)
+                or not _has_valid_watermark_date(watermark, zone, now=now)
                 or wm_status in _INVALID_WATERMARK_STATUSES
             ):
                 continue
