@@ -881,10 +881,11 @@ def _page_next_cursor(page: Any) -> str | None:
     raw = getattr(page, "nextCursor", None)
     if raw is None and isinstance(page, Mapping):
         raw = page.get("nextCursor")
-    if raw is None:
+    if raw is None or raw == "":
         return None
-    text = str(raw).strip()
-    return text or None
+    if not isinstance(raw, str):
+        raise ProbeRoundAborted("MCP tool catalog cursor is invalid")
+    return raw
 
 
 async def _list_tools(session: Any) -> list[dict[str, Any]]:

@@ -1365,6 +1365,79 @@ async def test_final_cross_page_duplicate_tool_names_never_called(
     await runtime.aclose()
 
 
+async def test_final_whitespace_cursor_cross_page_duplicates_never_called(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = {"n": 0}
+    seen_cursors: list[str | None] = []
+    pages = {
+        None: SimpleNamespace(
+            tools=[
+                Tool(
+                    name="health",
+                    description="alive",
+                    inputSchema={"type": "object", "properties": {}},
+                    annotations=ToolAnnotations(readOnlyHint=True),
+                )
+            ],
+            nextCursor=" ",
+        ),
+        " ": SimpleNamespace(
+            tools=[
+                Tool(
+                    name="health",
+                    description="alive-again",
+                    inputSchema={"type": "object", "properties": {}},
+                    annotations=ToolAnnotations(readOnlyHint=True),
+                )
+            ],
+            nextCursor="",
+        ),
+    }
+
+    class _Session:
+        async def __aenter__(self) -> _Session:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def initialize(self) -> None:
+            return None
+
+        async def list_tools(self, cursor: str | None = None) -> Any:
+            seen_cursors.append(cursor)
+            return pages[cursor]
+
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+            del name, arguments
+            calls["n"] += 1
+            return {"ok": True}
+
+    class _Client:
+        async def __aenter__(self) -> tuple[object, object, Any]:
+            return object(), object(), lambda: None
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "mcp.client.streamable_http.streamablehttp_client",
+        lambda *_args, **_kwargs: _Client(),
+    )
+    monkeypatch.setattr("mcp.ClientSession", lambda *_args, **_kwargs: _Session())
+    runtime = HttpProbeRuntime(
+        {"peer-http": {"transport": "streamable_http", "url": "https://peer.example/mcp"}},
+        user_id=1,
+    )
+    report = await run_first_day_health_check(_source(mcp_server_name="peer-http"), runtime=runtime)
+    assert seen_cursors == [None, " "]
+    assert calls["n"] == 0
+    assert report.recommended_action != "ready_for_onboarding"
+    assert report.evidences == []
+    await runtime.aclose()
+
+
 async def test_final_legacy_rename_keeps_id_and_credentials(node: Any) -> None:
     node.connector.put_custom_servers(
         node.alice.id,
