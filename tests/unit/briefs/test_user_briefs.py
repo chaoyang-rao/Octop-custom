@@ -449,6 +449,9 @@ async def test_daily_brief_schedule_idempotency_anomaly_and_dry_run(repos: RepoB
     )
     assert "_time_meta" in prompt
     assert "corp_2a48_get_metric_overview" in prompt
+    assert "0.05pp" in prompt
+    assert "最多 2 条" in prompt
+    assert "所有指标数值及变化量必须带真实单位" in prompt
 
     repos.channel_repo.create(
         channel_id="ch_feishu_1",
@@ -913,7 +916,48 @@ async def test_p1_3_live_agent_attaches_kb_locale_and_rejects_hitl(repos: RepoBu
             if self._emit_hitl:
                 yield {"type": "hitl_required", "payload": {}}
             else:
-                yield {"type": "token", "content": "正常早报正文"}
+                yield {"type": "token", "content": "我会先加载工具 schema"}
+                yield {"type": "tool_call_chunk", "id": "query_data"}
+                yield {
+                    "type": "state_update",
+                    "data": {
+                        "messages": [
+                            {
+                                "type": "ai",
+                                "data": {
+                                    "content": "带工具调用的助手旁白",
+                                    "tool_calls": [{"id": "query_data", "name": "query"}],
+                                },
+                            },
+                        ]
+                    },
+                }
+                yield {"type": "token", "content": "工具未完成时的旁白"}
+                yield {"type": "tool_result", "messages": [{"role": "tool", "content": "工具数据"}]}
+                yield {"type": "token", "content": "中间回复"}
+                yield {
+                    "type": "state_update",
+                    "data": {"messages": [{"role": "assistant", "content": "中间回复"}]},
+                }
+                yield {"type": "tool_call_chunk", "id": "query_next"}
+                yield {"type": "tool_result"}
+                yield {"type": "token", "content": "正常早报"}
+                yield {"type": "token", "content": "正文"}
+                yield {
+                    "type": "state_snapshot",
+                    "data": {
+                        "messages": [
+                            {"role": "user", "content": "生成早报"},
+                            {
+                                "role": "assistant",
+                                "content": [
+                                    {"type": "thinking", "thinking": "内部推理"},
+                                    {"type": "text", "text": "正常早报正文"},
+                                ],
+                            },
+                        ]
+                    },
+                }
 
     svc_ok = DailyBriefService(
         repos=repos,
@@ -927,6 +971,7 @@ async def test_p1_3_live_agent_attaches_kb_locale_and_rejects_hitl(repos: RepoBu
         session=None,
     )
     assert out == "正常早报正文"
+    assert svc_ok._per_source_timeout_seconds == 90.0
     assert len(captured_requests) == 1
     cfg = captured_requests[0]["configurable"]
     assert cfg["octop_execution_user_id"] == u1
@@ -1135,7 +1180,7 @@ async def test_p0_r1_r2_realistic_feishu_inbound_union_id_direct_and_p1_r1_histo
     }
 
     async def gen_brief(uid: int, _aid: str, _p: str, _s: Any, _pref: Any) -> str:
-        return f"[ALL_STABLE]\n## 平稳项\n### **质退率**\n私密早报内容 user={uid}"
+        return f"[ALL_STABLE]\n## 平稳项\n### **质退率**\n本人的质退率为 {uid}%"
 
     svc = DailyBriefService(
         repos=repos, gateway=gw, timezone="Asia/Shanghai", brief_generator=gen_brief
@@ -1215,5 +1260,6 @@ async def test_p0_r1_r2_realistic_feishu_inbound_union_id_direct_and_p1_r1_histo
     card = json.loads(call_kwargs["content"])
     assert card["header"]["template"] == "turquoise"
     assert any(
-        f"user={u3}" in element.get("text", {}).get("content", "") for element in card["elements"]
+        f"本人的质退率为 **{u3}%**" in element.get("text", {}).get("content", "")
+        for element in card["elements"]
     )

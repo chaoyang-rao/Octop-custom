@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 from itertools import groupby
 from typing import Any, Literal
 
@@ -28,7 +29,36 @@ _STATUS_ICONS = {"anomaly": "🔴", "stable": "🟢"}
 _MARKDOWN_ESCAPES = str.maketrans("*_~[]<>&\\`!#|", "＊＿～［］＜＞＆＼｀！＃｜")
 _SCOPE = re.compile(r"^(?:口径|统计期间|统计范围|期间|Scope|Period|Reporting period)\s*[:：]", re.I)
 _MACHINE_SUFFIX = re.compile(r"(?:\s*·\s*|\s*-\s*)[0-9a-f]{6,12}$", re.I)
-_TREND = re.compile(r"([▼↓▲↑]\s*[+−-]?\d[\d,.]*\s*(?:pp|个百分点|[%％]|台|件|单|天|小时)?)")
+BRIEF_MARKER = re.compile(r"\[(?:ANOMALY\w*|ALL_STABLE\w*)\]", re.I)
+_PROCESS = re.compile(
+    r"^(?:(?:我|我们|I|we)\s*)?(?:(?:会|将|要|先|正在|接下来|首先|需要|现在)\s*)*"
+    r"(?:加载(?:所需|相关|一下)?工具|读取工具|调用工具|准备调用|拉取数据|查询数据|"
+    r"正在查询|正在获取|正在拉取|先拉取|加载\s*schema|(?:will\s+)?(?:load|call)\s+(?:the\s+)?tools?\b|schema\b)",
+    re.I,
+)
+_UNIT = re.compile(
+    r"\s*(?:个百分点|百万元|亿元|万元|千元|小时|分钟|毫秒|工时|工作日|元|天|秒|"
+    r"[%％]|(?:pp|hours?|hrs?|days?|minutes?|seconds?|items?|units?|orders?)\b|"
+    r"件|台|单|次|个|家|批|起|条|人|倍|年|月|日|周|万|亿|公里|千米|米|吨|千克)",
+    re.I,
+)
+_NUMBER = re.compile(r"(?<![A-Za-z0-9_.])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+_QUANTITY = re.compile(_NUMBER.pattern + _UNIT.pattern, re.I)
+_DATE_TIME = re.compile(
+    r"(?<![\d.])(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|"
+    r"\d{1,2}-\d{1,2}|\d{1,2}:\d{2}(?::\d{2})?)(?![\d.])"
+)
+_PP_CHANGE = re.compile(
+    r"(?:[▼↓▲↑+−-]|上升|下降|上行|下行|提高|回落|减少|增加|下滑|变化(?:了|为)?)"
+    r"\s*(\d+(?:\.\d+)?)\s*(?:pp\b|个百分点)",
+    re.I,
+)
+_CRITICAL = re.compile(
+    r"超标|超限|预警|告警|断更|断档|缺失|不可用|未上传|未达标|低于.{0,8}(?:阈值|红线)|"
+    r"数据.{0,5}(?:延迟|滞后|未更新)|逾期|超期"
+)
+_NO_ALERT = re.compile(r"^(?:无异常|未发现异常|各项平稳|核心指标平稳|暂无异常)")
+
 _TECHNICAL = re.compile(
     r"(?<![A-Za-z0-9_])(?:[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+|_time_meta|"
     r"[a-z]+[A-Z][A-Za-z]+|sales|qualityReturns|netQualityReturns|completeness|crawl_time)"
@@ -49,7 +79,7 @@ _LEGACY_SECTION = re.compile(r"^【(异常关注|平稳追踪|异常)】\s*")
 
 def plain_brief_line(text: str) -> str:
     """Remove formatting syntax and retain literal text, numbers and URLs."""
-    text = text.strip()
+    text = BRIEF_MARKER.sub("", text).strip()
     if re.match(r"^>\s*[+-]?\d", text):
         text = "＞" + text[1:]
     text = _LIST.sub("", _HEADING.sub("", text.removeprefix("> ").strip()))
@@ -57,6 +87,39 @@ def plain_brief_line(text: str) -> str:
     text = re.sub(r"</?[A-Za-z][\w:-]*(?:\s[^<>]*)?\s*/?>", "", text)
     text = text.replace("**", "").replace("__", "").replace("~~", "").replace("`", "")
     return re.sub(r"(?<!\w)([_*])([^_*\n]+)\1(?!\w)", r"\2", text).strip()
+
+
+def clean_generated_brief(text: str) -> str:
+    """Drop protocol tags and process narration before parsing Markdown."""
+    lines: list[str] = []
+    for raw in BRIEF_MARKER.sub("", text).splitlines():
+        parts = [
+            part
+            for part in re.split(r"(?<=[。！？；])\s*", raw)
+            if not _PROCESS.match(plain_brief_line(part))
+        ]
+        line = "".join(parts).strip()
+        readable = plain_brief_line(line)
+        if (
+            readable
+            and not re.fullmatch(r"[#*>_~`•+：:\s-]+", readable)
+            and not readable.startswith(("偏好已应用：", "偏好已应用:"))
+        ):
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def has_unitless_metric_number(text: str) -> bool:
+    """Require an explicit unit for metric values, while allowing dates and clock times."""
+    text = _DATE_TIME.sub(" ", text)
+    return any(_UNIT.match(text, match.end()) is None for match in _NUMBER.finditer(text))
+
+
+def _small_rate_change(text: str) -> bool:
+    if _CRITICAL.search(text) or not re.search(r"率|占比|比率|%", text):
+        return False
+    changes = _PP_CHANGE.findall(text)
+    return bool(changes) and all(Decimal(value) <= Decimal("0.05") for value in changes)
 
 
 def safe_brief_markdown(text: str) -> str:
@@ -145,8 +208,7 @@ def present_brief(
     kind: SectionKind = "anomaly" if has_anomaly else "stable"
     metric: BriefMetric | None = None
     in_footer = False
-    for raw in text.splitlines():
-        raw = raw.strip()
+    for raw in clean_generated_brief(text).splitlines():
         clean = plain_brief_line(raw)
         if (
             not clean
@@ -192,21 +254,38 @@ def present_brief(
                 sections[kind].append(metric)
             metric.lines.append(clean)
 
+    visible: dict[SectionKind, list[BriefMetric]] = {"anomaly": [], "stable": []}
     for section_kind, metrics in sections.items():
         for item in metrics:
-            item.title = _clip(item.title, 100)
-            lines = [_without_source_prefix(line, expert_name) for line in item.lines]
-            if section_kind == "stable":
-                item.lines = [_clip("；".join(filter(None, lines)), 130)] if any(lines) else []
+            title = _clip(item.title, 100)
+            lines = [
+                clean
+                for line in item.lines
+                if (clean := _without_source_prefix(line, expert_name))
+                and not has_unitless_metric_number(clean)
+            ]
+            if has_unitless_metric_number(title) or (item.lines and not lines):
+                continue
+            if not title and (
+                not lines or (section_kind == "anomaly" and _NO_ALERT.match(lines[0]))
+            ):
+                continue
+            target = section_kind
+            if target == "anomaly" and _small_rate_change(" ".join([title, *lines])):
+                target = "stable"
+            if target == "stable":
+                compact = [_clip("；".join(lines), 130)] if lines else []
             else:
-                details = " ".join(filter(None, lines[1:]))
-                item.lines = [_clip(lines[0], 110)] if lines and lines[0] else []
-                if details:
-                    item.lines.append(_clip(details, 40))
+                compact = [_clip(lines[0], 110)] if lines else []
+                if details := " ".join(lines[1:]):
+                    compact.append(_clip(details, 40))
+            compact = [line for line in compact if not has_unitless_metric_number(line)]
+            if compact or (title and not item.lines):
+                visible[target].append(BriefMetric(title=title, lines=compact))
     return BriefPresentation(
         expert_name=expert_name,
         preference=preference,
-        sections=[BriefSection(kind, metrics) for kind, metrics in sections.items() if metrics],
+        sections=[BriefSection(kind, metrics[:2]) for kind, metrics in visible.items() if metrics],
         notes=[brief_watermark(notes or scopes, source=expert_name, locale=locale)],
     )
 
@@ -264,10 +343,7 @@ def _overview(brief: BriefPresentation, locale: Locale) -> str:
     boards = tr("briefs.boards", locale, count=f"**{len(sources)}**", names=names)
     attention = tr("briefs.attention", locale, count=anomalies)
     stable_label = tr("briefs.stableCount", locale, count=stable)
-    attention_text = f"**{attention}**"
-    if anomalies:
-        attention_text = f"<font color='red'>{attention_text}</font>"
-    return f"📌 {boards}｜ {attention_text} · **{stable_label}**"
+    return f"📌 {boards}｜ **{attention}** · **{stable_label}**"
 
 
 def _metric_content(metric: BriefMetric, kind: SectionKind) -> str:
@@ -277,7 +353,7 @@ def _metric_content(metric: BriefMetric, kind: SectionKind) -> str:
     if not lines:
         return f"• <font color='red'>**{title}**</font>" if kind == "anomaly" else bullet
     if kind == "stable":
-        core = _TREND.sub(r"<font color='green'>\1</font>", lines[0])
+        core = _QUANTITY.sub(r"**\g<0>**", lines[0], count=1)
         sep = "：" if title else " "
         return f"{bullet}{sep}{core}"
     core = lines[0]
@@ -295,6 +371,7 @@ def build_brief_card(
     brief: BriefPresentation, *, biz_date: str, has_anomaly: bool, locale: Locale = "zh"
 ) -> dict[str, Any]:
     """Build a Feishu card bounded by the UTF-8 size of its serialized payload."""
+    has_anomaly = bool(_counts(brief)[0])
     title, subtitle, followup = _labels(brief, biz_date, has_anomaly, locale)
     footer: list[dict[str, Any]] = [{"tag": "hr"}] if brief.sections else []
     # Card 1.0 lays out elements within a note side by side.
@@ -325,8 +402,6 @@ def build_brief_card(
 
     overview = _overview(brief, locale)
     if overview and not insert([_rich_text(overview)]):
-        return card
-    if brief.preference and not insert([_note(_clip(plain_brief_line(brief.preference), 150))]):
         return card
     for index, section in enumerate(brief.sections):
         label = tr(f"briefs.sections.{section.kind}", locale)

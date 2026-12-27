@@ -13,15 +13,16 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cryptography.fernet import InvalidToken
 from langchain_core.messages import AIMessage
+from octop_harness.messages import is_model_retry_failure_text, message_content, message_role
 
 from octop.i18n import tr
 from octop.infra.briefs.card import (
@@ -34,6 +35,7 @@ from octop.infra.briefs.card import (
     brief_watermark,
     build_brief_card,
     clean_expert_display_name,
+    clean_generated_brief,
     plain_brief_line,
     present_brief,
     render_brief_fallback,
@@ -89,7 +91,7 @@ _ENTERPRISE_SECRET_PURPOSE = "enterprise_identity_fernet"
 _MAX_SUBSCRIPTIONS_PER_BRIEF = 5
 _MAX_HUB_SUBSCRIPTIONS = 8
 _DEFAULT_MAX_DELAY_MINUTES = 120
-_DEFAULT_PER_SOURCE_TIMEOUT_SECONDS = 45.0
+_DEFAULT_PER_SOURCE_TIMEOUT_SECONDS = 90.0
 _PUSH_LEASE_SECONDS = 600
 
 _MARKER_RE = re.compile(
@@ -271,11 +273,11 @@ def build_daily_brief_prompt(
         [
             "",
             "## 输出硬性要求（必须遵守）",
-            "1. **一屏内精炼呈现**：控制在 3–5 条要点，总字数简洁清晰。使用标题和短行，避免表格、HTML 和长段落。",
-            f"2. 按「## 异常项」「## 平稳项」「## {WATERMARK_HEADING}」分节，省略无内容的异常或平稳节。每个指标使用「### 指标名」，勿加专家名或编号。异常指标标题下第一行仅写核心值及变化量（如 2.1 天（▲ 0.4 天）），第二行用不超过 40 字写对比或业务判断。平稳指标标题下严格只写一行核心值及简短趋势（如 1.47%（▼ 0.22pp，减少 34 单））。",
+            "1. **只输出完整早报**：查询过程一律不出现在助手文本中（包括准备调用工具、加载 schema、正在查询、打算拉取数据等旁白）。不用表格、HTML 或内部控制标签。",
+            f"2. 直接从「## 异常项」或「## 平稳项」起笔，按上述顺序接「## {WATERMARK_HEADING}」，省略空节。指标用「### 指标名」。异常只列真正明显的异常波动、业务阈值超标或数据断更，每板块最多 2 条，风险最大优先。标题下一行给核心值和变化量，次行用不超过 40 字说明对比或判断。正常微幅变化（例如 0.05pp）归入平稳，平稳每板块只留 1–2 条核心摘要，每条一行。",
             "3. **依据 P0 `_time_meta` 核验业务统计期、数据截止时间和完整性**。指标之间的关键口径差异简写在对应值或判断中，不单独添加口径行。数据滞后、断更或未核验须明确提示，绝不把缺数当 0。",
             f"4. 水位线节只写一行不超过 45 字的中文，合并本板块的统计期、唯一或不同的截止时间及必要的完整性提示。示例：截至 12-26，积压快照 12-27 17:05。勿输出字段名、公式、英文变量或技术段落。末尾附「{FOLLOWUP}」。",
-            "5. **判定标记**：若所有订阅项均平稳且无数据断更/滞后异常，请在第一行只输出 `[ALL_STABLE]`；若存在任一异常/滞后/显著波动，请在第一行只输出 `[ANOMALY]`。数据断更、显著滞后、明显恶化或超标波动归入异常项。",
+            "5. **所有指标数值及变化量必须带真实单位**，如天、小时、%、件、单、pp。交付时效只用已核实的天或小时，不能把比率或小时当成天。资料未给单位或无法确认指标口径时写「单位待核验」并省略该数值，禁止输出 0.09 这类无单位裸数字。",
         ]
     )
     return "\n".join(lines)
@@ -302,16 +304,20 @@ def text_has_unnegated_anomaly(text: str) -> bool:
 
 def detect_anomaly_status(text: str) -> tuple[bool, str]:
     """Detect anomaly flag from generated brief text and strip control marker."""
-    cleaned = (text or "").strip()
-    match = _MARKER_RE.match(cleaned)
+    original = strip_thinking(text or "")
+    match = _MARKER_RE.match(original)
+    cleaned = clean_generated_brief(original[match.end() :] if match else original)
+    if not cleaned:
+        return False, ""
+    if any(
+        plain_brief_line(line).strip("【】 ：:") in SECTION_HEADINGS
+        for line in cleaned.splitlines()
+    ):
+        preview = present_brief(cleaned, expert_name="", has_anomaly=False, timezone_name="")
+        return any(section.kind == "anomaly" for section in preview.sections), cleaned
     if match:
-        marker = match.group(1).upper()
-        body = cleaned[match.end() :].strip()
-        return (marker == "ANOMALY"), body
-    prose = "\n".join(
-        line for line in cleaned.splitlines() if plain_brief_line(line) not in SECTION_HEADINGS
-    )
-    return text_has_unnegated_anomaly(prose), cleaned
+        return match.group(1).upper() == "ANOMALY", cleaned
+    return text_has_unnegated_anomaly(cleaned), cleaned
 
 
 def render_preview_brief(
@@ -1612,20 +1618,77 @@ class DailyBriefService:
         )
 
         parts: list[str] = []
-        interaction_required = False
+        final = ""
+        in_tool_turn = False
         with write_scope(allowed=False):
-            async for chunk in actor_stream(self._agent_manager.stream(agent_id, request), user_id):
-                kind = chunk.get("type")
-                if kind in ("token", "delta"):
-                    parts.append(str(chunk.get("content") or chunk.get("text") or ""))
-                elif kind == "hitl_required":
-                    interaction_required = True
-        if interaction_required:
-            raise RuntimeError("daily brief run requires user interaction")
-        outbound = strip_thinking("".join(parts)).strip()
-        if not outbound:
-            raise RuntimeError("daily brief run produced empty output")
-        return re.sub(r"^\s+", "", outbound)
+            chunks = cast(
+                AsyncGenerator[Any, None],
+                actor_stream(self._agent_manager.stream(agent_id, request), user_id),
+            )
+            async with aclosing(chunks):
+                async for chunk in chunks:
+                    kind = chunk.get("type")
+                    if kind == "hitl_required":
+                        raise RuntimeError("daily brief run requires user interaction")
+                    if kind == "error":
+                        raise RuntimeError("daily brief run failed before the final answer")
+                    if kind in ("tool_call_chunk", "tool_start", "tool_result", "tool_end"):
+                        parts.clear()
+                        final = ""
+                        in_tool_turn = kind in ("tool_call_chunk", "tool_start")
+                    elif (
+                        kind in ("token", "delta")
+                        and not in_tool_turn
+                        and chunk.get("team_final") is not False
+                    ):
+                        parts.append(str(chunk.get("content") or chunk.get("text") or ""))
+                    elif kind in ("state_snapshot", "state_update", "done"):
+                        data = chunk.get("data")
+                        messages = (data if isinstance(data, dict) else chunk).get("messages")
+                        if not isinstance(messages, list):
+                            continue
+                        for message in reversed(messages):
+                            value = (
+                                message.get("data", message)
+                                if isinstance(message, dict)
+                                else message
+                            )
+                            role = message_role(message)
+                            if role not in ("assistant", "ai", "tool", "human", "user"):
+                                role = message_role(value)
+                            if role not in ("assistant", "ai", "tool", "human", "user"):
+                                continue
+                            parts.clear()
+                            final = ""
+                            if role in ("assistant", "ai"):
+                                calls = (
+                                    value.get("tool_calls") or value.get("invalid_tool_calls")
+                                    if isinstance(value, dict)
+                                    else getattr(value, "tool_calls", None)
+                                    or getattr(value, "invalid_tool_calls", None)
+                                )
+                                in_tool_turn = bool(calls)
+                                metadata = (
+                                    value.get("additional_kwargs")
+                                    if isinstance(value, dict)
+                                    else getattr(value, "additional_kwargs", None)
+                                )
+                                if not in_tool_turn and (
+                                    not isinstance(metadata, dict)
+                                    or metadata.get("team_final") is not False
+                                ):
+                                    final = message_content(value)
+                            else:
+                                in_tool_turn = False
+                            break
+        outbound = strip_thinking(final or "".join(parts))
+        if (
+            in_tool_turn
+            or not clean_generated_brief(outbound)
+            or is_model_retry_failure_text(outbound)
+        ):
+            raise RuntimeError("daily brief run produced no final answer")
+        return outbound
 
     def suggestion_day_bounds(self, now_utc: datetime | None = None) -> tuple[datetime, int, int]:
         """Return Shanghai-local now plus [start, end) unix bounds for the daytime window."""
