@@ -5022,7 +5022,15 @@
     "subscribedTag": "已订阅",
     "blueprintCount": "{{count}} 个工具骨架",
     "removeBtn": "移除",
-    "previewModalTitle": "每日早报预演（不推送）· {{date}}",
+    "previewModalTitle": "每日早报预演（不推送）",
+    "previewExpert": "每日专家早报 · {{expert}}",
+    "previewSections": {
+      "anomaly": "异常关注",
+      "stable": "平稳追踪"
+    },
+    "previewWatermark": "水位线与口径说明",
+    "previewFollowup": "💬 直接回复本消息即可继续追问任意指标明细",
+    "previewSkipped": "已设置仅在异常时推送。按本次预演结果，今天会静默。",
     "hasAnomaly": "含异常/滞后关注",
     "allStable": "全部平稳",
     "channelTag": "通道：{{channel}}",

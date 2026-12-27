@@ -24,6 +24,11 @@ from octop.infra.db.repos.channels import ChannelRow
 from octop.infra.db.repos.sessions import SessionRow
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.gateway.cli import CLI_CHANNEL_ID, CliChannel, CliHub
+from octop.infra.gateway.feishu_delivery import (
+    FeishuCardPush,
+    is_feishu_personal_dm,
+    send_feishu_card,
+)
 from octop.infra.gateway.history_backfill import HistoryBackfillQueue
 from octop.infra.gateway.process import media_backend_for_agent
 from octop.infra.gateway.process.processor import GlobalProcessor, ImActorResolver
@@ -546,11 +551,20 @@ class Gateway:
         agent_id: str,
         session_key: str,
         text: str,
+        *,
+        feishu_card: FeishuCardPush | None = None,
     ) -> None:
-        """Push complete text without running the agent."""
+        """Push a complete proactive message without running the agent."""
 
         async def _locked() -> None:
             session = self.require_session(agent_id, session_key)
+            if feishu_card is not None:
+                if not is_feishu_personal_dm(session):
+                    raise ValueError("Feishu card requires a private Feishu session")
+                await send_feishu_card(
+                    self._channel_manager, self._channel_id_for_session(session), feishu_card
+                )
+                return
             await self.push_session_text(session, text, title_source=text)
             if session.channel_type == ThreadRegistry.CHANNEL_DASHBOARD:
                 await self.notify_dashboard_push(session, agent_id, text)

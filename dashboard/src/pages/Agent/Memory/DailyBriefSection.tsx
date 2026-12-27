@@ -13,9 +13,12 @@ import {
   Switch,
   Tag,
   TimePicker,
+  theme,
 } from "antd";
 import dayjs from "dayjs";
+import "dayjs/locale/zh-cn";
 import { useTranslation } from "react-i18next";
+import ReactMarkdown from "react-markdown";
 import { message } from "@/utils/antdMessage";
 import api from "../../../api";
 import type {
@@ -30,7 +33,8 @@ interface Props {
 }
 
 export default function DailyBriefSection({ agentId }: Readonly<Props>) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { token } = theme.useToken();
   const [form] = Form.useForm();
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -449,12 +453,7 @@ export default function DailyBriefSection({ agentId }: Readonly<Props>) {
 
       <Modal
         open={previewResult !== null}
-        title={t("dailyBrief.previewModalTitle", {
-          date: previewResult?.biz_date || "",
-          defaultValue: `每日早报预演（不推送）· ${
-            previewResult?.biz_date || ""
-          }`,
-        })}
+        title={t("dailyBrief.previewModalTitle")}
         onCancel={() => setPreviewResult(null)}
         footer={[
           <Button key="close" onClick={() => setPreviewResult(null)}>
@@ -463,36 +462,90 @@ export default function DailyBriefSection({ agentId }: Readonly<Props>) {
         ]}
         width={680}
       >
-        {previewResult ? (
-          <div>
-            <Space style={{ marginBottom: 12 }}>
-              <Tag>{previewResult.status}</Tag>
-              <Tag color={previewResult.has_anomaly ? "red" : "green"}>
-                {previewResult.has_anomaly
-                  ? t("dailyBrief.hasAnomaly", "含异常/滞后关注")
-                  : t("dailyBrief.allStable", "全部平稳")}
-              </Tag>
-              <Tag>
-                {t("dailyBrief.channelTag", {
-                  channel: previewResult.delivery_channel,
-                  defaultValue: `通道：${previewResult.delivery_channel}`,
-                })}
-              </Tag>
-            </Space>
-            <pre
+        {previewResult?.preview ? (
+          <article className={styles.briefPreview}>
+            <header
+              className={styles.briefPreviewHeader}
               style={{
-                whiteSpace: "pre-wrap",
-                wordBreak: "break-word",
-                background: "rgba(0,0,0,0.03)",
-                padding: 12,
-                borderRadius: 8,
-                fontSize: 13,
+                background: previewResult.has_anomaly
+                  ? token.colorWarningBg
+                  : token.colorInfoBg,
+                borderTopColor: previewResult.has_anomaly
+                  ? token.colorWarning
+                  : token.colorInfo,
               }}
             >
-              {previewResult.brief_text ||
-                t("dailyBrief.previewEmpty", "暂无可预演的订阅或建议项。")}
-            </pre>
-          </div>
+              <h3>
+                {t("dailyBrief.previewExpert", {
+                  expert: previewResult.preview.expert_name,
+                })}
+              </h3>
+              <Space wrap>
+                <time dateTime={previewResult.biz_date}>
+                  {previewResult.biz_date}{" "}
+                  {dayjs(previewResult.biz_date)
+                    .locale(i18n.language.startsWith("zh") ? "zh-cn" : "en")
+                    .format("ddd")}
+                </time>
+                <Tag color={previewResult.has_anomaly ? "orange" : "blue"}>
+                  {t(
+                    previewResult.has_anomaly
+                      ? "dailyBrief.hasAnomaly"
+                      : "dailyBrief.allStable",
+                  )}
+                </Tag>
+                <Tag>
+                  {t("dailyBrief.channelTag", {
+                    channel: previewResult.delivery_channel,
+                  })}
+                </Tag>
+              </Space>
+              {previewResult.preview.preference && (
+                <p className={styles.briefPreviewPreference}>
+                  {previewResult.preview.preference}
+                </p>
+              )}
+            </header>
+            <div className={styles.briefPreviewBody}>
+              {previewResult.preview.sections.map((section) => (
+                <section
+                  className={styles.briefPreviewSection}
+                  key={section.kind}
+                >
+                  <h4>{t(`dailyBrief.previewSections.${section.kind}`)}</h4>
+                  {section.metrics.map((metric, index) => (
+                    <div className={styles.briefPreviewMetric} key={index}>
+                      {metric.title && <strong>{metric.title}</strong>}
+                      {metric.lines.length > 0 && (
+                        <p>{metric.lines.join("\n")}</p>
+                      )}
+                    </div>
+                  ))}
+                </section>
+              ))}
+            </div>
+            <footer className={styles.briefPreviewFooter}>
+              <strong>{t("dailyBrief.previewWatermark")}</strong>
+              {previewResult.preview.notes.map((note, index) => (
+                <p key={index}>{note}</p>
+              ))}
+              <p className={styles.briefPreviewFollowup}>
+                {t("dailyBrief.previewFollowup")}
+              </p>
+            </footer>
+            {previewResult.status === "skipped_no_anomaly" && (
+              <Alert type="info" message={t("dailyBrief.previewSkipped")} />
+            )}
+          </article>
+        ) : previewResult?.brief_text ? (
+          <ReactMarkdown skipHtml disallowedElements={["img"]}>
+            {previewResult.brief_text}
+          </ReactMarkdown>
+        ) : previewResult ? (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={previewResult.error || t("dailyBrief.previewEmpty")}
+          />
         ) : null}
       </Modal>
     </div>

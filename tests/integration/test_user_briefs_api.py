@@ -165,6 +165,10 @@ async def test_user_briefs_api_strict_isolation_and_lifecycle(
     assert body["delivered"] is False
     assert "_time_meta" in body["brief_text"]
     assert "直接回复本消息即可继续追问" in body["brief_text"]
+    assert body["preview"]["preference"] == "偏好已应用：结论优先"
+    assert body["preview"]["expert_name"]
+    assert body["preview"]["sections"][0]["metrics"][0]["title"]
+    assert "_time_meta" in body["preview"]["notes"][0]
 
     # Reject dry_run=false and bad push_time.
     bad_dry = await client.post(

@@ -5022,7 +5022,15 @@
     "subscribedTag": "Subscribed",
     "blueprintCount": "{{count}} tool blueprints",
     "removeBtn": "Remove",
-    "previewModalTitle": "Daily Brief Preview (Dry Run) · {{date}}",
+    "previewModalTitle": "Daily Brief Preview (Dry Run)",
+    "previewExpert": "Daily Expert Brief · {{expert}}",
+    "previewSections": {
+      "anomaly": "Needs attention",
+      "stable": "Stable metrics"
+    },
+    "previewWatermark": "Data cutoff and reporting scope",
+    "previewFollowup": "💬 Reply to this message to ask for details on any metric",
+    "previewSkipped": "Anomaly-only delivery is enabled. This brief would be skipped.",
     "hasAnomaly": "Anomaly / Lag Flagged",
     "allStable": "All Stable",
     "channelTag": "Channel: {{channel}}",

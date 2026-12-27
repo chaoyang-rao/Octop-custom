@@ -161,6 +161,15 @@ export interface UserBriefDryRunResult {
   delivery_channel: string;
   session_key: string;
   brief_text: string;
+  preview?: {
+    expert_name: string;
+    preference: string;
+    sections: Array<{
+      kind: "anomaly" | "stable";
+      metrics: Array<{ title: string; lines: string[] }>;
+    }>;
+    notes: string[];
+  } | null;
   items: Array<Record<string, unknown>>;
   error: string | null;
 }

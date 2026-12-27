@@ -13,9 +13,10 @@ from pydantic import BaseModel, Field, field_validator
 
 from octop.api.common.agent import require_agent_row
 from octop.api.deps import current_user, get_server
+from octop.infra.briefs.card import BriefPresentation
 from octop.infra.briefs.extractor import UserBriefExtractor
 from octop.infra.briefs.normalize import normalize_question_template
-from octop.infra.briefs.runner import BriefRunResult, DailyBriefService, parse_hhmm
+from octop.infra.briefs.runner import DailyBriefService, parse_hhmm
 from octop.infra.db.repos.user_briefs import (
     VALID_DELIVERY_CHANNELS,
     VALID_SUBSCRIPTION_STATUSES,
@@ -126,21 +127,22 @@ def _push_log_to_dict(row: UserBriefPushLogRow | None) -> dict[str, Any] | None:
     }
 
 
-def _result_to_dict(res: BriefRunResult) -> dict[str, Any]:
-    return {
-        "user_id": res.user_id,
-        "agent_id": res.agent_id,
-        "biz_date": res.biz_date,
-        "status": res.status,
-        "delivered": res.delivered,
-        "dry_run": res.dry_run,
-        "has_anomaly": res.has_anomaly,
-        "delivery_channel": res.delivery_channel,
-        "session_key": res.session_key,
-        "brief_text": res.brief_text,
-        "items": res.items,
-        "error": res.error,
-    }
+class BriefDryRunResponse(BaseModel):
+    user_id: int
+    agent_id: str
+    biz_date: str
+    status: str
+    delivered: bool
+    dry_run: bool
+    has_anomaly: bool
+    delivery_channel: str
+    session_key: str
+    brief_text: str
+    items: list[dict[str, Any]]
+    error: str | None
+    preview: BriefPresentation | None = Field(
+        default=None, description="Structured brief headline, metric sections, and watermark notes."
+    )
 
 
 class UserBriefPreferenceBody(BaseModel):
@@ -434,6 +436,7 @@ async def extract_brief_digests(
 @router.post(
     "/agents/{agent_id}/briefs/dry-run",
     summary="Preview today's daily brief without pushing to Feishu or web",
+    response_model=BriefDryRunResponse,
 )
 async def dry_run_brief(
     agent_id: str,
@@ -441,7 +444,7 @@ async def dry_run_brief(
     as_user: int | None = Query(default=None),
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
-) -> dict[str, Any]:
+) -> BriefDryRunResponse:
     uid = _resolve_target_user_id(agent_id=agent_id, user=user, as_user=as_user, server=server)
     payload = body or DryRunBriefBody()
     if not payload.dry_run:
@@ -454,4 +457,4 @@ async def dry_run_brief(
         use_live_agent=payload.live,
         include_suggested_in_dry_run=payload.include_suggested,
     )
-    return _result_to_dict(res)
+    return BriefDryRunResponse.model_validate(res, from_attributes=True)

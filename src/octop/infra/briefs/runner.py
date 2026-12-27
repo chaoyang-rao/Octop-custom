@@ -22,6 +22,17 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from cryptography.fernet import InvalidToken
 from langchain_core.messages import AIMessage
 
+from octop.i18n import tr
+from octop.infra.briefs.card import (
+    FOLLOWUP,
+    SECTION_HEADINGS,
+    WATERMARK_HEADING,
+    BriefPresentation,
+    build_brief_card,
+    plain_brief_line,
+    present_brief,
+    render_brief_fallback,
+)
 from octop.infra.briefs.extractor import UserBriefExtractor
 from octop.infra.briefs.normalize import render_preference_context
 from octop.infra.connectors.accounts.actor import actor_stream
@@ -32,12 +43,17 @@ from octop.infra.db.repos.user_briefs import (
     UserExpertPreferenceRow,
     UserQueryDigestRow,
 )
+from octop.infra.gateway.feishu_delivery import (
+    FeishuCardPush,
+    is_feishu_personal_dm,
+    send_feishu_card,
+)
 from octop.infra.gateway.process import build_harness_request
 from octop.infra.history.projection import message_inputs
 from octop.infra.knowledge.default_open import stamp_turn_knowledge_config
 from octop.infra.users.groups import expert_visible_to
 from octop.infra.utils.llm_text import strip_thinking
-from octop.infra.utils.locale import resolve_user_locale
+from octop.infra.utils.locale import Locale, locale_from_user_row, resolve_user_locale
 from octop.infra.utils.ulid import new_ulid
 
 if TYPE_CHECKING:
@@ -110,6 +126,7 @@ class BriefRunResult:
     brief_text: str
     items: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
+    preview: BriefPresentation | None = None
 
 
 def _resolve_tz(timezone_name: str) -> ZoneInfo:
@@ -189,16 +206,13 @@ def build_daily_brief_prompt(
         [
             "",
             "## 输出硬性要求（必须遵守）",
-            "1. **一屏内精炼呈现**：控制在 3–5 条要点，总字数简洁清晰。",
-            "2. **异常置顶**：数据断更、显著滞后、明显恶化或超标波动置顶标注【异常】；平稳项一句话带过。",
+            "1. **一屏内精炼呈现**：控制在 3–5 条要点，总字数简洁清晰。使用标题和短行，避免表格、HTML 和长段落。",
+            f"2. 正文按「## 异常项」「## 平稳项」「## {WATERMARK_HEADING}」排序分节。没有内容的异常项或平稳项省略。每个指标单独用「### 指标名」作标题，下一行给出核心值和同期变化，再换一行说明口径与统计期间。",
             "3. **保留 P0 `_time_meta` 口径与水位线声明**：每条指标必须用一句话注明统计期间、口径/业务周及最新数据水位线（若数据滞后或断更须明确提示，绝不把缺数当 0）。",
-            "4. **结尾提示**：末尾固定附一句「直接回复本消息即可继续追问任意指标明细。」",
+            f"4. 在水位线与口径说明一节集中交代最新数据截止时间和完整性；不同来源截止时间不同则按来源注明。末尾固定附一句「{FOLLOWUP}。」",
+            "5. **判定标记**：若所有订阅项均平稳且无数据断更/滞后异常，请在第一行只输出 `[ALL_STABLE]`；若存在任一异常/滞后/显著波动，请在第一行只输出 `[ANOMALY]`。数据断更、显著滞后、明显恶化或超标波动归入异常项。",
         ]
     )
-    if pref.only_on_anomaly:
-        lines.append(
-            "5. **静默判定标记**：若所有订阅项均平稳且无数据断更/滞后异常，请在第一行输出 `[ALL_STABLE]`；若存在任一异常/滞后/显著波动，请在第一行输出 `[ANOMALY]`。"
-        )
     return "\n".join(lines)
 
 
@@ -229,7 +243,10 @@ def detect_anomaly_status(text: str) -> tuple[bool, str]:
         marker = match.group(1).upper()
         body = cleaned[match.end() :].strip()
         return (marker == "ANOMALY"), body
-    return text_has_unnegated_anomaly(cleaned), cleaned
+    prose = "\n".join(
+        line for line in cleaned.splitlines() if plain_brief_line(line) not in SECTION_HEADINGS
+    )
+    return text_has_unnegated_anomaly(prose), cleaned
 
 
 def render_preview_brief(
@@ -247,69 +264,40 @@ def render_preview_brief(
 
     for sub in subscriptions[:_MAX_SUBSCRIPTIONS_PER_BRIEF]:
         digest = latest_digests.get(sub.template_key)
-        tools = list(
-            dict.fromkeys(
-                str(item.get("tool") or "") for item in sub.tool_blueprint[:4] if item.get("tool")
-            )
-        )[:3]
-        tool_hint = f"（复用工具：`{'`, `'.join(tools)}`）" if tools else ""
-        if digest and digest.answer_summary:
-            snippet = digest.answer_summary
-            is_anom = text_has_unnegated_anomaly(snippet)
-        else:
-            snippet = "待定时拉取最新实时数据并核验最新水位线。"
-            is_anom = False
+        snippet = digest.answer_summary if digest else ""
+        section = anomalies if text_has_unnegated_anomaly(snippet) else normals
+        title = " ".join(sub.template_title.split())
+        summary = snippet or tr("briefs.previewPending", "zh")
+        section.extend([f"### {title}", "", summary, ""])
 
-        watermark = f"口径与水位线：按 `{timezone_name}` `_time_meta` 最新数据日展示（预演基于最近一次沉淀摘要）"
-        bullet = f"- {'【异常关注】' if is_anom else '【平稳追踪】'}**{sub.template_title}**{tool_hint}：{snippet} _{watermark}_"
-        if is_anom:
-            anomalies.append(bullet)
-        else:
-            normals.append(bullet)
-
-    ordered = anomalies + normals
-    header = f"### 每日专家早报（预演）· {agent_name} · {biz_date}（{timezone_name}）"
-    pref_note = ""
-    if pref.preferences:
-        style = str(pref.preferences.get("style") or "").strip()
-        gran = str(pref.preferences.get("preferred_granularity") or "").strip()
-        parts = [p for p in [style, f"默认粒度：{gran}" if gran else ""] if p]
-        if parts:
-            pref_note = f"> 偏好已应用：{' ｜ '.join(parts)}"
-
-    lines = [header]
-    if pref_note:
-        lines.append(pref_note)
-    lines.append("")
-    lines.extend(ordered)
-    lines.extend(["", "直接回复本消息即可继续追问任意指标明细。"])
+    lines = [f"# 每日专家早报（预演）· {agent_name} · {biz_date}（{timezone_name}）", ""]
+    preference = _brief_preference_note(pref)
+    if preference:
+        lines.extend([f"> {preference}", ""])
+    if anomalies:
+        lines.extend(["## 异常关注", "", *anomalies])
+    if normals:
+        if anomalies:
+            lines.extend(["---", ""])
+        lines.extend(["## 平稳追踪", "", *normals])
+    lines.extend(
+        [
+            f"## {WATERMARK_HEADING}",
+            "",
+            tr("briefs.previewWatermark", "zh", timezone=timezone_name),
+            "",
+            f"{FOLLOWUP}。",
+        ]
+    )
     return "\n".join(lines), bool(anomalies)
 
 
-def _is_feishu_personal_dm(session: SessionRow) -> bool:
-    """Strict gate ensuring a Feishu session is a personal DM, never a group/thread chat.
-
-    Note: in Feishu, both p2p DMs and group chats carry ``chat_id="oc_..."``.
-    Group chats are blocked via ``chat_type``/``channel_chat_type``/``meta["chat_type"]``
-    and by rejecting group recipient handles (``channel_subject_id`` / ``to_handle``).
-    """
-    if session.channel_type != "feishu" or not session.channel_id:
-        return False
-    if session.chat_type != "dm":
-        return False
-    if (session.channel_chat_type or "").lower() in {"group", "topic_group"}:
-        return False
-    meta = session.channel_metadata or {}
-    if str(meta.get("chat_type") or "").lower() in {"group", "topic_group"}:
-        return False
-    for handle in (
-        session.channel_subject_id,
-        meta.get("to_handle"),
-    ):
-        text = str(handle or "").strip()
-        if text.startswith(("oc_", "omt_")):
-            return False
-    return True
+def _brief_preference_note(pref: UserExpertPreferenceRow, locale: Locale = "zh") -> str:
+    if not render_preference_context(pref, locale=locale):
+        return ""
+    style = " ".join(plain_brief_line(str(pref.preferences.get("style") or "")).split())
+    label = tr("briefs.preference", locale)
+    return f"{label}：{style[:80]}" if style else label
 
 
 def _session_feishu_personal_ids(session: SessionRow) -> set[str]:
@@ -398,13 +386,15 @@ class DailyBriefService:
                 ids.add(subj)
         return ids
 
-    def _feishu_session_verified_for_user(self, session: SessionRow, user_id: int) -> bool:
-        if not _is_feishu_personal_dm(session):
-            return False
-        verified_ids = self._verified_feishu_ids_for_user(user_id)
-        if not verified_ids:
-            return False
-        return bool(verified_ids & _session_feishu_personal_ids(session))
+    def _verified_feishu_session_recipient(self, session: SessionRow, user_id: int) -> str:
+        if not is_feishu_personal_dm(session):
+            return ""
+        matched = self._verified_feishu_ids_for_user(user_id) & _session_feishu_personal_ids(
+            session
+        )
+        return next(
+            (identity for identity in sorted(matched) if identity.startswith(("on_", "ou_"))), ""
+        )
 
     def _channel_held_locally(self, channel_id: str) -> bool:
         if self._gateway is None or not channel_id:
@@ -487,7 +477,7 @@ class DailyBriefService:
                         s
                         for s in candidates
                         if s.agent_id == agent_id
-                        and _is_feishu_personal_dm(s)
+                        and is_feishu_personal_dm(s)
                         and bool(verified_ids & _session_feishu_personal_ids(s))
                     ),
                     None,
@@ -616,6 +606,7 @@ class DailyBriefService:
             if direct_feishu is not None:
                 session = None
 
+        feishu_recipient = ""
         if not dry_run:
             if direct_feishu is not None:
                 _direct_cid, _direct_uid, held_locally = direct_feishu
@@ -655,7 +646,8 @@ class DailyBriefService:
             else:
                 # P0-1 defense-in-depth verification before any LLM work or push.
                 if session.channel_type == "feishu":
-                    if not self._feishu_session_verified_for_user(session, user_id):
+                    feishu_recipient = self._verified_feishu_session_recipient(session, user_id)
+                    if not feishu_recipient:
                         self._audit_best_effort(
                             action="brief.feishu_blocked",
                             target=f"{user_id}:{agent_id}",
@@ -749,6 +741,8 @@ class DailyBriefService:
             subscriptions=subscriptions,
         )
 
+        agent_name = str(agent_row.name) if agent_row.name else agent_id
+        locale = locale_from_user_row(user_row)
         # Generate brief content under the user's own identity (or preview mode).
         try:
             if self._brief_generator is not None:
@@ -765,7 +759,6 @@ class DailyBriefService:
                 )
                 has_anomaly, brief_text = detect_anomaly_status(raw_text)
             else:
-                agent_name = str(agent_row.name) if agent_row.name else agent_id
                 latest_digests: dict[str, UserQueryDigestRow] = {}
                 for sub in subscriptions:
                     d = brief_repo.latest_digest_for_template(user_id, agent_id, sub.template_key)
@@ -779,6 +772,19 @@ class DailyBriefService:
                     subscriptions=subscriptions,
                     latest_digests=latest_digests,
                 )
+
+            presentation = (
+                present_brief(
+                    brief_text,
+                    expert_name=agent_name,
+                    has_anomaly=has_anomaly,
+                    timezone_name=self._timezone,
+                    preference=_brief_preference_note(pref, locale),
+                    locale=locale,
+                )
+                if dry_run or resolved_channel == "feishu"
+                else None
+            )
         except Exception as exc:
             if push_id is not None:
                 brief_repo.release_push_slot(push_id)
@@ -804,6 +810,7 @@ class DailyBriefService:
                 error=str(exc),
             )
 
+        preview = presentation if dry_run and brief_text else None
         if pref.only_on_anomaly and not has_anomaly:
             if push_id is not None:
                 brief_repo.finalize_push_slot(
@@ -825,6 +832,7 @@ class DailyBriefService:
                 session_key=resolved_session_key,
                 brief_text=brief_text,
                 items=items_payload,
+                preview=preview,
             )
 
         if dry_run:
@@ -840,6 +848,7 @@ class DailyBriefService:
                 session_key=resolved_session_key,
                 brief_text=brief_text,
                 items=items_payload,
+                preview=preview,
             )
 
         assert push_id is not None
@@ -848,13 +857,26 @@ class DailyBriefService:
             raise RuntimeError("gateway is required for non-dry-run brief delivery")
 
         try:
-            if direct_feishu is not None:
-                direct_cid, direct_union_id, _ = direct_feishu
-                await self._send_feishu_direct_union_id(
-                    channel_id=direct_cid,
-                    union_id=direct_union_id,
-                    brief_text=brief_text,
+            if direct_feishu is not None or feishu_recipient:
+                assert presentation is not None
+                card_push = FeishuCardPush(
+                    receive_id=direct_feishu[1] if direct_feishu else feishu_recipient,
+                    card=build_brief_card(
+                        presentation, biz_date=biz_date, has_anomaly=has_anomaly, locale=locale
+                    ),
+                    fallback_text=render_brief_fallback(
+                        presentation, biz_date=biz_date, has_anomaly=has_anomaly, locale=locale
+                    ),
                 )
+                if direct_feishu is not None:
+                    await send_feishu_card(
+                        self._gateway.channel_manager, direct_feishu[0], card_push
+                    )
+                else:
+                    assert session is not None
+                    await self._gateway.push_text_from_session(
+                        agent_id, session.session_key, brief_text, feishu_card=card_push
+                    )
             else:
                 assert session is not None
                 await self._gateway.push_text_from_session(
@@ -971,33 +993,6 @@ class DailyBriefService:
                 )
             results.append(res)
         return results
-
-    async def _send_feishu_direct_union_id(
-        self,
-        *,
-        channel_id: str,
-        union_id: str,
-        brief_text: str,
-    ) -> None:
-        """Deliver a personal brief directly to a verified Feishu ``union_id`` (`on_...`).
-
-        Mirrors ``board_delivery.send_private_alert``: uses the live ``FeishuChannel``'s
-        acknowledged ``_send_message(..., receive_id_type="union_id")`` and verifies
-        ``code == 0`` so rejected pushes raise and release the ``running`` slot.
-        """
-        assert self._gateway is not None
-        manager = getattr(self._gateway, "_channel_manager", None)
-        channel = manager.get_channel(channel_id) if manager is not None else None
-        if channel is None or getattr(channel, "channel_type", "") != "feishu":
-            raise RuntimeError(f"feishu channel {channel_id!r} not available on this node")
-        result = await channel._send_message(
-            receive_id=union_id,
-            receive_id_type="union_id",
-            msg_type="text",
-            content=json.dumps({"text": brief_text}, ensure_ascii=False),
-        )
-        if not isinstance(result, dict) or result.get("code") != 0:
-            raise RuntimeError(f"feishu union_id push rejected: {result!r}")
 
     async def _persist_brief_to_session_history(
         self,

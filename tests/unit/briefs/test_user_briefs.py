@@ -484,6 +484,9 @@ async def test_daily_brief_schedule_idempotency_anomaly_and_dry_run(repos: RepoB
     assert res1[0].session_key == f"{agent_id}:feishu:ou_u1_open:dm"
     assert invoked_users[-1] == u1
     assert gateway.push_text_from_session.await_count == 1
+    card_push = gateway.push_text_from_session.await_args.kwargs["feishu_card"]
+    assert card_push.receive_id == "on_u1_verified"
+    assert card_push.card["header"]["template"] == "orange"
     # P1-2: Delivered brief is persisted into target session's thread_messages.
     msgs, _ = repos.thread_message_repo.page("thr_feishu_u1", limit=10)
     assert any("B端质退率上升" in m.message_json for m in msgs)
@@ -494,7 +497,7 @@ async def test_daily_brief_schedule_idempotency_anomaly_and_dry_run(repos: RepoB
     assert res2[0].status == "already_pushed" and res2[0].delivered is False
     assert gateway.push_text_from_session.await_count == 1
 
-    # 4. only_on_anomaly skips push when output is [ALL_STABLE].
+    # 4. only_on_anomaly respects negation even when the model omits its marker.
     repos.user_brief_repo.upsert_preference(
         user_id=u1,
         agent_id=agent_id,
@@ -502,7 +505,7 @@ async def test_daily_brief_schedule_idempotency_anomaly_and_dry_run(repos: RepoB
     )
 
     async def stable_generator(uid: int, aid: str, _prompt: str, _subs: Any, _pref: Any) -> str:
-        return "[ALL_STABLE]\n- 各项指标平稳（数据截至 2026-12-28）。"
+        return "## 平稳项\n### 质退率\n未发现异常，失败率为 0%（数据截至 2026-12-28）。"
 
     svc_stable = DailyBriefService(
         repos=repos,
@@ -820,7 +823,7 @@ def test_p1_4_atomic_upsert_and_p1_5_negation_safe_anomaly_and_p2_fixes(
         subscriptions=[after_dismiss],
         latest_digests={},
     )
-    assert preview_anom is False and "【平稳追踪】" in preview_text
+    assert preview_anom is False and "## 平稳追踪" in preview_text
 
     # P2-1: Redaction catches app_secret/access_token without eating Chinese text, and preserves 到货时效/B-端.
     redacted = redact_text(
@@ -1087,11 +1090,13 @@ async def test_p0_r1_r2_realistic_feishu_inbound_union_id_direct_and_p1_r1_histo
     gw.push_text_from_session = AsyncMock()
     feishu_adapter = MagicMock()
     feishu_adapter.channel_type = "feishu"
+    feishu_adapter._acquire_rate_slot = AsyncMock()
     feishu_adapter._send_message = AsyncMock(return_value={"code": 0})
     gw._channel_manager.get_channel.return_value = feishu_adapter
+    gw.channel_manager = gw._channel_manager
 
     async def gen_brief(uid: int, _aid: str, _p: str, _s: Any, _pref: Any) -> str:
-        return f"私密早报内容 user={uid}"
+        return f"[ALL_STABLE]\n## 平稳项\n### **质退率**\n私密早报内容 user={uid}"
 
     svc = DailyBriefService(
         repos=repos, gateway=gw, timezone="Asia/Shanghai", brief_generator=gen_brief
@@ -1150,9 +1155,13 @@ async def test_p0_r1_r2_realistic_feishu_inbound_union_id_direct_and_p1_r1_histo
         user_id=u3, agent_id=agent_id, dry_run=False, now_utc=mon_due
     )
     assert res_u3_err.status == "error" and res_u3_err.delivered is False
+    assert [call.kwargs["msg_type"] for call in feishu_adapter._send_message.await_args_list] == [
+        "interactive",
+        "text",
+    ]
     assert repos.user_brief_repo.get_push_log(u3, agent_id, "2026-12-28") is None
 
-    # Third: Feishu API accepts (code == 0) via direct union_id!
+    # Third: Feishu API accepts the card (code == 0) via direct union_id.
     feishu_adapter._send_message = AsyncMock(return_value={"code": 0})
     res_u3_ok = await svc.run_for_user_agent(
         user_id=u3, agent_id=agent_id, dry_run=False, now_utc=mon_due
@@ -1163,5 +1172,9 @@ async def test_p0_r1_r2_realistic_feishu_inbound_union_id_direct_and_p1_r1_histo
     call_kwargs = feishu_adapter._send_message.await_args.kwargs
     assert call_kwargs["receive_id"] == "on_charlie_3"
     assert call_kwargs["receive_id_type"] == "union_id"
-    assert call_kwargs["msg_type"] == "text"
-    assert f"user={u3}" in json.loads(call_kwargs["content"])["text"]
+    assert call_kwargs["msg_type"] == "interactive"
+    card = json.loads(call_kwargs["content"])
+    assert card["header"]["template"] == "blue"
+    assert any(
+        f"user={u3}" in element.get("text", {}).get("content", "") for element in card["elements"]
+    )

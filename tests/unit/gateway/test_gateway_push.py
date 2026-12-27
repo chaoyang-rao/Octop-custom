@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -15,6 +16,7 @@ from octop.infra.db.repos.agents import AgentRepo
 from octop.infra.db.repos.sessions import SessionRepo
 from octop.infra.db.repos.threads import ThreadRepo
 from octop.infra.db.repos.users import UserRepo
+from octop.infra.gateway.feishu_delivery import FeishuCardPush
 from octop.infra.gateway.gateway import Gateway
 from octop.infra.gateway.threads import ThreadRegistry
 from octop.infra.gateway.ws import WS_CHANNEL_ID
@@ -73,6 +75,64 @@ async def test_push_to_session_im_delegates_to_channel_manager(gateway: Gateway)
     args = gateway._channel_manager.push_text.await_args
     assert args.args[0] == "ch-1"
     assert args.args[2] == "hello"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chat_type, channel_chat_type, subject_id, route",
+    [
+        ("dm", "p2p", "ou_1", "ou_1"),
+        ("group", "group", "ou_1", "ou_1"),
+        ("dm", "topic_group", "ou_1", "ou_1"),
+        ("dm", "p2p", "oc_group", "ou_1"),
+        ("dm", "p2p", "ou_1", "omt_topic"),
+    ],
+)
+async def test_push_card_from_verified_feishu_session(
+    gateway: Gateway, chat_type: str, channel_chat_type: str, subject_id: str, route: str
+) -> None:
+    sk = ThreadRegistry.make_key(agent_id="a1", channel_type="feishu", channel_subject_id="ou_1")
+    gateway.thread_registry._threads.insert(
+        thread_id="thr_im", agent_id="a1", user_id=1, channel_type="feishu", session_key=sk
+    )
+    gateway.thread_registry._sessions.upsert(
+        session_key=sk,
+        agent_id="a1",
+        user_id=1,
+        channel_type="feishu",
+        chat_type=chat_type,
+        thread_id="thr_im",
+        channel_subject_id=subject_id,
+        channel_chat_type=channel_chat_type,
+        channel_metadata={"to_handle": route, "chat_id": "oc_legitimate_p2p"},
+        channel_id="ch-1",
+    )
+    adapter = MagicMock(channel_type="feishu")
+    adapter._acquire_rate_slot = AsyncMock()
+    adapter._send_message = AsyncMock(return_value={"code": 0})
+    gateway._channel_manager.get_channel.return_value = adapter
+    gateway._channel_manager.run_in_session = AsyncMock(
+        side_effect=gateway._channel_manager.run_in_session
+    )
+
+    card = {"header": {"template": "orange"}, "elements": []}
+    push = FeishuCardPush("ou_1", card, "早报")
+    if (chat_type, channel_chat_type, subject_id, route) != ("dm", "p2p", "ou_1", "ou_1"):
+        with pytest.raises(ValueError, match="requires a private Feishu session"):
+            await gateway.push_text_from_session("a1", sk, "早报", feishu_card=push)
+        adapter._send_message.assert_not_awaited()
+        return
+
+    await gateway.push_text_from_session("a1", sk, "### 早报", feishu_card=push)
+
+    assert gateway._channel_manager.run_in_session.await_args.args[:2] == ("ch-1", sk)
+    adapter._send_message.assert_awaited_once()
+    payload = adapter._send_message.await_args.kwargs
+    assert payload["receive_id"] == "ou_1"
+    assert payload["receive_id_type"] == "open_id"
+    assert payload["msg_type"] == "interactive"
+    assert json.loads(payload["content"]) == card
+    gateway._channel_manager.push_text.assert_not_awaited()
 
 
 @pytest.mark.asyncio
