@@ -324,6 +324,95 @@ def test_atomic_gate_and_coalesce_by_revision_closes_enqueue_race_window() -> No
     assert patched_revs == ["rev1", "rev3"]
 
 
+def test_old_generation_drain_exit_never_clears_new_generation_drainer_or_reorders() -> None:
+    channel = _channel()
+    rev1_entered = threading.Event()
+    release_rev1 = threading.Event()
+    rev2_entered = threading.Event()
+    release_rev2 = threading.Event()
+    new_gen_patched_order: list[str] = []
+
+    def staged_patch(_mid: str, card: dict[str, Any], generation: int | None = None) -> None:
+        tag = card["header"]["template"]
+        if tag == "rev1":
+            rev1_entered.set()
+            release_rev1.wait(5)
+            return
+        if tag == "rev2":
+            rev2_entered.set()
+            release_rev2.wait(5)
+            new_gen_patched_order.append("rev2")
+            return
+        new_gen_patched_order.append(tag)
+
+    channel._schedule_interactive_card_patch = staged_patch  # type: ignore[method-assign]
+    gen0 = channel._proactive_generation
+    stop_event0 = channel._proactive_workers_stop
+
+    # Old-generation drainer starts patching rev1 and blocks outside _proactive_card_lock.
+    t_old = threading.Thread(
+        target=channel._apply_proactive_patch_result,
+        kwargs={
+            "open_message_id": "om_reordered",
+            "action_name": "proactive_expand",
+            "seq": 1,
+            "result": {"revision": 1, "card": {"header": {"template": "rev1"}, "elements": []}},
+            "generation": gen0,
+            "stop_event": stop_event0,
+        },
+        daemon=True,
+    )
+    t_old.start()
+    assert rev1_entered.wait(2)
+
+    # Stop and restart into a new generation while t_old is still in flight.
+    channel._stop_proactive_card_workers()
+    gen1 = channel._proactive_generation
+    stop_event1 = channel._proactive_workers_stop
+
+    # New-generation drainer acquires om_reordered for rev2 and blocks in patch.
+    t_new = threading.Thread(
+        target=channel._apply_proactive_patch_result,
+        kwargs={
+            "open_message_id": "om_reordered",
+            "action_name": "proactive_expand",
+            "seq": 2,
+            "result": {"revision": 2, "card": {"header": {"template": "rev2"}, "elements": []}},
+            "generation": gen1,
+            "stop_event": stop_event1,
+        },
+        daemon=True,
+    )
+    t_new.start()
+    assert rev2_entered.wait(2)
+
+    # Old-generation drainer exits now -> MUST NOT clear t_new's drainer ownership!
+    release_rev1.set()
+    t_old.join(timeout=2)
+    assert not t_old.is_alive()
+
+    # Same-message rev3 arrives while t_new is still sending rev2 -> must queue, never overtake rev2.
+    channel._apply_proactive_patch_result(
+        open_message_id="om_reordered",
+        action_name="proactive_done",
+        seq=3,
+        result={
+            "revision": 3,
+            "status": "done",
+            "card": {"header": {"template": "rev3"}, "elements": []},
+        },
+        generation=gen1,
+        stop_event=stop_event1,
+    )
+    assert new_gen_patched_order == []
+
+    release_rev2.set()
+    t_new.join(timeout=2)
+    assert not t_new.is_alive()
+    assert new_gen_patched_order == ["rev2", "rev3"]
+    assert "om_reordered" not in channel._proactive_patching_msgs
+
+
 def test_bounded_queue_full_returns_busy_toast_and_allows_retry_same_event_id() -> None:
     channel = _channel()
     channel._proactive_card_queue = queue.Queue(maxsize=1)

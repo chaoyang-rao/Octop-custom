@@ -176,7 +176,7 @@ class FeishuChannel(BaseChannel):
         self._proactive_card_contexts: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._proactive_msg_state: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._proactive_pending_patches: dict[str, tuple[tuple[int, int, int], dict[str, Any]]] = {}
-        self._proactive_patching_msgs: set[str] = set()
+        self._proactive_patching_msgs: dict[str, object] = {}
         self._async_patch_pending: dict[str, tuple[dict[str, Any], int | None]] = {}
         self._async_patch_tasks: dict[str, asyncio.Task[None]] = {}
 
@@ -1564,7 +1564,7 @@ class FeishuChannel(BaseChannel):
         patch_card["config"] = cfg
         rank_key = (1, rev, seq) if rev is not None else (0, 0, seq)
 
-        should_drain = False
+        drain_owner: object | None = None
         with self._proactive_card_lock:
             if not self._proactive_generation_active(generation, stop_event):
                 return
@@ -1596,29 +1596,31 @@ class FeishuChannel(BaseChannel):
             if existing is None or rank_key > existing[0]:
                 self._proactive_pending_patches[open_message_id] = (rank_key, patch_card)
             if open_message_id not in self._proactive_patching_msgs:
-                self._proactive_patching_msgs.add(open_message_id)
-                should_drain = True
+                drain_owner = object()
+                self._proactive_patching_msgs[open_message_id] = drain_owner
 
-        if not should_drain:
+        if drain_owner is None:
             return
         try:
             while True:
                 with self._proactive_card_lock:
+                    if self._proactive_patching_msgs.get(open_message_id) is not drain_owner:
+                        return
                     if not self._proactive_generation_active(generation, stop_event):
-                        self._proactive_patching_msgs.discard(open_message_id)
+                        self._proactive_patching_msgs.pop(open_message_id, None)
                         return
                     queued = self._proactive_pending_patches.pop(open_message_id, None)
                     if queued is None:
-                        self._proactive_patching_msgs.discard(open_message_id)
+                        self._proactive_patching_msgs.pop(open_message_id, None)
                         return
                     _, next_card = queued
                 self._schedule_interactive_card_patch(
                     open_message_id, next_card, generation=generation
                 )
-        except Exception:
+        finally:
             with self._proactive_card_lock:
-                self._proactive_patching_msgs.discard(open_message_id)
-            raise
+                if self._proactive_patching_msgs.get(open_message_id) is drain_owner:
+                    self._proactive_patching_msgs.pop(open_message_id, None)
 
     def _run_proactive_card_handler(
         self,
