@@ -1020,3 +1020,49 @@ async def test_custom_mcp_mask_roundtrip_and_inline_probe(env, monkeypatch):
         await c.post(api + "/test", headers=auth, json={"name": "demo", "server": saved})
     ).status_code == 400
     assert (await c.post(api + "/test", headers=auth, json={"name": "demo"})).json()["ok"]
+
+
+async def test_feishu_cli_presave_key_accepted_and_cross_user_claim_forbidden(env):
+    c, _, admin_auth, _ = env
+    alice_auth = await create_user(c, admin_auth, username="feishu_alice")
+    bob_auth = await create_user(c, admin_auth, username="feishu_bob")
+    presave_key = "01JPRESAVEKEYALICE000001"
+
+    created = await c.post(
+        "/api/connector-instances",
+        headers=alice_auth,
+        json={
+            "kind": "feishu-cli",
+            "display_name": "Alice Feishu",
+            "credentials": {
+                "app_id": "cli_alice",
+                "app_secret": "sec_alice",
+                "cli_config_key": presave_key,
+                "default_as": "user",
+            },
+        },
+    )
+    assert created.status_code == 201, created.text
+    alice_inst_id = created.json()["instance_id"]
+    fetched = await c.get(f"/api/connector-instances/{alice_inst_id}", headers=alice_auth)
+    assert fetched.status_code == 200
+    assert fetched.json()["credentials_preview"]["cli_config_key"] == presave_key
+
+    # User B trying to hijack Alice's already-occupied cli_config_key gets 403 and leaves no row.
+    hijack = await c.post(
+        "/api/connector-instances",
+        headers=bob_auth,
+        json={
+            "kind": "feishu-cli",
+            "display_name": "Bob Hijack",
+            "credentials": {
+                "app_id": "cli_bob",
+                "app_secret": "sec_bob",
+                "cli_config_key": presave_key,
+            },
+        },
+    )
+    assert hijack.status_code == 403, hijack.text
+    bob_list = await c.get("/api/connector-instances", headers=bob_auth)
+    assert bob_list.status_code == 200
+    assert not any(item["display_name"] == "Bob Hijack" for item in bob_list.json())

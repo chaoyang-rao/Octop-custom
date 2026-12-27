@@ -154,10 +154,17 @@ class ConnectorService:
                     or stored.get("internal_token")
                     or new_internal_token()
                 )
-            if row.kind == "agently-cli" and row.credential_blob:
+            if row.kind in {"agently-cli", "feishu-cli"} and row.credential_blob:
                 # Editing a connector must never switch to another instance's grant.
                 existing = decrypt_credentials(self._secret_repo, row.credential_blob)
                 stored["cli_config_key"] = resolve_cli_config_key(existing)
+            elif row.kind == "feishu-cli":
+                raw_key = str(stored.get("cli_config_key") or "").strip()
+                if raw_key:
+                    self.assert_feishu_cli_key_available(raw_key, exclude_instance_id=instance_id)
+                    stored["cli_config_key"] = raw_key
+                else:
+                    stored["cli_config_key"] = new_ulid()
         stored["instance_id"] = instance_id
         expires_at = stored.get("expires_at")
         exp = int(expires_at) if expires_at is not None else None
@@ -755,6 +762,48 @@ class ConnectorService:
     def feishu_cli_config_dir(cli_config_key: str) -> Path:
         return PathLayout.from_env().ensure_connector_cli_instance_dir("feishu-cli", cli_config_key)
 
+    @staticmethod
+    def _validate_pre_save_feishu_cli_key(cli_key: str) -> str:
+        key = str(cli_key or "").strip()
+        if not key or "/" in key or "\\" in key or ".." in key or key.startswith("."):
+            raise ValueError("invalid cli_config_key")
+        if not all(ch.isalnum() or ch in "-_" for ch in key) or len(key) > 80:
+            raise ValueError("invalid cli_config_key")
+        return key
+
+    def _cli_key_belongs_to_saved_feishu(
+        self, cli_key: str, *, exclude_instance_id: str | None = None
+    ) -> bool:
+        for row in self._repo.list_all():
+            if row.kind != "feishu-cli":
+                continue
+            if exclude_instance_id and row.instance_id == exclude_instance_id:
+                continue
+            if row.instance_id == cli_key:
+                return True
+            if row.credential_blob:
+                try:
+                    existing = decrypt_credentials(self._secret_repo, row.credential_blob)
+                    if str(existing.get("cli_config_key") or "").strip() == cli_key:
+                        return True
+                except Exception:
+                    continue
+        return False
+
+    def assert_feishu_cli_key_available(
+        self, cli_key: str, *, exclude_instance_id: str | None = None
+    ) -> str:
+        """Validate ``cli_key`` is a safe single-segment key unclaimed by any saved instance."""
+        validated = self._validate_pre_save_feishu_cli_key(cli_key)
+        if self._cli_key_belongs_to_saved_feishu(
+            validated, exclude_instance_id=exclude_instance_id
+        ):
+            raise OctopError(
+                ErrorCode.FORBIDDEN,
+                "cli_config_key is already used by another connector instance",
+            )
+        return validated
+
     async def start_feishu_user_auth(
         self,
         *,
@@ -762,13 +811,15 @@ class ConnectorService:
         app_secret: str,
         cli_config_key: str | None = None,
         domains: list[str] | None = None,
+        scopes: list[str] | None = None,
     ) -> dict[str, Any]:
         """Begin OAuth device-code login (anonymous / pre-save credentials)."""
+        del cli_config_key  # Never let callers target an existing user/instance CLI dir.
         app_id = str(app_id or "").strip()
         app_secret = str(app_secret or "").strip()
         if not app_id or not app_secret:
             raise ValueError("app_id and app_secret are required")
-        cli_key = str(cli_config_key or "").strip() or new_ulid()
+        cli_key = new_ulid()
         config_dir = self.feishu_cli_config_dir(cli_key)
         started = await asyncio.to_thread(
             start_user_device_login,
@@ -776,6 +827,7 @@ class ConnectorService:
             app_id=app_id,
             app_secret=app_secret,
             domains=domains,
+            scopes=scopes,
         )
         return {**started, "cli_config_key": cli_key}
 
@@ -786,14 +838,20 @@ class ConnectorService:
         app_secret: str,
         device_code: str,
         cli_config_key: str,
+        check_search_docs: bool = True,
     ) -> dict[str, Any]:
         """Finish device-code login for pre-save credentials (no instance write)."""
         app_id = str(app_id or "").strip()
         app_secret = str(app_secret or "").strip()
         device_code = str(device_code or "").strip()
-        cli_key = str(cli_config_key or "").strip()
+        cli_key = self._validate_pre_save_feishu_cli_key(cli_config_key)
         if not app_id or not app_secret or not device_code or not cli_key:
             raise ValueError("app_id, app_secret, device_code and cli_config_key are required")
+        if self._cli_key_belongs_to_saved_feishu(cli_key):
+            raise OctopError(
+                ErrorCode.FORBIDDEN,
+                "cli_config_key belongs to an existing connector instance",
+            )
         config_dir = self.feishu_cli_config_dir(cli_key)
         result = await asyncio.to_thread(
             complete_user_device_login,
@@ -801,6 +859,7 @@ class ConnectorService:
             app_id=app_id,
             app_secret=app_secret,
             device_code=device_code,
+            check_search_docs=check_search_docs,
         )
         return {**result, "cli_config_key": cli_key, "default_as": "user"}
 
@@ -822,7 +881,12 @@ class ConnectorService:
         return inst, dict(self.decrypt(instance_id))
 
     async def start_feishu_user_auth_for_instance(
-        self, instance_id: str, user_id: int
+        self,
+        instance_id: str,
+        user_id: int,
+        *,
+        domains: list[str] | None = None,
+        scopes: list[str] | None = None,
     ) -> dict[str, Any]:
         """Start device login using App Secret stored on the instance."""
         _inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
@@ -838,12 +902,24 @@ class ConnectorService:
             creds["cli_config_key"] = instance_id
         cli_key = resolve_cli_config_key(creds)
         config_dir = self.feishu_cli_config_dir(cli_key)
+        effective_domains = domains
+        effective_scopes = scopes
+        if effective_domains is None and effective_scopes is None:
+            raw_scopes = creds.get("user_auth_scopes")
+            if isinstance(raw_scopes, list):
+                parsed = [str(item).strip() for item in raw_scopes if str(item).strip()]
+                if parsed:
+                    effective_scopes = parsed
+            raw_domains = creds.get("user_auth_domains")
+            if isinstance(raw_domains, list):
+                effective_domains = [str(item).strip() for item in raw_domains if str(item).strip()]
         started = await asyncio.to_thread(
             start_user_device_login,
             config_dir=config_dir,
             app_id=app_id,
             app_secret=app_secret,
-            domains=None,
+            domains=effective_domains,
+            scopes=effective_scopes,
         )
         return {**started, "cli_config_key": cli_key}
 
@@ -854,6 +930,7 @@ class ConnectorService:
         *,
         device_code: str,
         cli_config_key: str | None = None,
+        check_search_docs: bool | None = None,
     ) -> dict[str, Any]:
         """Finish device login and persist ``default_as=user`` on the instance."""
         _inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
@@ -862,10 +939,13 @@ class ConnectorService:
         device_code = str(device_code or "").strip()
         if not str(creds.get("cli_config_key") or "").strip():
             creds["cli_config_key"] = instance_id
-        override = str(cli_config_key or "").strip()
-        if override:
-            creds["cli_config_key"] = override
         cli_key = resolve_cli_config_key(creds)
+        override = str(cli_config_key or "").strip()
+        if override and override != cli_key:
+            raise OctopError(
+                ErrorCode.FORBIDDEN,
+                "cli_config_key cannot be rebound to another connector instance",
+            )
         if not app_id or not app_secret or not device_code:
             raise OctopError(
                 ErrorCode.CONNECTOR_INVALID_CREDENTIALS,
@@ -873,12 +953,21 @@ class ConnectorService:
                 details={"reason": "incomplete Feishu user auth payload"},
             )
         config_dir = self.feishu_cli_config_dir(cli_key)
+        if check_search_docs is None:
+            raw_scopes = creds.get("user_auth_scopes")
+            if isinstance(raw_scopes, list) and raw_scopes:
+                should_check = "search:docs:read" in {str(s).strip() for s in raw_scopes}
+            else:
+                should_check = True
+        else:
+            should_check = bool(check_search_docs)
         result = await asyncio.to_thread(
             complete_user_device_login,
             config_dir=config_dir,
             app_id=app_id,
             app_secret=app_secret,
             device_code=device_code,
+            check_search_docs=should_check,
         )
         creds["default_as"] = "user"
         creds["cli_config_key"] = cli_key

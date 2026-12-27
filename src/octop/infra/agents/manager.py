@@ -4894,11 +4894,23 @@ class AgentManager:
             )
             if row.user_id is not None and not row.is_shared:
                 from octop.infra.agents.middleware.task_dispatch import TaskDispatchMiddleware
+                from octop.infra.briefs.personal_feishu import (
+                    build_personal_feishu_tools,
+                    user_has_personal_feishu_capability,
+                )
                 from octop.infra.tasks.tools import build_expert_task_tools
 
                 merged_tools.extend(
                     build_expert_task_tools(lambda: self._task_manager, self._repos, self._teams)
                 )
+                if user_has_personal_feishu_capability(self._repos, row.user_id):
+                    merged_tools.extend(
+                        build_personal_feishu_tools(
+                            repos=self._repos,
+                            user_id=row.user_id,
+                            timezone=self._config.default_timezone,
+                        )
+                    )
                 agent_middleware.insert(
                     0, TaskDispatchMiddleware(self._teams, lambda: self._task_manager)
                 )

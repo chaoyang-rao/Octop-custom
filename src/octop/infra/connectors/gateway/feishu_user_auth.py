@@ -18,6 +18,26 @@ from octop.infra.utils.paths import PathLayout
 _DEFAULT_DOMAINS = ("all",)
 _DEFAULT_SCOPES = ("search:docs:read",)
 
+# Least-privilege read-only user scopes for personal Feishu assistant (Phase 2).
+# Never includes ``search:docs:read`` or ``--domain all``.
+PERSONAL_FEISHU_MIN_SCOPES: tuple[str, ...] = (
+    "offline_access",
+    "vc:meeting.search:read",
+    "minutes:minutes.search:read",
+    "minutes:minutes.basic:read",
+    "minutes:minutes.artifacts:read",
+    "vc:note:read",
+    "docx:document:readonly",
+    "calendar:calendar.event:read",
+    "calendar:calendar:readonly",
+    "search:message",
+    "im:message:readonly",
+    "im:message.p2p_msg:get_as_user",
+    "im:message.group_msg:get_as_user",
+    "im:feed.flag:read",
+    "task:task:read",
+)
+
 
 def start_user_device_login(
     *,
@@ -33,17 +53,18 @@ def start_user_device_login(
     argv = [binary, "auth", "login", "--no-wait", "--json"]
     if recommend:
         argv.append("--recommend")
-    for domain in domains if domains is not None else list(_DEFAULT_DOMAINS):
+    if scopes is not None:
+        effective_domains = list(domains) if domains is not None else []
+        scope_parts = [str(s).strip() for s in scopes if str(s).strip()]
+    else:
+        effective_domains = list(domains) if domains is not None else list(_DEFAULT_DOMAINS)
+        scope_parts = list(_DEFAULT_SCOPES)
+    for domain in effective_domains:
         d = str(domain).strip()
         if d:
             argv.extend(["--domain", d])
-    scope_parts = [
-        str(s).strip()
-        for s in (scopes if scopes is not None else list(_DEFAULT_SCOPES))
-        if str(s).strip()
-    ]
     if scope_parts:
-        # Additive with --domain; ensures docs +search even when domains are narrowed.
+        # Additive with --domain; when scopes is passed alone, requests only those scopes.
         argv.extend(["--scope", " ".join(scope_parts)])
     raw = run_cli(argv, env=env, timeout_s=60.0)
     payload = _parse_json_object(raw)
@@ -72,6 +93,7 @@ def complete_user_device_login(
     app_id: str,
     app_secret: str,
     device_code: str,
+    check_search_docs: bool = True,
 ) -> dict[str, Any]:
     """Finish device-code login and switch default identity to user."""
     code = str(device_code or "").strip()
@@ -94,7 +116,12 @@ def complete_user_device_login(
     identity = str(status.get("identity") or status.get("defaultAs") or "").strip()
     if not user_available:
         raise ValueError("用户授权未完成或 token 无效。请重新点击「登录授权」并打开链接完成授权。")
-    missing_search = not _auth_has_scope(binary=binary, env=env, scope="search:docs:read")
+    has_search_docs = (
+        _auth_has_scope(binary=binary, env=env, scope="search:docs:read")
+        if check_search_docs
+        else False
+    )
+    missing_search = check_search_docs and not has_search_docs
     return {
         "ok": True,
         "identity": identity or "user",
@@ -105,7 +132,7 @@ def complete_user_device_login(
             and isinstance(status["identities"].get("bot"), dict)
             and status["identities"]["bot"].get("available")
         ),
-        "search_docs_scope": not missing_search,
+        "search_docs_scope": has_search_docs,
         "auth_status": status,
         "warning": (
             "已登录，但缺少 search:docs:read。"

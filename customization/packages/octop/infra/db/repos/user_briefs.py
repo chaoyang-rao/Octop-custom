@@ -12,7 +12,12 @@ from octop.infra.utils.ulid import new_ulid
 
 VALID_DELIVERY_CHANNELS = frozenset({"auto", "web", "feishu"})
 VALID_SUBSCRIPTION_STATUSES = frozenset({"candidate", "suggested", "subscribed", "dismissed"})
-HUB_PREFERENCE_KEYS = ("brief_hub_mode", "aggregate_agent_ids")
+HUB_PREFERENCE_KEYS = (
+    "brief_hub_mode",
+    "aggregate_agent_ids",
+    "personal_feishu_sources",
+    "personal_feishu_connector_id",
+)
 
 
 def merge_hub_preference_keys(current: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:

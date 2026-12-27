@@ -42,6 +42,11 @@ from octop.infra.briefs.card import (
 )
 from octop.infra.briefs.extractor import UserBriefExtractor
 from octop.infra.briefs.normalize import render_preference_context
+from octop.infra.briefs.personal_feishu import (
+    PersonalFeishuCollector,
+    hub_personal_feishu_sources,
+    personal_feishu_to_brief_metrics,
+)
 from octop.infra.briefs.suggestion import (
     BRIEF_SUB_ACTIONS,
     BRIEF_SUB_DISMISS,
@@ -404,6 +409,7 @@ class DailyBriefService:
         timezone: str = "Asia/Shanghai",
         brief_generator: BriefGenerator | None = None,
         per_source_timeout_seconds: float = _DEFAULT_PER_SOURCE_TIMEOUT_SECONDS,
+        personal_feishu_collector: PersonalFeishuCollector | None = None,
     ) -> None:
         self._repos = repos
         self._gateway = gateway
@@ -411,6 +417,7 @@ class DailyBriefService:
         self._timezone = timezone or "Asia/Shanghai"
         self._brief_generator = brief_generator
         self._per_source_timeout_seconds = float(per_source_timeout_seconds)
+        self._personal_feishu_collector = personal_feishu_collector
 
     def replace_repos(self, repos: RepoBundle) -> None:
         self._repos = repos
@@ -789,6 +796,7 @@ class DailyBriefService:
 
         selected_hub = self._selected_brief_hub(user_id, require_enabled=False)
         is_hub_run = selected_hub is not None and selected_hub.agent_id == agent_id
+        personal_sources = hub_personal_feishu_sources(pref) if is_hub_run else []
         if is_hub_run:
             subscriptions = self._collect_hub_subscriptions(
                 user_id=user_id, hub_agent_id=agent_id, pref=pref
@@ -825,7 +833,7 @@ class DailyBriefService:
                 status="suggested",
                 limit=_MAX_SUBSCRIPTIONS_PER_BRIEF,
             )
-        if not subscriptions:
+        if not subscriptions and not personal_sources:
             return BriefRunResult(
                 user_id=user_id,
                 agent_id=agent_id,
@@ -985,6 +993,25 @@ class DailyBriefService:
             }
             for s in subscriptions
         ]
+        if personal_sources:
+            _pf_labels = {
+                "calendar": "个人飞书 · 今日日程",
+                "meetings": "个人飞书 · 会议待办",
+                "messages": "个人飞书 · 重要消息",
+                "tasks": "个人飞书 · 即将到期任务",
+            }
+            for src in personal_sources:
+                items_payload.append(
+                    {
+                        "subscription_id": f"personal_feishu:{src}",
+                        "template_key": f"personal_feishu:{src}",
+                        "template_title": _pf_labels.get(src, f"个人飞书 · {src}"),
+                        "canonical_prompt": "",
+                        "tool_blueprint": [],
+                        "hit_count": 0,
+                        "status": "personal_feishu",
+                    }
+                )
 
         agent_name = clean_expert_display_name(str(agent_row.name)) if agent_row.name else agent_id
         locale = locale_from_user_row(user_row)
@@ -1003,6 +1030,8 @@ class DailyBriefService:
                     hub_name=agent_name,
                     hub_pref=pref,
                     subscriptions=subscriptions,
+                    personal_sources=personal_sources,
+                    now_utc=now,
                     biz_date=biz_date,
                     use_live_agent=use_live_agent,
                     session=session,
@@ -1310,6 +1339,8 @@ class DailyBriefService:
         hub_name: str,
         hub_pref: UserExpertPreferenceRow,
         subscriptions: list[UserBriefSubscriptionRow],
+        personal_sources: list[str],
+        now_utc: datetime,
         biz_date: str,
         use_live_agent: bool,
         session: SessionRow | None,
@@ -1396,6 +1427,40 @@ class DailyBriefService:
                     for metric in section.metrics
                 )
             notes.extend(source_presented.notes)
+
+        if personal_sources and self._brief_actor_allowed(user_id, hub_agent_id):
+            collector = self._personal_feishu_collector or PersonalFeishuCollector(
+                repos=self._repos
+            )
+            connector_id = (
+                str(hub_pref.preferences.get("personal_feishu_connector_id") or "").strip() or None
+            )
+            try:
+                digest = await collector.collect(
+                    user_id=user_id,
+                    sources=personal_sources,
+                    now_utc=now_utc,
+                    timezone_name=self._timezone,
+                    connector_instance_id=connector_id,
+                )
+                pf_metrics, pf_markdown, pf_notes = personal_feishu_to_brief_metrics(digest)
+                stable_metrics.extend(pf_metrics)
+                if pf_markdown:
+                    text_parts.append(pf_markdown)
+                notes.extend(pf_notes)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "DailyBriefService: personal Feishu aggregation degraded user=%s hub=%s: %s",
+                    user_id,
+                    hub_agent_id,
+                    exc,
+                )
+                degraded = "飞书个人授权未完成或已过期，请重新扫码授权"
+                stable_metrics.append(BriefMetric(title="个人飞书 · 授权提醒", lines=[degraded]))
+                text_parts.append(f"## 个人飞书全场景\n{degraded}")
+
         brief_text = "\n\n".join(text_parts)
         presentation = None
         if want_presentation:

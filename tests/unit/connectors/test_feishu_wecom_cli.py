@@ -36,6 +36,18 @@ def test_validate_feishu_and_wecom_credentials() -> None:
     assert feishu["cli_config_key"]
     assert "api_key" not in feishu
 
+    # Valid pre-save cli_config_key is preserved; traversal keys are rejected.
+    presave = validate_create_credentials(
+        "feishu-cli",
+        {"app_secret": "sec", "app_id": "cli_xxx", "cli_config_key": "01JPRESAVEKEY123"},
+    )
+    assert presave["cli_config_key"] == "01JPRESAVEKEY123"
+    with pytest.raises(ValueError, match="invalid cli_config_key"):
+        validate_create_credentials(
+            "feishu-cli",
+            {"app_secret": "sec", "app_id": "cli_xxx", "cli_config_key": "../victim"},
+        )
+
     wecom = validate_create_credentials(
         "wecom-cli",
         {"bot_secret": "secret", "bot_id": "bot_xxx"},
