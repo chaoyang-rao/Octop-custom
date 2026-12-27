@@ -22,6 +22,7 @@ export interface ServerCardState {
   collapsed: boolean;
   oauthConfigured: boolean;
   oauthExpiresAt?: number;
+  persistentId: string;
 }
 
 export const PROBE_ON_SAVE_KEY = "octop.customMcp.probeOnSave";
@@ -130,6 +131,10 @@ export function serversToCards(servers: CustomMcpServers): ServerCardState[] {
     collapsed: true,
     oauthConfigured: spec.oauth?.configured === true,
     oauthExpiresAt: spec.oauth?.expires_at,
+    persistentId: String(
+      (spec as CustomMcpServerSpec & { persistent_id?: string })
+        .persistent_id ?? "",
+    ).trim(),
   }));
 }
 
@@ -156,6 +161,11 @@ export function cardsToServers(cards: ServerCardState[]): CustomMcpServers {
     }
     if (card.shared) {
       spec.shared = true;
+    }
+    const persistentId = card.persistentId.trim();
+    if (persistentId) {
+      (spec as CustomMcpServerSpec & { persistent_id?: string }).persistent_id =
+        persistentId;
     }
     if (card.transport === "streamable_http") {
       spec.url = card.url.trim();
@@ -208,6 +218,7 @@ export function mergeCustomMcpCards(
       ...card,
       key: prev.key,
       collapsed: prev.collapsed,
+      persistentId: prev.persistentId || card.persistentId,
     };
   });
 }
@@ -251,6 +262,7 @@ export function newCard(
     shared: false,
     collapsed: false,
     oauthConfigured: false,
+    persistentId: "",
   };
 }
 

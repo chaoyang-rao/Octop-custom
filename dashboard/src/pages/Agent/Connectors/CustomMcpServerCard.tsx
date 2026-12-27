@@ -217,7 +217,12 @@ export function CustomMcpServerCard({
             </label>
             <Input
               value={card.name}
-              onChange={(e) => onUpdate(card.key, { name: e.target.value })}
+              onChange={(e) =>
+                onUpdate(card.key, {
+                  name: e.target.value,
+                  persistentId: card.persistentId,
+                })
+              }
               placeholder={isHttp ? "http-server" : "stdio-server"}
             />
             <div className={styles.customMcpFieldHint}>

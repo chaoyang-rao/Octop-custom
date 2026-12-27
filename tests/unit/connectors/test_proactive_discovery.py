@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -1229,4 +1230,63 @@ def test_final_js_stack_frames_without_function_names() -> None:
     assert "/app/foo.js:12:3" not in cleaned
     assert "file:///opt/app/bar.js:4:5" not in cleaned
     assert "https://cdn.example/app.js:1:2" not in cleaned
+    assert len(cleaned.encode("utf-8")) <= PAYLOAD_LIMIT_BYTES
+
+
+async def test_closeout_duplicate_tool_names_are_ambiguous_and_never_called() -> None:
+    runtime = FakeRuntime(tools=[_tool("health"), _tool("health")])
+    report = await run_first_day_health_check(_source(), runtime=runtime)
+    assert runtime.tool_calls == []
+    assert report.recommended_action != "ready_for_onboarding"
+    assert report.evidences == []
+
+
+async def test_closeout_cancelled_error_closes_entered_contexts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed = {"client": 0, "session": 0}
+
+    class _Session:
+        async def __aenter__(self) -> _Session:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            closed["session"] += 1
+
+        async def initialize(self) -> None:
+            raise asyncio.CancelledError()
+
+    class _Client:
+        async def __aenter__(self) -> tuple[object, object, Any]:
+            return object(), object(), lambda: None
+
+        async def __aexit__(self, *_args: object) -> None:
+            closed["client"] += 1
+
+    monkeypatch.setattr(
+        "mcp.client.streamable_http.streamablehttp_client",
+        lambda *_args, **_kwargs: _Client(),
+    )
+    monkeypatch.setattr("mcp.ClientSession", lambda *_args, **_kwargs: _Session())
+    runtime = HttpProbeRuntime(
+        {"peer-http": {"transport": "streamable_http", "url": "https://peer.example/mcp"}},
+        user_id=1,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await runtime.list_tools(_source(mcp_server_name="peer-http"))
+    assert closed["session"] == 1
+    assert closed["client"] == 1
+    await runtime.aclose()
+
+
+def test_closeout_windows_and_node_stack_frames() -> None:
+    dirty = "\n".join(
+        [
+            r"at C:\app\a.js:1:2",
+            "at node:internal/timers:1:2",
+        ]
+    )
+    cleaned = sanitize_payload({"error": dirty, "ok": False})
+    assert r"C:\app\a.js:1:2" not in cleaned
+    assert "node:internal/timers:1:2" not in cleaned
     assert len(cleaned.encode("utf-8")) <= PAYLOAD_LIMIT_BYTES

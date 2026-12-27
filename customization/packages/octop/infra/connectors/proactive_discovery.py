@@ -810,7 +810,7 @@ class HttpProbeRuntime:
             )
             session = await stack.enter_async_context(ClientSession(read, write))
             await session.initialize()
-        except Exception:
+        except BaseException:
             await stack.aclose()
             raise
         self._sessions[key] = {
@@ -829,6 +829,7 @@ class HttpProbeRuntime:
                 session = await self._session(source, spec, reopen=True)
                 listed = await _list_tools(session)
         tools = [item for item in listed if isinstance(item, dict)]
+        _reject_duplicate_tool_names(tools)
         key = source.mcp_server_name or source.source_id
         held = self._sessions.get(key)
         if held is not None:
@@ -860,6 +861,17 @@ class HttpProbeRuntime:
     async def aclose(self) -> None:
         for key in list(self._sessions):
             await self._close_held(key)
+
+
+def _reject_duplicate_tool_names(tools: Sequence[Mapping[str, Any]]) -> None:
+    seen: set[str] = set()
+    for item in tools:
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        if name in seen:
+            raise ProbeRoundAborted("ambiguous duplicate tool names")
+        seen.add(name)
 
 
 async def _list_tools(session: Any) -> list[dict[str, Any]]:
@@ -972,12 +984,36 @@ async def run_first_day_health_check(
         return _blocked_report(
             source, action="auth_expired", summary=f"{source.display_name}：授权复核失败，未探测"
         )
+    except ProbeRoundAborted as exc:
+        source.trust_state = "candidate_unverified"
+        source.reason = sanitize_payload(str(exc) or "ambiguous duplicate tool names")
+        await _close_runtime(runtime)
+        return _blocked_report(
+            source,
+            action="candidate_manual_review",
+            summary=f"{source.display_name}：工具清单存在同名歧义，本轮体检中止",
+        )
     except Exception as exc:
         source.trust_state = "unavailable"
         source.reason = sanitize_payload(str(exc) or "tool listing failed")
         await _close_runtime(runtime)
         return _blocked_report(
             source, action="blocked", summary=f"{source.display_name}：工具清单不可用"
+        )
+    except BaseException:
+        await _close_runtime(runtime)
+        raise
+
+    try:
+        _reject_duplicate_tool_names(listed)
+    except ProbeRoundAborted as exc:
+        source.trust_state = "candidate_unverified"
+        source.reason = sanitize_payload(str(exc) or "ambiguous duplicate tool names")
+        await _close_runtime(runtime)
+        return _blocked_report(
+            source,
+            action="candidate_manual_review",
+            summary=f"{source.display_name}：工具清单存在同名歧义，本轮体检中止",
         )
 
     decisions = [decide_probe_tool(tool, entry_id=source.entry_id) for tool in listed]
@@ -1069,6 +1105,9 @@ async def run_first_day_health_check(
             action="candidate_manual_review",
             summary=f"{source.display_name}：会话绑定已变化，本轮体检中止",
         )
+    except BaseException:
+        await _close_runtime(runtime)
+        raise
 
     has_meta = any(item.watermark_status == "verified" for item in evidences)
     source.has_time_meta_support = has_meta if evidences else None
