@@ -153,3 +153,75 @@ def test_ensure_feishu_respects_default_as_user(
     )
     assert any(c[1:4] == ["config", "default-as", "user"] for c in calls)
     assert not any(c[1:4] == ["config", "default-as", "bot"] for c in calls)
+
+
+def test_start_and_complete_user_login_with_explicit_minimal_scopes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[list[str]] = []
+
+    def _fake_run(
+        argv: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        timeout_s: float = 30.0,
+        cwd: str | None = None,
+        stdin_text: str | None = None,
+    ) -> str:
+        del env, timeout_s, cwd, stdin_text
+        calls.append(list(argv))
+        if argv[1:3] == ["config", "init"]:
+            return "{}"
+        if argv[1:3] == ["config", "default-as"]:
+            return "ok"
+        if argv[1:3] == ["auth", "login"] and "--no-wait" in argv:
+            return json.dumps(
+                {
+                    "device_code": "MIN_DEV",
+                    "expires_in": 600,
+                    "verification_url": "https://accounts.feishu.cn/oauth/v1/device/verify?user_code=ABCD",
+                }
+            )
+        if argv[1:3] == ["auth", "login"] and "--device-code" in argv:
+            return json.dumps({"ok": True})
+        if argv[1:3] == ["auth", "status"]:
+            return json.dumps(
+                {
+                    "identity": "user",
+                    "identities": {
+                        "bot": {"available": True},
+                        "user": {"available": True, "tokenStatus": "valid"},
+                    },
+                }
+            )
+        raise AssertionError(f"unexpected call: {argv}")
+
+    monkeypatch.setattr(feishu_user_auth, "run_cli", _fake_run)
+    monkeypatch.setattr(feishu_creds, "run_cli", _fake_run)
+    monkeypatch.setattr(feishu_creds, "resolve_binary", lambda _n: fake_bin_path("lark-cli"))
+
+    started = feishu_user_auth.start_user_device_login(
+        config_dir=tmp_path,
+        app_id="cli_ab9bb766ef389bfa",
+        app_secret="sec",
+        scopes=list(feishu_user_auth.PERSONAL_FEISHU_MIN_SCOPES),
+    )
+    assert started["device_code"] == "MIN_DEV"
+    assert started["user_code"] == "ABCD"
+    login = next(c for c in calls if c[1:3] == ["auth", "login"] and "--no-wait" in c)
+    assert "--domain" not in login
+    assert "--scope" in login
+    requested_scopes = login[login.index("--scope") + 1].split()
+    assert requested_scopes == list(feishu_user_auth.PERSONAL_FEISHU_MIN_SCOPES)
+    assert "search:docs:read" not in requested_scopes
+
+    done = feishu_user_auth.complete_user_device_login(
+        config_dir=tmp_path,
+        app_id="cli_ab9bb766ef389bfa",
+        app_secret="sec",
+        device_code="MIN_DEV",
+        check_search_docs=False,
+    )
+    assert done["ok"] is True
+    assert done["warning"] is None
+    assert not any(c[1:3] == ["auth", "check"] for c in calls)

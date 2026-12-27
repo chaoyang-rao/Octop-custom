@@ -762,6 +762,7 @@ class ConnectorService:
         app_secret: str,
         cli_config_key: str | None = None,
         domains: list[str] | None = None,
+        scopes: list[str] | None = None,
     ) -> dict[str, Any]:
         """Begin OAuth device-code login (anonymous / pre-save credentials)."""
         app_id = str(app_id or "").strip()
@@ -776,6 +777,7 @@ class ConnectorService:
             app_id=app_id,
             app_secret=app_secret,
             domains=domains,
+            scopes=scopes,
         )
         return {**started, "cli_config_key": cli_key}
 
@@ -786,6 +788,7 @@ class ConnectorService:
         app_secret: str,
         device_code: str,
         cli_config_key: str,
+        check_search_docs: bool = True,
     ) -> dict[str, Any]:
         """Finish device-code login for pre-save credentials (no instance write)."""
         app_id = str(app_id or "").strip()
@@ -801,6 +804,7 @@ class ConnectorService:
             app_id=app_id,
             app_secret=app_secret,
             device_code=device_code,
+            check_search_docs=check_search_docs,
         )
         return {**result, "cli_config_key": cli_key, "default_as": "user"}
 
@@ -822,7 +826,12 @@ class ConnectorService:
         return inst, dict(self.decrypt(instance_id))
 
     async def start_feishu_user_auth_for_instance(
-        self, instance_id: str, user_id: int
+        self,
+        instance_id: str,
+        user_id: int,
+        *,
+        domains: list[str] | None = None,
+        scopes: list[str] | None = None,
     ) -> dict[str, Any]:
         """Start device login using App Secret stored on the instance."""
         _inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
@@ -838,12 +847,24 @@ class ConnectorService:
             creds["cli_config_key"] = instance_id
         cli_key = resolve_cli_config_key(creds)
         config_dir = self.feishu_cli_config_dir(cli_key)
+        effective_domains = domains
+        effective_scopes = scopes
+        if effective_domains is None and effective_scopes is None:
+            raw_scopes = creds.get("user_auth_scopes")
+            if isinstance(raw_scopes, list):
+                parsed = [str(item).strip() for item in raw_scopes if str(item).strip()]
+                if parsed:
+                    effective_scopes = parsed
+            raw_domains = creds.get("user_auth_domains")
+            if isinstance(raw_domains, list):
+                effective_domains = [str(item).strip() for item in raw_domains if str(item).strip()]
         started = await asyncio.to_thread(
             start_user_device_login,
             config_dir=config_dir,
             app_id=app_id,
             app_secret=app_secret,
-            domains=None,
+            domains=effective_domains,
+            scopes=effective_scopes,
         )
         return {**started, "cli_config_key": cli_key}
 
@@ -854,6 +875,7 @@ class ConnectorService:
         *,
         device_code: str,
         cli_config_key: str | None = None,
+        check_search_docs: bool | None = None,
     ) -> dict[str, Any]:
         """Finish device login and persist ``default_as=user`` on the instance."""
         _inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
@@ -873,12 +895,21 @@ class ConnectorService:
                 details={"reason": "incomplete Feishu user auth payload"},
             )
         config_dir = self.feishu_cli_config_dir(cli_key)
+        if check_search_docs is None:
+            raw_scopes = creds.get("user_auth_scopes")
+            if isinstance(raw_scopes, list) and raw_scopes:
+                should_check = "search:docs:read" in {str(s).strip() for s in raw_scopes}
+            else:
+                should_check = True
+        else:
+            should_check = bool(check_search_docs)
         result = await asyncio.to_thread(
             complete_user_device_login,
             config_dir=config_dir,
             app_id=app_id,
             app_secret=app_secret,
             device_code=device_code,
+            check_search_docs=should_check,
         )
         creds["default_as"] = "user"
         creds["cli_config_key"] = cli_key

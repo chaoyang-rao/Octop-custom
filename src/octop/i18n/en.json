@@ -790,7 +790,8 @@
     "call_deferred_tool": "Call on demand",
     "expert_tasks": "Expert task delegation",
     "team_overview": "Real-time team overview",
-    "search_department_meetings": "Search department meetings"
+    "search_department_meetings": "Search department meetings",
+    "query_personal_feishu": "Query personal Feishu data"
   },
   "plugins": {
     "arxiv_search": {

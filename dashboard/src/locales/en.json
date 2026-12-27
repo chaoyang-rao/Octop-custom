@@ -2825,7 +2825,8 @@
     "conversation_history": "Conversation history",
     "expert_tasks": "Expert task delegation",
     "team_overview": "Real-time team overview",
-    "search_department_meetings": "Search department meetings"
+    "search_department_meetings": "Search department meetings",
+    "query_personal_feishu": "Query personal Feishu data"
   },
   "toolSettings": {
     "title": "Tool settings",

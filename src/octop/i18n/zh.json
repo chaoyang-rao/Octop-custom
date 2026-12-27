@@ -790,7 +790,8 @@
     "call_deferred_tool": "按需调用",
     "expert_tasks": "专家任务调度",
     "team_overview": "实时快速概览",
-    "search_department_meetings": "检索部门会议知识"
+    "search_department_meetings": "检索部门会议知识",
+    "query_personal_feishu": "查询个人飞书信息"
   },
   "plugins": {
     "arxiv_search": {

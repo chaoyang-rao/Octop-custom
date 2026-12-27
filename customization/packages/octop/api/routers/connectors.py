@@ -159,6 +159,7 @@ class FeishuUserAuthStartBody(BaseModel):
     app_secret: str
     cli_config_key: str | None = None
     domains: list[str] | None = None
+    scopes: list[str] | None = None
 
 
 class FeishuUserAuthCompleteBody(BaseModel):
@@ -166,6 +167,7 @@ class FeishuUserAuthCompleteBody(BaseModel):
     app_secret: str
     device_code: str
     cli_config_key: str | None = None
+    check_search_docs: bool = True
 
 
 class AgentlyAuthResponse(BaseModel):
@@ -1289,6 +1291,7 @@ async def feishu_cli_user_auth_start(
             app_secret=body.app_secret,
             cli_config_key=body.cli_config_key,
             domains=body.domains,
+            scopes=body.scopes,
         )
     except ValueError as exc:
         raise OctopError(
@@ -1316,6 +1319,7 @@ async def feishu_cli_user_auth_complete(
             app_secret=body.app_secret,
             device_code=body.device_code,
             cli_config_key=body.cli_config_key or "",
+            check_search_docs=body.check_search_docs,
         )
     except ValueError as exc:
         raise OctopError(
@@ -1325,9 +1329,15 @@ async def feishu_cli_user_auth_complete(
         ) from exc
 
 
+class FeishuUserAuthInstanceStartBody(BaseModel):
+    domains: list[str] | None = None
+    scopes: list[str] | None = None
+
+
 class FeishuUserAuthInstanceCompleteBody(BaseModel):
     device_code: str
     cli_config_key: str | None = None
+    check_search_docs: bool | None = None
 
 
 @router.post(
@@ -1425,13 +1435,19 @@ async def agently_auth_refresh(
 )
 async def feishu_cli_user_auth_start_instance(
     instance_id: str,
+    body: FeishuUserAuthInstanceStartBody | None = None,
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     """Same as start, but App Secret is read from the stored instance."""
     svc = _connector_service(server)
     try:
-        return await svc.start_feishu_user_auth_for_instance(instance_id, user.id)
+        return await svc.start_feishu_user_auth_for_instance(
+            instance_id,
+            user.id,
+            domains=body.domains if body is not None else None,
+            scopes=body.scopes if body is not None else None,
+        )
     except ValueError as exc:
         raise OctopError(
             ErrorCode.CONNECTOR_INVALID_CREDENTIALS,
@@ -1457,6 +1473,7 @@ async def feishu_cli_user_auth_complete_instance(
             user.id,
             device_code=body.device_code,
             cli_config_key=body.cli_config_key,
+            check_search_docs=body.check_search_docs,
         )
     except ValueError as exc:
         raise OctopError(
