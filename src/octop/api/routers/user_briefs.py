@@ -6,6 +6,9 @@ Strictly isolated to the authenticated user (admins may optionally specify ``as_
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import inspect
+from collections.abc import Mapping
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -16,6 +19,7 @@ from octop.api.deps import current_user, get_server
 from octop.infra.briefs.card import BriefPresentation
 from octop.infra.briefs.extractor import UserBriefExtractor
 from octop.infra.briefs.normalize import normalize_question_template
+from octop.infra.briefs.proactive_card import VALID_PROACTIVE_FINDING_STATUSES
 from octop.infra.briefs.runner import (
     DailyBriefService,
     agent_can_host_brief_hub,
@@ -474,3 +478,132 @@ async def dry_run_brief(
         include_suggested_in_dry_run=payload.include_suggested,
     )
     return BriefDryRunResponse.model_validate(res, from_attributes=True)
+
+
+def _proactive_repo_for(server: Any) -> Any:
+    repo = getattr(server, "proactive_repo", None)
+    if repo is not None:
+        return repo
+    services = getattr(server, "services", None)
+    repos = getattr(services, "repos", None)
+    return getattr(repos, "proactive_repo", None)
+
+
+def _serialize_proactive_record(item: Any) -> dict[str, Any]:
+    if isinstance(item, Mapping):
+        return dict(item)
+    if dataclasses.is_dataclass(item) and not isinstance(item, type):
+        return dataclasses.asdict(item)
+    if hasattr(item, "model_dump") and callable(item.model_dump):
+        dumped = item.model_dump()
+        if isinstance(dumped, Mapping):
+            return dict(dumped)
+    return {k: v for k, v in vars(item).items() if not k.startswith("_")}
+
+
+async def _invoke_repo_method(
+    repo: Any, method_names: tuple[str, ...], **kwargs: Any
+) -> tuple[bool, Any]:
+    for name in method_names:
+        fn = getattr(repo, name, None)
+        if not callable(fn):
+            continue
+        sig = inspect.signature(fn)
+        params = sig.parameters
+        accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        call_kwargs = kwargs if accepts_varkw else {k: v for k, v in kwargs.items() if k in params}
+        res = fn(**call_kwargs)
+        if inspect.isawaitable(res):
+            res = await res
+        return True, res
+    return False, None
+
+
+@router.get(
+    "/briefs/proactive/findings",
+    summary="List proactive advisor findings for the current user",
+)
+async def list_proactive_findings(
+    status: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    uid = int(user.id)
+    if status is not None and status not in VALID_PROACTIVE_FINDING_STATUSES:
+        raise HTTPException(status_code=400, detail=f"invalid status: {status!r}")
+    repo = _proactive_repo_for(server)
+    if repo is None:
+        return {"user_id": uid, "available": False, "items": []}
+    found, raw_items = await _invoke_repo_method(
+        repo,
+        ("list_findings", "list_user_findings"),
+        user_id=uid,
+        status=status,
+        limit=limit,
+    )
+    if not found or not raw_items:
+        return {"user_id": uid, "available": found, "items": []}
+    items: list[dict[str, Any]] = []
+    for raw in raw_items:
+        rec = _serialize_proactive_record(raw)
+        if "user_id" in rec and rec["user_id"] is not None and int(rec["user_id"]) != uid:
+            continue
+        items.append(rec)
+    return {"user_id": uid, "available": True, "items": items[:limit]}
+
+
+@router.get(
+    "/briefs/proactive/rules",
+    summary="List proactive advisor mute/exclusion rules for the current user",
+)
+async def list_proactive_rules(
+    active_only: bool = Query(default=True),
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    uid = int(user.id)
+    repo = _proactive_repo_for(server)
+    if repo is None:
+        return {"user_id": uid, "available": False, "items": []}
+    found, raw_items = await _invoke_repo_method(
+        repo,
+        ("list_rules", "list_mute_rules"),
+        user_id=uid,
+        active_only=active_only,
+    )
+    if not found or not raw_items:
+        return {"user_id": uid, "available": found, "items": []}
+    items: list[dict[str, Any]] = []
+    for raw in raw_items:
+        rec = _serialize_proactive_record(raw)
+        if "user_id" in rec and rec["user_id"] is not None and int(rec["user_id"]) != uid:
+            continue
+        items.append(rec)
+    return {"user_id": uid, "available": True, "items": items}
+
+
+@router.delete(
+    "/briefs/proactive/rules/{rule_id}",
+    summary="Restore a muted category or excluded business source in one click",
+)
+async def delete_proactive_rule(
+    rule_id: str,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> dict[str, Any]:
+    uid = int(user.id)
+    repo = _proactive_repo_for(server)
+    if repo is None:
+        raise HTTPException(status_code=503, detail="proactive advisor service unavailable")
+    found, deleted = await _invoke_repo_method(
+        repo,
+        ("delete_rule", "restore_rule", "delete_mute_rule"),
+        user_id=uid,
+        rule_id=rule_id,
+    )
+    if not found:
+        raise HTTPException(status_code=503, detail="proactive advisor service unavailable")
+    if not deleted:
+        raise OctopError(ErrorCode.NOT_FOUND, "proactive rule not found")
+    return {"restored": True, "deleted": True, "rule_id": rule_id, "user_id": uid}

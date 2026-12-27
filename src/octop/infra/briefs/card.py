@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -13,6 +14,8 @@ from typing import Any, Literal
 
 from octop.i18n import tr
 from octop.infra.utils.locale import Locale
+
+logger = logging.getLogger(__name__)
 
 SectionKind = Literal["anomaly", "stable"]
 SECTION_HEADINGS: dict[str, SectionKind] = {
@@ -368,7 +371,12 @@ def _metric_content(metric: BriefMetric, kind: SectionKind) -> str:
 
 
 def build_brief_card(
-    brief: BriefPresentation, *, biz_date: str, has_anomaly: bool, locale: Locale = "zh"
+    brief: BriefPresentation,
+    *,
+    biz_date: str,
+    has_anomaly: bool,
+    locale: Locale = "zh",
+    proactive_findings: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a Feishu card bounded by the UTF-8 size of its serialized payload."""
     has_anomaly = bool(_counts(brief)[0])
@@ -421,14 +429,39 @@ def build_brief_card(
                 if not fits():
                     block["text"]["content"] = previous
                     return card
+    if proactive_findings is not None:
+        try:
+            if proactive_findings:
+                from octop.infra.briefs.proactive_card import build_brief_proactive_elements
+
+                proactive_block = build_brief_proactive_elements(proactive_findings, locale=locale)
+                if proactive_block:
+                    prefix = [{"tag": "hr"}] if (overview or brief.sections) else []
+                    insert([*prefix, *proactive_block])
+        except Exception:
+            logger.warning(
+                "Failed to render proactive findings in daily brief; degrading to base brief",
+                exc_info=True,
+            )
     elements.pop()
     return card
 
 
 def render_brief_fallback(
-    brief: BriefPresentation, *, biz_date: str, has_anomaly: bool, locale: Locale = "zh"
+    brief: BriefPresentation,
+    *,
+    biz_date: str,
+    has_anomaly: bool,
+    locale: Locale = "zh",
+    proactive_findings: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
-    card = build_brief_card(brief, biz_date=biz_date, has_anomaly=has_anomaly, locale=locale)
+    card = build_brief_card(
+        brief,
+        biz_date=biz_date,
+        has_anomaly=has_anomaly,
+        locale=locale,
+        proactive_findings=proactive_findings,
+    )
     header = card["header"]
     blocks = [f"{header['title']['content']}\n{header['subtitle']['content']}"]
     for element in card["elements"]:
