@@ -9,13 +9,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import html
+import inspect
 import json
 import logging
+import queue
 import re
 import threading
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
@@ -54,6 +57,23 @@ _TOKEN_REFRESH_INTERVAL = 5400
 
 # Feishu card callbacks must ACK within 3s; keep DB work off the WS thread.
 _BRIEF_CARD_ACTION_FALLBACK_WAIT_SECONDS = 0.5
+
+PROACTIVE_CARD_ACTION_KIND = "proactive_card_action"
+PROACTIVE_CARD_ACTIONS = frozenset(
+    {
+        "proactive_expand",
+        "proactive_done",
+        "proactive_mute_category",
+        "proactive_mute_source",
+        "proactive_accept_source",
+    }
+)
+_PROACTIVE_TERMINAL_STATUSES = frozenset(
+    {"done", "muted_category", "muted_source", "dismissed", "accepted", "accepted_source"}
+)
+_PROACTIVE_SKIP_STATES = frozenset({"invalid", "stale", "repeated", "rejected"})
+_PROACTIVE_CARD_MAX_WORKERS = 4
+_PROACTIVE_CARD_QUEUE_MAXSIZE = 64
 
 # WebSocket health: detect dead threads / stuck reconnects and hard-restart.
 _WS_WATCHDOG_INTERVAL = 30.0
@@ -144,6 +164,21 @@ class FeishuChannel(BaseChannel):
             SharedMeetings(self, shared_meeting_options) if shared_meeting_options else None
         )
         self._card_action_handler: Any = None
+        self._proactive_card_handler: Any = None
+        self._proactive_card_lock = threading.Lock()
+        self._proactive_generation = 0
+        self._proactive_workers_stop = threading.Event()
+        self._proactive_card_queue: queue.Queue[Any] = queue.Queue(
+            maxsize=_PROACTIVE_CARD_QUEUE_MAXSIZE
+        )
+        self._proactive_card_workers: list[threading.Thread] = []
+        self._seen_proactive_events: OrderedDict[str, float] = OrderedDict()
+        self._proactive_card_contexts: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._proactive_msg_state: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._proactive_pending_patches: dict[str, tuple[tuple[int, int, int], dict[str, Any]]] = {}
+        self._proactive_patching_msgs: dict[str, object] = {}
+        self._async_patch_pending: dict[str, tuple[dict[str, Any], int | None]] = {}
+        self._async_patch_tasks: dict[str, asyncio.Task[None]] = {}
 
     # =========================================================================
     # Lifecycle
@@ -153,6 +188,7 @@ class FeishuChannel(BaseChannel):
         """Start the Feishu channel: refresh token and connect WebSocket."""
         self._running = True
         self._main_loop = asyncio.get_running_loop()
+        self._ensure_proactive_card_workers()
         await self._refresh_token()
         await self._ensure_bot_open_id()
         await self._start_ws_client()
@@ -165,6 +201,14 @@ class FeishuChannel(BaseChannel):
     async def stop(self) -> None:
         """Stop the Feishu channel: disconnect and cleanup."""
         self._running = False
+        self._stop_proactive_card_workers()
+        self._async_patch_pending.clear()
+        patch_tasks = list(self._async_patch_tasks.values())
+        self._async_patch_tasks.clear()
+        for task in patch_tasks:
+            task.cancel()
+        if patch_tasks:
+            await asyncio.gather(*patch_tasks, return_exceptions=True)
         await self._cancel_watchdog()
         await self._stop_ws_client(force=True)
         tasks = list(self._meeting_invite_tasks)
@@ -1262,6 +1306,43 @@ class FeishuChannel(BaseChannel):
         """Register a host callback for non-meeting Feishu card buttons."""
         self._card_action_handler = handler
 
+    def bind_proactive_card_handler(self, handler: Any) -> None:
+        """Register a host callback for Phase 3 proactive advisor card buttons."""
+        self._proactive_card_handler = handler
+
+    def register_proactive_card_context(
+        self,
+        *,
+        action_ids: Iterable[str] = (),
+        finding_id: str = "",
+        open_message_id: str,
+        owner_ids: Iterable[str],
+        channel_id: str | None = None,
+    ) -> None:
+        """Optionally cache sent card ownership/message context for instant guard checks."""
+        clean_msg = str(open_message_id or "").strip()
+        clean_owners = frozenset(str(o).strip() for o in owner_ids if str(o).strip())
+        clean_channel = str(channel_id or self.channel_id or "").strip()
+        if not clean_msg or not clean_owners:
+            return
+        ctx = {
+            "open_message_id": clean_msg,
+            "owner_ids": clean_owners,
+            "channel_id": clean_channel,
+        }
+        keys = [str(aid).strip() for aid in action_ids if str(aid).strip()]
+        clean_fid = str(finding_id or "").strip()
+        if clean_fid:
+            keys.append(f"finding:{clean_fid}")
+        if not keys:
+            return
+        with self._proactive_card_lock:
+            for key in keys:
+                self._proactive_card_contexts[key] = ctx
+                self._proactive_card_contexts.move_to_end(key)
+            while len(self._proactive_card_contexts) > _DEDUP_MAX_SIZE:
+                self._proactive_card_contexts.popitem(last=False)
+
     def _on_card_action_trigger(self, data: Any) -> Any:
         from lark_oapi.event.callback.model.p2_card_action_trigger import (
             P2CardActionTriggerResponse,
@@ -1273,12 +1354,338 @@ class FeishuChannel(BaseChannel):
         event = getattr(data, "event", None)
         action = getattr(event, "action", None)
         value = getattr(action, "value", None)
-        action_name = value.get("action") if isinstance(value, dict) else None
-        if action_name in {"brief_sub_confirm", "brief_sub_dismiss"}:
-            return self._brief_subscription_card_response(
-                data, value if isinstance(value, dict) else {}
-            )
+        if isinstance(value, dict):
+            action_name = value.get("action")
+            if (
+                value.get("kind") == PROACTIVE_CARD_ACTION_KIND
+                or action_name in PROACTIVE_CARD_ACTIONS
+            ):
+                return self._proactive_card_action_response(data, value)
+            if action_name in {"brief_sub_confirm", "brief_sub_dismiss"}:
+                return self._brief_subscription_card_response(data, value)
         return self._shared_meeting_card_response(data)
+
+    def _proactive_card_action_response(self, data: Any, value: dict[str, Any]) -> dict[str, Any]:
+        handler = self._proactive_card_handler
+        invalid = {"toast": {"type": "error", "content": "无法处理该操作，请稍后重试"}}
+        if not callable(handler) or not self._running:
+            return invalid
+        header = getattr(data, "header", None)
+        event_app = getattr(header, "app_id", "") or self._config.app_id
+        if event_app != self._config.app_id:
+            return invalid
+        event = getattr(data, "event", None)
+        action_obj = getattr(event, "action", None)
+        action_tag = str(getattr(action_obj, "tag", "") or "").strip()
+        if action_tag and action_tag != "button":
+            return invalid
+        kind = value.get("kind")
+        action_name = value.get("action")
+        raw_action_id = value.get("action_id")
+        raw_finding_id = value.get("finding_id")
+        raw_version = value.get("card_version", 1)
+        if (
+            kind != PROACTIVE_CARD_ACTION_KIND
+            or not isinstance(action_name, str)
+            or action_name not in PROACTIVE_CARD_ACTIONS
+            or not isinstance(raw_action_id, str)
+            or not isinstance(raw_finding_id, str)
+            or isinstance(raw_version, bool)
+            or not isinstance(raw_version, int)
+            or raw_version < 1
+        ):
+            return invalid
+        action_id = raw_action_id.strip()
+        finding_id = raw_finding_id.strip()
+        if not (1 <= len(action_id) <= 128) or not (1 <= len(finding_id) <= 128):
+            return invalid
+
+        operator = getattr(event, "operator", None)
+        operator_union_id = str(getattr(operator, "union_id", "") or "").strip()
+        operator_open_id = str(getattr(operator, "open_id", "") or "").strip()
+        operator_tenant_key = str(getattr(operator, "tenant_key", "") or "").strip()
+        operator_ids = {oid for oid in (operator_union_id, operator_open_id) if oid}
+        open_message_id = self._card_open_message_id(data)
+        channel_id = str(getattr(self, "channel_id", "") or "").strip()
+        if not operator_ids or not open_message_id or not channel_id:
+            return invalid
+        claimed_channel = value.get("channel_id")
+        if claimed_channel is not None and str(claimed_channel).strip() != channel_id:
+            return {"toast": {"type": "error", "content": "操作与当前消息不匹配"}}
+
+        event_id = str(getattr(header, "event_id", "") or "").strip()
+        with self._proactive_card_lock:
+            ctx = self._proactive_card_contexts.get(action_id) or (
+                self._proactive_card_contexts.get(f"finding:{finding_id}")
+            )
+            if ctx is not None:
+                if ctx["channel_id"] and ctx["channel_id"] != channel_id:
+                    return {"toast": {"type": "error", "content": "操作与当前消息不匹配"}}
+                if ctx["open_message_id"] and ctx["open_message_id"] != open_message_id:
+                    return {"toast": {"type": "error", "content": "操作与当前消息不匹配"}}
+                if ctx["owner_ids"] and not (ctx["owner_ids"] & operator_ids):
+                    return {"toast": {"type": "error", "content": "只能由本人操作这张卡片"}}
+
+        payload: dict[str, Any] = {
+            "kind": PROACTIVE_CARD_ACTION_KIND,
+            "action": action_name,
+            "action_id": action_id,
+            "finding_id": finding_id,
+            "card_version": raw_version,
+            "operator_union_id": operator_union_id,
+            "operator_open_id": operator_open_id,
+            "operator_tenant_key": operator_tenant_key,
+            "open_message_id": open_message_id,
+            "channel_id": channel_id,
+            "event_id": event_id,
+        }
+        return self._run_proactive_card_handler(handler, payload, open_message_id, invalid)
+
+    def _proactive_worker_loop(
+        self, work_queue: queue.Queue[Any], stop_event: threading.Event
+    ) -> None:
+        while not stop_event.is_set():
+            task = work_queue.get()
+            if stop_event.is_set() or task is None:
+                return
+            try:
+                task()
+            except Exception:
+                logger.exception("Feishu proactive card worker task failed")
+
+    def _ensure_proactive_card_workers(self) -> None:
+        with self._proactive_card_lock:
+            if self._proactive_workers_stop.is_set():
+                self._proactive_workers_stop = threading.Event()
+            stop_event = self._proactive_workers_stop
+            work_queue = self._proactive_card_queue
+            alive = [t for t in self._proactive_card_workers if t.is_alive()]
+            while len(alive) < _PROACTIVE_CARD_MAX_WORKERS:
+                idx = len(alive) + 1
+                worker = threading.Thread(
+                    target=self._proactive_worker_loop,
+                    args=(work_queue, stop_event),
+                    name=f"feishu-proactive-card-{idx}",
+                    daemon=True,
+                )
+                worker.start()
+                alive.append(worker)
+            self._proactive_card_workers = alive
+
+    def _stop_proactive_card_workers(self) -> None:
+        with self._proactive_card_lock:
+            self._proactive_generation += 1
+            stop_event = self._proactive_workers_stop
+            stop_event.set()
+            workers = self._proactive_card_workers
+            self._proactive_card_workers = []
+            work_queue = self._proactive_card_queue
+            while True:
+                try:
+                    work_queue.get_nowait()
+                except queue.Empty:
+                    break
+            for _ in range(len(workers)):
+                with contextlib.suppress(queue.Full):
+                    work_queue.put_nowait(None)
+            self._proactive_pending_patches.clear()
+            self._proactive_patching_msgs.clear()
+            self._proactive_card_queue = queue.Queue(maxsize=_PROACTIVE_CARD_QUEUE_MAXSIZE)
+            self._proactive_workers_stop = threading.Event()
+
+    def _proactive_generation_active(
+        self,
+        generation: int | None,
+        stop_event: threading.Event | None = None,
+    ) -> bool:
+        if not self._running:
+            return False
+        if stop_event is not None and stop_event.is_set():
+            return False
+        return generation is None or generation == self._proactive_generation
+
+    def _apply_proactive_patch_result(
+        self,
+        *,
+        open_message_id: str,
+        action_name: str,
+        seq: int,
+        result: dict[str, Any],
+        generation: int | None = None,
+        stop_event: threading.Event | None = None,
+    ) -> None:
+        """Atomically gate by server state/revision and enqueue/coalesce per message_id."""
+        toast = result.get("toast")
+        if isinstance(toast, dict) and toast.get("type") == "error":
+            return
+        if (
+            result.get("rejected") is True
+            or result.get("ok") is False
+            or bool(result.get("repeated"))
+            or result.get("stale") is True
+            or result.get("noop") is True
+            or result.get("unchanged") is True
+            or result.get("should_patch") is False
+            or result.get("apply_patch") is False
+        ):
+            return
+        for key in ("state", "outcome", "status"):
+            val = str(result.get(key) or "").strip().lower()
+            if val in _PROACTIVE_SKIP_STATES:
+                return
+
+        card_wrap = result.get("card")
+        card: dict[str, Any] | None = None
+        if isinstance(card_wrap, dict):
+            raw_data = card_wrap.get("data")
+            if isinstance(raw_data, dict):
+                card = raw_data
+            elif "header" in card_wrap or "elements" in card_wrap:
+                card = card_wrap
+        if not isinstance(card, dict):
+            return
+
+        rev: int | None = None
+        for key in ("revision", "card_revision", "state_version"):
+            raw_rev = result.get(key)
+            if isinstance(raw_rev, int) and not isinstance(raw_rev, bool):
+                rev = raw_rev
+                break
+        status = str(result.get("status") or "").strip().lower()
+        is_terminal = (status in _PROACTIVE_TERMINAL_STATUSES) or (
+            not status and action_name != "proactive_expand"
+        )
+
+        patch_card = dict(card)
+        cfg = dict(patch_card.get("config") or {})
+        cfg.setdefault("wide_screen_mode", True)
+        cfg["update_multi"] = True
+        cfg["enable_forward"] = False
+        patch_card["config"] = cfg
+        rank_key = (1, rev, seq) if rev is not None else (0, 0, seq)
+
+        drain_owner: object | None = None
+        with self._proactive_card_lock:
+            if not self._proactive_generation_active(generation, stop_event):
+                return
+            state = self._proactive_msg_state.get(open_message_id)
+            if state is None:
+                state = {"next_seq": seq, "applied_seq": 0, "applied_rev": None, "terminal": False}
+                self._proactive_msg_state[open_message_id] = state
+            applied_rev = state["applied_rev"]
+            applied_seq = int(state["applied_seq"])
+            applied_terminal = bool(state["terminal"])
+            if rev is not None:
+                if applied_rev is not None and rev <= int(applied_rev):
+                    return
+                if applied_terminal and not is_terminal and applied_rev is None:
+                    return
+                state["applied_rev"] = rev
+                state["applied_seq"] = max(applied_seq, seq)
+            else:
+                if applied_terminal and not is_terminal:
+                    return
+                if seq <= applied_seq:
+                    return
+                state["applied_seq"] = seq
+            if is_terminal:
+                state["terminal"] = True
+            self._proactive_msg_state.move_to_end(open_message_id)
+
+            existing = self._proactive_pending_patches.get(open_message_id)
+            if existing is None or rank_key > existing[0]:
+                self._proactive_pending_patches[open_message_id] = (rank_key, patch_card)
+            if open_message_id not in self._proactive_patching_msgs:
+                drain_owner = object()
+                self._proactive_patching_msgs[open_message_id] = drain_owner
+
+        if drain_owner is None:
+            return
+        try:
+            while True:
+                with self._proactive_card_lock:
+                    if self._proactive_patching_msgs.get(open_message_id) is not drain_owner:
+                        return
+                    if not self._proactive_generation_active(generation, stop_event):
+                        self._proactive_patching_msgs.pop(open_message_id, None)
+                        return
+                    queued = self._proactive_pending_patches.pop(open_message_id, None)
+                    if queued is None:
+                        self._proactive_patching_msgs.pop(open_message_id, None)
+                        return
+                    _, next_card = queued
+                self._schedule_interactive_card_patch(
+                    open_message_id, next_card, generation=generation
+                )
+        finally:
+            with self._proactive_card_lock:
+                if self._proactive_patching_msgs.get(open_message_id) is drain_owner:
+                    self._proactive_patching_msgs.pop(open_message_id, None)
+
+    def _run_proactive_card_handler(
+        self,
+        handler: Any,
+        payload: dict[str, Any],
+        open_message_id: str,
+        invalid: dict[str, Any],
+    ) -> dict[str, Any]:
+        self._ensure_proactive_card_workers()
+        action_name = str(payload.get("action") or "")
+        event_id = str(payload.get("event_id") or "").strip()
+
+        with self._proactive_card_lock:
+            if event_id and event_id in self._seen_proactive_events:
+                return {"toast": {"type": "info", "content": "该操作已处理"}}
+            generation = self._proactive_generation
+            stop_event = self._proactive_workers_stop
+            state = self._proactive_msg_state.get(open_message_id)
+            if state is None:
+                state = {"next_seq": 0, "applied_seq": 0, "applied_rev": None, "terminal": False}
+                self._proactive_msg_state[open_message_id] = state
+                while len(self._proactive_msg_state) > _DEDUP_MAX_SIZE:
+                    self._proactive_msg_state.popitem(last=False)
+            else:
+                self._proactive_msg_state.move_to_end(open_message_id)
+            seq = int(state["next_seq"]) + 1
+
+            def _execute() -> None:
+                try:
+                    result = handler(payload)
+                    if inspect.isawaitable(result):
+
+                        async def _await(awaitable: Any) -> Any:
+                            return await awaitable
+
+                        coro = _await(result)
+                        loop = self._main_loop
+                        if loop is not None and loop.is_running():
+                            result = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=15)
+                        else:
+                            result = asyncio.run(coro)
+                except Exception:
+                    logger.exception("Feishu proactive card action handler failed")
+                    return
+                if not isinstance(result, dict):
+                    return
+                self._apply_proactive_patch_result(
+                    open_message_id=open_message_id,
+                    action_name=action_name,
+                    seq=seq,
+                    result=result,
+                    generation=generation,
+                    stop_event=stop_event,
+                )
+
+            try:
+                self._proactive_card_queue.put_nowait(_execute)
+            except queue.Full:
+                return {"toast": {"type": "info", "content": "当前操作较多，请稍后重试"}}
+            state["next_seq"] = seq
+            if event_id:
+                self._seen_proactive_events[event_id] = time.time()
+                while len(self._seen_proactive_events) > _DEDUP_MAX_SIZE:
+                    self._seen_proactive_events.popitem(last=False)
+        return {"toast": {"type": "info", "content": "处理中，请稍候…"}}
 
     def _brief_subscription_card_response(self, data: Any, value: dict[str, Any]) -> dict[str, Any]:
         handler = self._card_action_handler
@@ -1359,15 +1766,62 @@ class FeishuChannel(BaseChannel):
         threading.Thread(target=_after_ack, name="feishu-brief-card-patch", daemon=True).start()
         return processing
 
-    def _schedule_interactive_card_patch(self, message_id: str, card: dict[str, Any]) -> None:
+    def _schedule_interactive_card_patch(
+        self,
+        message_id: str,
+        card: dict[str, Any],
+        generation: int | None = None,
+    ) -> None:
+        if not self._proactive_generation_active(generation):
+            return
         loop = self._main_loop
         if loop is not None and loop.is_running():
-            asyncio.run_coroutine_threadsafe(self._patch_interactive_card(message_id, card), loop)
+            loop.call_soon_threadsafe(self._queue_async_card_patch, message_id, card, generation)
             return
         logger.debug("Feishu: main loop not available, skipping card patch")
 
-    async def _patch_interactive_card(self, message_id: str, card: dict[str, Any]) -> None:
+    def _queue_async_card_patch(
+        self,
+        message_id: str,
+        card: dict[str, Any],
+        generation: int | None = None,
+    ) -> None:
+        if not self._proactive_generation_active(generation):
+            return
+        self._async_patch_pending[message_id] = (card, generation)
+        task = self._async_patch_tasks.get(message_id)
+        if task is None or task.done():
+            self._async_patch_tasks[message_id] = asyncio.create_task(
+                self._drain_async_card_patches(message_id),
+                name=f"feishu-card-patch-{message_id[:16]}",
+            )
+
+    async def _drain_async_card_patches(self, message_id: str) -> None:
+        try:
+            while True:
+                queued = self._async_patch_pending.pop(message_id, None)
+                if queued is None:
+                    return
+                next_card, generation = queued
+                if not self._proactive_generation_active(generation):
+                    continue
+                await self._patch_interactive_card(message_id, next_card, generation=generation)
+        finally:
+            if self._async_patch_tasks.get(message_id) is asyncio.current_task():
+                self._async_patch_tasks.pop(message_id, None)
+            if message_id in self._async_patch_pending:
+                pending_card, pending_generation = self._async_patch_pending.pop(message_id)
+                self._queue_async_card_patch(message_id, pending_card, pending_generation)
+
+    async def _patch_interactive_card(
+        self,
+        message_id: str,
+        card: dict[str, Any],
+        generation: int | None = None,
+    ) -> None:
         """Update an existing interactive card after a delayed brief-button action."""
+        if not self._proactive_generation_active(generation):
+            return
         try:
             token = await self._refresh_token()
             headers = {
@@ -1377,6 +1831,8 @@ class FeishuChannel(BaseChannel):
             url = f"{_API_BASE}/im/v1/messages/{quote(message_id, safe='')}"
             payload = {"content": json.dumps(card, ensure_ascii=False)}
             http = await self._ensure_http()
+            if not self._proactive_generation_active(generation):
+                return
             async with http.patch(url, headers=headers, json=payload) as resp:
                 data = await resp.json()
             if data.get("code") != 0:

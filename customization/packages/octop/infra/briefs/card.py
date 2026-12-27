@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -13,6 +14,8 @@ from typing import Any, Literal
 
 from octop.i18n import tr
 from octop.infra.utils.locale import Locale
+
+logger = logging.getLogger(__name__)
 
 SectionKind = Literal["anomaly", "stable"]
 SECTION_HEADINGS: dict[str, SectionKind] = {
@@ -368,7 +371,12 @@ def _metric_content(metric: BriefMetric, kind: SectionKind) -> str:
 
 
 def build_brief_card(
-    brief: BriefPresentation, *, biz_date: str, has_anomaly: bool, locale: Locale = "zh"
+    brief: BriefPresentation,
+    *,
+    biz_date: str,
+    has_anomaly: bool,
+    locale: Locale = "zh",
+    proactive_findings: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a Feishu card bounded by the UTF-8 size of its serialized payload."""
     has_anomaly = bool(_counts(brief)[0])
@@ -389,16 +397,17 @@ def build_brief_card(
         "elements": elements,
     }
 
-    def fits() -> bool:
-        return len(json.dumps(card, ensure_ascii=False).encode("utf-8")) <= CARD_MAX_BYTES
+    def fits(candidate: dict[str, Any] | None = None) -> bool:
+        target = card if candidate is None else candidate
+        return len(json.dumps(target, ensure_ascii=False).encode("utf-8")) <= CARD_MAX_BYTES
 
     def insert(block: list[dict[str, Any]]) -> bool:
         offset = len(elements) - len(footer) - 1
+        candidate_elements = [*elements[:offset], *block, *elements[offset:]]
+        if not fits({**card, "elements": candidate_elements}):
+            return False
         elements[offset:offset] = block
-        if fits():
-            return True
-        del elements[offset : offset + len(block)]
-        return False
+        return True
 
     overview = _overview(brief, locale)
     if overview and not insert([_rich_text(overview)]):
@@ -422,13 +431,53 @@ def build_brief_card(
                     block["text"]["content"] = previous
                     return card
     elements.pop()
+    if proactive_findings is not None:
+        try:
+            if proactive_findings:
+                from octop.infra.briefs.proactive_card import (
+                    PROACTIVE_CARD_MAX_BYTES,
+                    build_brief_proactive_elements,
+                )
+
+                proactive_block = build_brief_proactive_elements(proactive_findings, locale=locale)
+                if proactive_block:
+                    prefix = [{"tag": "hr"}] if (overview or brief.sections) else []
+                    offset = len(elements) - len(footer)
+                    candidate = {
+                        **card,
+                        "elements": [
+                            *elements[:offset],
+                            *prefix,
+                            *proactive_block,
+                            *elements[offset:],
+                        ],
+                    }
+                    encoded = json.dumps(candidate, ensure_ascii=False).encode("utf-8")
+                    if len(encoded) <= PROACTIVE_CARD_MAX_BYTES:
+                        card = candidate
+        except Exception:
+            logger.warning(
+                "Failed to render proactive findings in daily brief; degrading to base brief",
+                exc_info=True,
+            )
     return card
 
 
 def render_brief_fallback(
-    brief: BriefPresentation, *, biz_date: str, has_anomaly: bool, locale: Locale = "zh"
+    brief: BriefPresentation,
+    *,
+    biz_date: str,
+    has_anomaly: bool,
+    locale: Locale = "zh",
+    proactive_findings: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
-    card = build_brief_card(brief, biz_date=biz_date, has_anomaly=has_anomaly, locale=locale)
+    card = build_brief_card(
+        brief,
+        biz_date=biz_date,
+        has_anomaly=has_anomaly,
+        locale=locale,
+        proactive_findings=proactive_findings,
+    )
     header = card["header"]
     blocks = [f"{header['title']['content']}\n{header['subtitle']['content']}"]
     for element in card["elements"]:
