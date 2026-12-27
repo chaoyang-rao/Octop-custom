@@ -397,18 +397,50 @@ def _isolated_feishu_config_dir(cli_key: str) -> Path | None:
     return target
 
 
+_PARTICIPANT_KEYS = (
+    "participants",
+    "participant_list",
+    "participant_ids",
+    "attendees",
+    "user_ids",
+    "members",
+)
+
+
+def _has_explicit_participants_field(record: Mapping[str, Any]) -> bool:
+    return any(key in record for key in _PARTICIPANT_KEYS)
+
+
+def _is_vc_search_record(record: Mapping[str, Any]) -> bool:
+    """Detect real ``lark-cli vc +search`` items (``id`` + ``display_info``/``meta_data``)."""
+    return isinstance(record.get("display_info"), Mapping) or isinstance(
+        record.get("meta_data"), Mapping
+    )
+
+
 def verify_attended_meetings(
     records: Iterable[Mapping[str, Any]],
     *,
     my_open_id: str,
     my_identity_ids: Iterable[str] | None = None,
+    server_filtered_participant_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Fail-close filter: keep only meetings with explicit participant evidence for the user."""
+    """Fail-close filter aligned with real ``lark-cli vc +search`` output.
+
+    - Requires non-empty authenticated user identity (``my_open_id`` / ``my_identity_ids``).
+    - When a record carries an explicit participants field, requires our identity inside it
+      (empty list or other-only participants are strictly excluded).
+    - When a record is a real ``lark-cli vc +search`` payload (``id`` + ``display_info``/
+      ``meta_data``, which omits ``participants``), accepts it ONLY if the request passed
+      ``--participant-ids <my_open_id>`` for this exact authenticated user.
+    """
     my_ids = {
         val for raw in (my_open_id, *(my_identity_ids or ())) if (val := str(raw or "").strip())
     }
     if not my_ids:
         return []
+    filtered_me = str(server_filtered_participant_id or "").strip()
+    server_filter_verified = bool(filtered_me and filtered_me in my_ids)
     verified: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for record in records:
@@ -417,9 +449,11 @@ def verify_attended_meetings(
             continue
         if record.get("attended") is False or record.get("participation_verified") is False:
             continue
-        participants = _extract_participant_ids(record)
-        # Fail-close: records lacking explicit participants or missing our open_id/union_id are dropped.
-        if not participants or participants.isdisjoint(my_ids):
+        if _has_explicit_participants_field(record):
+            participants = _extract_participant_ids(record)
+            if not participants or participants.isdisjoint(my_ids):
+                continue
+        elif not (server_filter_verified and _is_vc_search_record(record)):
             continue
         seen_ids.add(meeting_id)
         verified.append(dict(record))
@@ -959,7 +993,10 @@ class PersonalFeishuCollector:
         vc_payload = await self._run_cli_json(binary, env, vc_args)
         raw_meetings = _extract_list(vc_payload, "meeting_list", "meetings", "items")
         verified = verify_attended_meetings(
-            raw_meetings, my_open_id=my_open_id, my_identity_ids=my_identity_ids
+            raw_meetings,
+            my_open_id=my_open_id,
+            my_identity_ids=my_identity_ids,
+            server_filtered_participant_id=my_open_id,
         )
         if not verified:
             return [], f"近 {lookback_hours}h 无已核实参会记录"
@@ -970,15 +1007,30 @@ class PersonalFeishuCollector:
         token_by_meeting: dict[str, str] = {}
         note_by_meeting: dict[str, str] = {}
         for rec in verified:
+            raw_di = rec.get("display_info")
+            display_info: Mapping[str, Any] = raw_di if isinstance(raw_di, Mapping) else {}
+            raw_md = rec.get("meta_data")
+            meta_data: Mapping[str, Any] = raw_md if isinstance(raw_md, Mapping) else {}
             mid = str(rec.get("meeting_id") or rec.get("id") or "").strip()
             verified_by_id[mid] = rec
-            mno = str(rec.get("meeting_no") or "").strip()
+            mno = str(
+                rec.get("meeting_no")
+                or meta_data.get("meeting_no")
+                or display_info.get("meeting_no")
+                or ""
+            ).strip()
             if mno:
                 verified_by_no[mno] = mid
-            tok = str(rec.get("minute_token") or rec.get("minutes_token") or "").strip()
+            tok = str(
+                rec.get("minute_token")
+                or rec.get("minutes_token")
+                or meta_data.get("minute_token")
+                or meta_data.get("minutes_token")
+                or ""
+            ).strip()
             if tok:
                 token_by_meeting[mid] = tok
-            nid = str(rec.get("note_id") or "").strip()
+            nid = str(rec.get("note_id") or meta_data.get("note_id") or "").strip()
             if nid:
                 note_by_meeting[mid] = nid
 
@@ -1051,10 +1103,30 @@ class PersonalFeishuCollector:
         digests: list[MeetingDigestItem] = []
         skipped_minutes = 0
         for mid, rec in verified_by_id.items():
+            raw_di = rec.get("display_info")
+            display_info = raw_di if isinstance(raw_di, Mapping) else {}
+            raw_md = rec.get("meta_data")
+            meta_data = raw_md if isinstance(raw_md, Mapping) else {}
             title = sanitize_personal_text(
-                str(rec.get("topic") or rec.get("title") or f"会议 {mid[-6:]}"), max_len=44
+                str(
+                    rec.get("topic")
+                    or rec.get("title")
+                    or display_info.get("topic")
+                    or display_info.get("title")
+                    or meta_data.get("topic")
+                    or meta_data.get("title")
+                    or f"会议 {mid[-6:]}"
+                ),
+                max_len=44,
             )
-            st_dt = _parse_timestamp(rec.get("start_time") or rec.get("create_time"), tz)
+            st_dt = _parse_timestamp(
+                rec.get("start_time")
+                or rec.get("create_time")
+                or display_info.get("start_time")
+                or meta_data.get("start_time")
+                or meta_data.get("create_time"),
+                tz,
+            )
             time_label = st_dt.strftime("%m-%d %H:%M") if st_dt else ""
             tok = token_by_meeting.get(mid, "")
             detail = detail_by_token.get(tok, {}) if tok else {}

@@ -158,6 +158,13 @@ class ConnectorService:
                 # Editing a connector must never switch to another instance's grant.
                 existing = decrypt_credentials(self._secret_repo, row.credential_blob)
                 stored["cli_config_key"] = resolve_cli_config_key(existing)
+            elif row.kind == "feishu-cli":
+                raw_key = str(stored.get("cli_config_key") or "").strip()
+                if raw_key:
+                    self.assert_feishu_cli_key_available(raw_key, exclude_instance_id=instance_id)
+                    stored["cli_config_key"] = raw_key
+                else:
+                    stored["cli_config_key"] = new_ulid()
         stored["instance_id"] = instance_id
         expires_at = stored.get("expires_at")
         exp = int(expires_at) if expires_at is not None else None
@@ -764,9 +771,13 @@ class ConnectorService:
             raise ValueError("invalid cli_config_key")
         return key
 
-    def _cli_key_belongs_to_saved_feishu(self, cli_key: str) -> bool:
+    def _cli_key_belongs_to_saved_feishu(
+        self, cli_key: str, *, exclude_instance_id: str | None = None
+    ) -> bool:
         for row in self._repo.list_all():
             if row.kind != "feishu-cli":
+                continue
+            if exclude_instance_id and row.instance_id == exclude_instance_id:
                 continue
             if row.instance_id == cli_key:
                 return True
@@ -778,6 +789,20 @@ class ConnectorService:
                 except Exception:
                     continue
         return False
+
+    def assert_feishu_cli_key_available(
+        self, cli_key: str, *, exclude_instance_id: str | None = None
+    ) -> str:
+        """Validate ``cli_key`` is a safe single-segment key unclaimed by any saved instance."""
+        validated = self._validate_pre_save_feishu_cli_key(cli_key)
+        if self._cli_key_belongs_to_saved_feishu(
+            validated, exclude_instance_id=exclude_instance_id
+        ):
+            raise OctopError(
+                ErrorCode.FORBIDDEN,
+                "cli_config_key is already used by another connector instance",
+            )
+        return validated
 
     async def start_feishu_user_auth(
         self,

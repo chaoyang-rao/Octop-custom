@@ -458,12 +458,25 @@ def validate_create_credentials(
                 raise ValueError("app_id is required for Feishu CLI")
             if not app_secret:
                 raise ValueError("app_secret is required for Feishu CLI")
-            # A caller must never select another user/instance's CLI credential directory.
+            raw_cli_key = str(credentials.get("cli_config_key") or "").strip()
+            if raw_cli_key:
+                if (
+                    "/" in raw_cli_key
+                    or "\\" in raw_cli_key
+                    or ".." in raw_cli_key
+                    or raw_cli_key.startswith(".")
+                    or len(raw_cli_key) > 80
+                    or not all(ch.isalnum() or ch in "-_" for ch in raw_cli_key)
+                ):
+                    raise ValueError("invalid cli_config_key")
+                cli_key = raw_cli_key
+            else:
+                cli_key = new_ulid()
             out = {
                 "app_id": app_id,
                 "app_secret": app_secret,
                 "internal_token": new_internal_token(),
-                "cli_config_key": new_ulid(),
+                "cli_config_key": cli_key,
             }
             default_as = str(credentials.get("default_as") or "bot").strip().lower()
             if default_as == "user":

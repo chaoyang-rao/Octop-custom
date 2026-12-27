@@ -867,6 +867,16 @@ async def create_instance(
             details={"reason": str(exc)},
         ) from exc
 
+    if body.kind == "feishu-cli" and cred_payload.get("cli_config_key"):
+        try:
+            svc.assert_feishu_cli_key_available(str(cred_payload["cli_config_key"]))
+        except ValueError as exc:
+            raise OctopError(
+                ErrorCode.CONNECTOR_INVALID_CREDENTIALS,
+                str(exc),
+                details={"reason": str(exc)},
+            ) from exc
+
     instance_id = new_ulid()
     shared, visibility, group_ids = _shared_and_visibility(
         visibility=body.visibility,

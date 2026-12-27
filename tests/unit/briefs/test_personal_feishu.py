@@ -427,14 +427,47 @@ def test_verify_attended_meetings_strictly_excludes_unverified() -> None:
         {"meeting_id": "m2", "participants": [{"open_id": "ou_other"}]},
         {"meeting_id": "m3", "attended": False, "participants": ["ou_me"]},
         {"meeting_id": "", "participants": ["ou_me"]},
-        # Fail-close: missing or empty participants must be excluded even if host_id matches.
+        # Fail-close: missing or empty participants without vc+search schema / server filter excluded.
         {"meeting_id": "m_missing_participants", "host_id": "ou_me"},
         {"meeting_id": "m_empty_participants", "participants": []},
         {"meeting_id": "m_union_match", "participants": [{"union_id": "on_me"}]},
+        # Real lark-cli vc +search shape (id + display_info + meta_data, no participants field).
+        {
+            "id": "m_vc_real",
+            "display_info": {"topic": "生产运营例会", "start_time": "2026-12-27T14:00:00+08:00"},
+            "meta_data": {"meeting_no": "987654321"},
+        },
+        # Even with display_info/meta_data, explicit non-matching participants must fail-close.
+        {
+            "id": "m_vc_other_participants",
+            "display_info": {"topic": "他人会议"},
+            "meta_data": {"meeting_no": "111111111"},
+            "participants": [{"open_id": "ou_other"}],
+        },
     ]
-    kept = verify_attended_meetings(records, my_open_id="ou_me", my_identity_ids={"on_me"})
-    assert [m["meeting_id"] for m in kept] == ["m1", "m_union_match"]
-    assert verify_attended_meetings(records, my_open_id="") == []
+    # Without server_filtered_participant_id: real vc+search item without participants is fail-close excluded.
+    kept_unfiltered = verify_attended_meetings(
+        records, my_open_id="ou_me", my_identity_ids={"on_me"}
+    )
+    assert [m.get("meeting_id") or m.get("id") for m in kept_unfiltered] == ["m1", "m_union_match"]
+
+    # With server_filtered_participant_id == my_open_id: real vc+search item passes, but
+    # missing-schema and non-matching/empty participants remain strictly excluded.
+    kept_filtered = verify_attended_meetings(
+        records,
+        my_open_id="ou_me",
+        my_identity_ids={"on_me"},
+        server_filtered_participant_id="ou_me",
+    )
+    assert [m.get("meeting_id") or m.get("id") for m in kept_filtered] == [
+        "m1",
+        "m_union_match",
+        "m_vc_real",
+    ]
+    assert (
+        verify_attended_meetings(records, my_open_id="", server_filtered_participant_id="ou_me")
+        == []
+    )
 
 
 @pytest.mark.asyncio
@@ -796,12 +829,19 @@ async def test_feishu_cli_config_key_pinned_against_cross_user_and_traversal(
         config=OctopConfig(),
     )
 
-    # 1. Creation ignores caller-supplied cli_config_key.
+    # 1. Creation accepts an unclaimed valid pre-save cli_config_key (Dashboard scan-then-save flow)
+    # and rejects path traversal keys.
+    with pytest.raises(ValueError, match="invalid cli_config_key"):
+        validate_create_credentials(
+            "feishu-cli",
+            {"app_id": "cli_a", "app_secret": "sec_a", "cli_config_key": "../escape"},
+        )
+    alice_presave_key = "01JPRESAVEALICE00000000001"
     alice_creds = validate_create_credentials(
         "feishu-cli",
-        {"app_id": "cli_a", "app_secret": "sec_a", "cli_config_key": "victim_key"},
+        {"app_id": "cli_a", "app_secret": "sec_a", "cli_config_key": alice_presave_key},
     )
-    assert alice_creds["cli_config_key"] != "victim_key"
+    assert alice_creds["cli_config_key"] == alice_presave_key
     repos.connector_repo.create(
         instance_id="inst_alice",
         user_id=alice,
@@ -811,13 +851,17 @@ async def test_feishu_cli_config_key_pinned_against_cross_user_and_traversal(
     )
     svc.encrypt_and_store(instance_id="inst_alice", payload=alice_creds)
     alice_key = svc.decrypt("inst_alice")["cli_config_key"]
+    assert alice_key == alice_presave_key
 
-    # 2. User B creating an instance with Alice's cli_config_key gets an isolated fresh key.
-    bob_creds = validate_create_credentials(
+    # 2. User B trying to claim Alice's already-occupied cli_config_key on create gets 403 FORBIDDEN.
+    with pytest.raises(OctopError) as taken_err:
+        svc.assert_feishu_cli_key_available(alice_key)
+    assert taken_err.value.code == ErrorCode.FORBIDDEN
+
+    bob_hijack_creds = validate_create_credentials(
         "feishu-cli",
         {"app_id": "cli_b", "app_secret": "sec_b", "cli_config_key": alice_key},
     )
-    assert bob_creds["cli_config_key"] != alice_key
     repos.connector_repo.create(
         instance_id="inst_bob",
         user_id=bob,
@@ -825,6 +869,16 @@ async def test_feishu_cli_config_key_pinned_against_cross_user_and_traversal(
         display_name="Bob Feishu",
         mcp_server_name="feishu_bob",
     )
+    with pytest.raises(OctopError) as store_taken_err:
+        svc.encrypt_and_store(instance_id="inst_bob", payload=bob_hijack_creds)
+    assert store_taken_err.value.code == ErrorCode.FORBIDDEN
+
+    # Bob without a pre-save key gets a fresh isolated ULID distinct from Alice.
+    bob_creds = validate_create_credentials(
+        "feishu-cli",
+        {"app_id": "cli_b", "app_secret": "sec_b"},
+    )
+    assert bob_creds["cli_config_key"] != alice_key
     svc.encrypt_and_store(instance_id="inst_bob", payload=bob_creds)
     bob_key = svc.decrypt("inst_bob")["cli_config_key"]
     assert bob_key != alice_key
@@ -906,21 +960,35 @@ async def test_meetings_fail_close_when_participants_missing_and_30s_budget(
                 }
             )
         if cmd == ["vc", "+search"]:
+            assert "--participant-ids" in argv
+            assert argv[argv.index("--participant-ids") + 1] == "ou_a"
             await asyncio.sleep(0.05)
             return json.dumps(
                 {
                     "data": {
-                        "meeting_list": [
+                        "items": [
                             {
-                                "meeting_id": "m_no_participants",
-                                "topic": "缺少参会人列表的会议",
+                                "meeting_id": "m_no_schema_no_participants",
+                                "topic": "缺少结构且无参会人列表的异常条目",
                                 "minute_token": "obc_should_never_fetch",
                             },
                             {
-                                "meeting_id": "m_verified_ok",
-                                "topic": "已核实参会会议",
-                                "participants": [{"open_id": "ou_a"}],
-                                "minute_token": "obc_verified_ok",
+                                "id": "m_vc_other_only",
+                                "display_info": {"topic": "含他人不含本人参会人"},
+                                "meta_data": {"meeting_no": "222333444"},
+                                "participants": [{"open_id": "ou_other"}],
+                                "minute_token": "obc_should_never_fetch_2",
+                            },
+                            {
+                                "id": "m_vc_real_ok",
+                                "display_info": {
+                                    "topic": "真实生产运营周会",
+                                    "start_time": "2026-12-27T15:00:00+08:00",
+                                },
+                                "meta_data": {
+                                    "meeting_no": "555666777",
+                                    "minute_token": "obc_verified_ok",
+                                },
                             },
                         ]
                     }
@@ -960,7 +1028,9 @@ async def test_meetings_fail_close_when_participants_missing_and_30s_budget(
     digest = await collector.collect(
         user_id=user_id, sources=["meetings", "messages"], now_utc=_NOW_UTC
     )
-    assert [m.meeting_id for m in digest.meetings] == ["m_verified_ok"]
+    assert [m.meeting_id for m in digest.meetings] == ["m_vc_real_ok"]
+    assert digest.meetings[0].title == "真实生产运营周会"
+    assert digest.meetings[0].time_label == "12-27 15:00"
     assert all("obc_should_never_fetch" not in call for call in fetched_minute_tokens)
     status_map = {st.source: st for st in digest.source_statuses}
     assert status_map["meetings"].ok is True
