@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from octop.infra.briefs.card import clean_expert_display_name, plain_brief_line, safe_brief_markdown
+
 BRIEF_SUB_CONFIRM = "brief_sub_confirm"
 BRIEF_SUB_DISMISS = "brief_sub_dismiss"
 BRIEF_SUB_ACTIONS = frozenset({BRIEF_SUB_CONFIRM, BRIEF_SUB_DISMISS})
@@ -54,8 +56,10 @@ def build_suggestion_card(
     hub_mode: bool = False,
 ) -> dict[str, Any]:
     """Build the interactive Feishu card that offers daily-brief subscribe/dismiss."""
-    title = " ".join(template_title.split())[:160] or "高频问题"
-    expert = " ".join(expert_name.split())[:80] or "专家"
+    title = (
+        safe_brief_markdown(" ".join(plain_brief_line(template_title).split())[:160]) or "高频问题"
+    )
+    expert = clean_expert_display_name(expert_name)[:80] or "专家"
     hits = max(1, int(hit_count))
     schedule = suggestion_schedule_label(push_time=push_time, weekdays_only=weekdays_only)
     if hub_mode:
@@ -122,34 +126,31 @@ def build_suggestion_result_card(
     weekdays_only: bool = True,
     brief_enabled: bool = True,
     hub_mode: bool = False,
+    expert_name: str = "",
+    total_subscribed: int = 0,
+    next_push: str = "",
 ) -> dict[str, Any]:
     """Replace action buttons with the latest subscribe/dismiss state."""
-    title = " ".join(template_title.split())[:160]
+    title = safe_brief_markdown(" ".join(plain_brief_line(template_title).split())[:160])
     schedule = suggestion_schedule_label(push_time=push_time, weekdays_only=weekdays_only)
     paused = "已订阅此主题（当前每日早报已暂停推送）"
-    hub_joined = f"✅ 已加入你的每日总早报（{schedule} 由总助手统一汇总推送）"
+    expert = clean_expert_display_name(expert_name)[:80]
+    topic = f"**{title}**" if title else "此主题"
+    if expert:
+        topic += f"（{safe_brief_markdown(expert)}）"
     if confirmed and hub_mode:
-        header = {"template": "green", "title": _plain_text(hub_joined)}
-        body = f"**{title}**\n{hub_joined}。" if title else f"{hub_joined}。"
+        header = {"template": "green", "title": _plain_text("✅ 已生效 · 加入每日总早报")}
+        timing = f"**{next_push}**" if next_push else "待确认"
+        body = f"已添加：{topic}\n当前状态：总早报共生效 **{total_subscribed} 项**订阅 ｜ 下次推送：{timing}"
     elif confirmed and not brief_enabled:
         header = {"template": "green", "title": _plain_text(paused)}
-        body = f"**{title}**\n{paused}。" if title else f"{paused}。"
+        body = f"已订阅：{topic}"
     elif confirmed:
-        header = {
-            "template": "green",
-            "title": _plain_text(f"✅ 已加入每日早报 · {schedule} 自动推送"),
-        }
-        body = (
-            f"**{title}**\n已加入每日早报，{schedule} 自动推送。"
-            if title
-            else (f"已加入每日早报，{schedule} 自动推送。")
-        )
+        header = {"template": "green", "title": _plain_text("✅ 已加入每日早报")}
+        body = f"已添加：{topic}\n推送时间：**{schedule}**"
     else:
-        header = {
-            "template": "grey",
-            "title": _plain_text("已忽略，后续不再推荐此项"),
-        }
-        body = f"**{title}**\n已忽略，后续不再推荐此项。" if title else "已忽略，后续不再推荐此项。"
+        header = {"template": "grey", "title": _plain_text("已忽略，后续不再推荐此项")}
+        body = topic
     return {
         "config": {"wide_screen_mode": True, "update_multi": True, "enable_forward": False},
         "header": header,
@@ -160,7 +161,7 @@ def build_suggestion_result_card(
 def suggestion_fallback_text(*, expert_name: str, template_title: str, hit_count: int) -> str:
     return (
         f"发现你最近常关注这个问题\n"
-        f"{expert_name} · 近 {SUGGESTION_WINDOW_DAYS} 天已问 {hit_count} 次\n"
+        f"{clean_expert_display_name(expert_name)} · 近 {SUGGESTION_WINDOW_DAYS} 天已问 {hit_count} 次\n"
         f"{template_title}\n"
         "请在飞书卡片中选择「加入每日早报」或「暂不需要」。"
     )

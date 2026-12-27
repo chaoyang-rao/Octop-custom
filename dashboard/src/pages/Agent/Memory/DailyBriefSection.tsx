@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import {
   Alert,
   Button,
@@ -30,6 +30,18 @@ import styles from "./ProactiveConfig.module.less";
 
 interface Props {
   agentId: string;
+}
+
+function stripBriefFont(text: string) {
+  return text.replace(/<\/?font\b[^>]*>/gi, "");
+}
+
+function briefDisplayName(name: string) {
+  const cleaned = stripBriefFont(name)
+    .trim()
+    .replace(/\s*[·-]\s*[a-f0-9]{6,12}$/i, "")
+    .trim();
+  return cleaned.replace(/专家$/, "").trim() || cleaned;
 }
 
 export default function DailyBriefSection({ agentId }: Readonly<Props>) {
@@ -476,9 +488,13 @@ export default function DailyBriefSection({ agentId }: Readonly<Props>) {
               }}
             >
               <h3>
-                {t("dailyBrief.previewExpert", {
-                  expert: previewResult.preview.expert_name,
-                })}
+                {previewResult.preview.aggregate
+                  ? t("dailyBrief.previewModalTitle")
+                  : t("dailyBrief.previewExpert", {
+                      expert: briefDisplayName(
+                        previewResult.preview.expert_name,
+                      ),
+                    })}
               </h3>
               <Space wrap>
                 <time dateTime={previewResult.biz_date}>
@@ -502,7 +518,7 @@ export default function DailyBriefSection({ agentId }: Readonly<Props>) {
               </Space>
               {previewResult.preview.preference && (
                 <p className={styles.briefPreviewPreference}>
-                  {previewResult.preview.preference}
+                  {stripBriefFont(previewResult.preview.preference)}
                 </p>
               )}
             </header>
@@ -513,21 +529,40 @@ export default function DailyBriefSection({ agentId }: Readonly<Props>) {
                   key={section.kind}
                 >
                   <h4>{t(`dailyBrief.previewSections.${section.kind}`)}</h4>
-                  {section.metrics.map((metric, index) => (
-                    <div className={styles.briefPreviewMetric} key={index}>
-                      {metric.title && <strong>{metric.title}</strong>}
-                      {metric.lines.length > 0 && (
-                        <p>{metric.lines.join("\n")}</p>
-                      )}
-                    </div>
-                  ))}
+                  {section.metrics.map((metric, index) => {
+                    const source =
+                      metric.source && briefDisplayName(metric.source);
+                    const newGroup =
+                      source &&
+                      metric.source !== section.metrics[index - 1]?.source;
+                    const text = metric.lines.map(stripBriefFont);
+                    return (
+                      <Fragment key={index}>
+                        {newGroup && <h5>▸ {source}</h5>}
+                        <div className={styles.briefPreviewMetric}>
+                          <span>• </span>
+                          {metric.title && (
+                            <strong>{stripBriefFont(metric.title)}</strong>
+                          )}
+                          {text.length > 0 &&
+                            (section.kind === "stable" ? (
+                              <span>
+                                {metric.title ? " · " : ""}
+                                {text.join(" ")}
+                              </span>
+                            ) : (
+                              <p>{text.join("\n")}</p>
+                            ))}
+                        </div>
+                      </Fragment>
+                    );
+                  })}
                 </section>
               ))}
             </div>
             <footer className={styles.briefPreviewFooter}>
-              <strong>{t("dailyBrief.previewWatermark")}</strong>
               {previewResult.preview.notes.map((note, index) => (
-                <p key={index}>{note}</p>
+                <p key={index}>{stripBriefFont(note)}</p>
               ))}
               <p className={styles.briefPreviewFollowup}>
                 {t("dailyBrief.previewFollowup")}
@@ -539,7 +574,7 @@ export default function DailyBriefSection({ agentId }: Readonly<Props>) {
           </article>
         ) : previewResult?.brief_text ? (
           <ReactMarkdown skipHtml disallowedElements={["img"]}>
-            {previewResult.brief_text}
+            {stripBriefFont(previewResult.brief_text)}
           </ReactMarkdown>
         ) : previewResult ? (
           <Empty

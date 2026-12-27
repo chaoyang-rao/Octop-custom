@@ -16,7 +16,7 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -31,7 +31,9 @@ from octop.infra.briefs.card import (
     BriefMetric,
     BriefPresentation,
     BriefSection,
+    brief_watermark,
     build_brief_card,
+    clean_expert_display_name,
     plain_brief_line,
     present_brief,
     render_brief_fallback,
@@ -227,6 +229,20 @@ def is_brief_due(
     return True, biz_date, "due"
 
 
+def next_brief_schedule_label(
+    pref: UserExpertPreferenceRow, *, now_utc: datetime, timezone_name: str
+) -> str:
+    local_now = now_utc.astimezone(_resolve_tz(timezone_name))
+    hour, minute = parse_hhmm(pref.push_time)
+    scheduled = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if scheduled <= local_now:
+        scheduled += timedelta(days=1)
+    while pref.weekdays_only and scheduled.weekday() >= 5:
+        scheduled += timedelta(days=1)
+    weekday = "一二三四五六日"[scheduled.weekday()]
+    return f"{scheduled:%Y-%m-%d} 周{weekday} {scheduled:%H:%M}"
+
+
 def build_daily_brief_prompt(
     *,
     biz_date: str,
@@ -256,9 +272,9 @@ def build_daily_brief_prompt(
             "",
             "## 输出硬性要求（必须遵守）",
             "1. **一屏内精炼呈现**：控制在 3–5 条要点，总字数简洁清晰。使用标题和短行，避免表格、HTML 和长段落。",
-            f"2. 正文按「## 异常项」「## 平稳项」「## {WATERMARK_HEADING}」排序分节。没有内容的异常项或平稳项省略。每个指标单独用「### 指标名」作标题，下一行给出核心值和同期变化，再换一行说明口径与统计期间。",
-            "3. **保留 P0 `_time_meta` 口径与水位线声明**：每条指标必须用一句话注明统计期间、口径/业务周及最新数据水位线（若数据滞后或断更须明确提示，绝不把缺数当 0）。",
-            f"4. 在水位线与口径说明一节集中交代最新数据截止时间和完整性；不同来源截止时间不同则按来源注明。末尾固定附一句「{FOLLOWUP}。」",
+            f"2. 按「## 异常项」「## 平稳项」「## {WATERMARK_HEADING}」分节，省略无内容的异常或平稳节。每个指标使用「### 指标名」，勿加专家名或编号。异常指标标题下第一行仅写核心值及变化量（如 2.1 天（▲ 0.4 天）），第二行用不超过 40 字写对比或业务判断。平稳指标标题下严格只写一行核心值及简短趋势（如 1.47%（▼ 0.22pp，减少 34 单））。",
+            "3. **依据 P0 `_time_meta` 核验业务统计期、数据截止时间和完整性**。指标之间的关键口径差异简写在对应值或判断中，不单独添加口径行。数据滞后、断更或未核验须明确提示，绝不把缺数当 0。",
+            f"4. 水位线节只写一行不超过 45 字的中文，合并本板块的统计期、唯一或不同的截止时间及必要的完整性提示。示例：截至 12-26，积压快照 12-27 17:05。勿输出字段名、公式、英文变量或技术段落。末尾附「{FOLLOWUP}」。",
             "5. **判定标记**：若所有订阅项均平稳且无数据断更/滞后异常，请在第一行只输出 `[ALL_STABLE]`；若存在任一异常/滞后/显著波动，请在第一行只输出 `[ANOMALY]`。数据断更、显著滞后、明显恶化或超标波动归入异常项。",
         ]
     )
@@ -311,12 +327,15 @@ def render_preview_brief(
     anomalies: list[str] = []
     normals: list[str] = []
 
+    agent_name = clean_expert_display_name(agent_name)
     for sub in subscriptions[:_MAX_SUBSCRIPTIONS_PER_BRIEF]:
         digest = latest_digests.get(sub.template_key)
         snippet = digest.answer_summary if digest else ""
         section = anomalies if text_has_unnegated_anomaly(snippet) else normals
         title = " ".join(sub.template_title.split())
-        summary = snippet or tr("briefs.previewPending", "zh")
+        summary = "\n".join(plain_brief_line(line) for line in snippet.splitlines()) or tr(
+            "briefs.previewPending", "zh"
+        )
         section.extend([f"### {title}", "", summary, ""])
 
     lines = [f"# 每日专家早报（预演）· {agent_name} · {biz_date}（{timezone_name}）", ""]
@@ -961,7 +980,7 @@ class DailyBriefService:
             for s in subscriptions
         ]
 
-        agent_name = str(agent_row.name) if agent_row.name else agent_id
+        agent_name = clean_expert_display_name(str(agent_row.name)) if agent_row.name else agent_id
         locale = locale_from_user_row(user_row)
         # Generate brief content under the user's own identity (or preview mode).
         try:
@@ -1307,7 +1326,11 @@ class DailyBriefService:
             source_name = source_id
             try:
                 source_row = self._repos.agent_repo.get(source_id)
-                source_name = str(source_row.name) if source_row and source_row.name else source_id
+                source_name = (
+                    clean_expert_display_name(str(source_row.name))
+                    if source_row and source_row.name
+                    else source_id
+                )
                 source_pref = self._repos.user_brief_repo.get_preference(user_id, source_id)
                 brief_text, source_anomaly = await asyncio.wait_for(
                     self._generate_source_brief(
@@ -1349,7 +1372,12 @@ class DailyBriefService:
             if source_presented is None:
                 has_anomaly = True
                 anomaly_metrics.append(
-                    BriefMetric(title=f"{source_name} · 来源暂不可用", lines=["来源暂不可用"])
+                    BriefMetric(title=tr("briefs.sourceUnavailable", locale), source=source_name)
+                )
+                notes.append(
+                    brief_watermark(
+                        [tr("briefs.sourceUnavailable", locale)], source=source_name, locale=locale
+                    )
                 )
                 text_parts.append(f"## {source_name}\n来源暂不可用")
                 continue
@@ -1357,10 +1385,11 @@ class DailyBriefService:
             text_parts.append(f"## {source_name}\n{brief_text}")
             for section in source_presented.sections:
                 bucket = anomaly_metrics if section.kind == "anomaly" else stable_metrics
-                for metric in section.metrics:
-                    title = f"{source_name} · {metric.title}" if metric.title else source_name
-                    bucket.append(BriefMetric(title=title, lines=list(metric.lines)))
-            notes.extend(f"{source_name}：{note}" for note in source_presented.notes)
+                bucket.extend(
+                    BriefMetric(title=metric.title, lines=metric.lines, source=source_name)
+                    for metric in section.metrics
+                )
+            notes.extend(source_presented.notes)
         brief_text = "\n\n".join(text_parts)
         presentation = None
         if want_presentation:
@@ -1373,7 +1402,8 @@ class DailyBriefService:
                 expert_name=hub_name,
                 preference=_brief_preference_note(hub_pref, locale),
                 sections=sections,
-                notes=notes[:6] or [f"时区 {self._timezone}"],
+                notes=notes,
+                aggregate=True,
             )
         return brief_text, has_anomaly, presentation, rendered_source_ids
 
@@ -1803,17 +1833,33 @@ class DailyBriefService:
         template_title: str,
         preference: UserExpertPreferenceRow | None = None,
         hub_pref: UserExpertPreferenceRow | None = None,
+        source_agent_id: str = "",
     ) -> dict[str, Any]:
         schedule_pref = hub_pref if hub_pref is not None else preference
         push_time = schedule_pref.push_time if schedule_pref is not None else "08:30"
         weekdays_only = schedule_pref.weekdays_only if schedule_pref is not None else True
         brief_enabled = preference.daily_brief_enabled if preference is not None else True
         hub_mode = confirmed and hub_pref is not None
+        expert_name = ""
+        total_subscribed = 0
+        next_push = ""
+        if confirmed and source_agent_id:
+            agent = self._repos.agent_repo.get(source_agent_id)
+            expert_name = clean_expert_display_name(str(agent.name)) if agent and agent.name else ""
+        if hub_mode and hub_pref is not None:
+            total_subscribed = len(
+                self._collect_hub_subscriptions(
+                    user_id=hub_pref.user_id, hub_agent_id=hub_pref.agent_id, pref=hub_pref
+                )
+            )
+            with suppress(ValueError):
+                next_push = next_brief_schedule_label(
+                    hub_pref, now_utc=datetime.now(UTC), timezone_name=self._timezone
+                )
         schedule = suggestion_schedule_label(push_time=push_time, weekdays_only=weekdays_only)
         paused = "已订阅此主题（当前每日早报已暂停推送）"
-        hub_joined = f"✅ 已加入你的每日总早报（{schedule} 由总助手统一汇总推送）"
         if hub_mode:
-            toast = hub_joined
+            toast = "订阅已生效"
         elif confirmed and not brief_enabled:
             toast = paused
         elif confirmed:
@@ -1834,6 +1880,9 @@ class DailyBriefService:
                     weekdays_only=weekdays_only,
                     brief_enabled=brief_enabled,
                     hub_mode=hub_mode,
+                    expert_name=expert_name,
+                    total_subscribed=total_subscribed,
+                    next_push=next_push,
                 ),
             },
         }
@@ -1886,6 +1935,7 @@ class DailyBriefService:
             preference = repo.get_preference(sub.user_id, sub.agent_id)
             payload = self._suggestion_result_payload(
                 confirmed=True,
+                source_agent_id=sub.agent_id,
                 template_title=sub.template_title,
                 preference=preference,
                 hub_pref=hub_pref,
@@ -1919,6 +1969,7 @@ class DailyBriefService:
                 )
                 payload = self._suggestion_result_payload(
                     confirmed=True,
+                    source_agent_id=sub.agent_id,
                     template_title=updated.template_title,
                     preference=preference,
                     hub_pref=replay_hub,
@@ -1958,6 +2009,7 @@ class DailyBriefService:
             preference = repo.get_preference(sub.user_id, sub.agent_id)
             payload = self._suggestion_result_payload(
                 confirmed=True,
+                source_agent_id=sub.agent_id,
                 template_title=latest.template_title,
                 preference=preference,
                 hub_pref=self._hub_join_preference(
@@ -1990,6 +2042,7 @@ class DailyBriefService:
             preference = repo.get_preference(sub.user_id, sub.agent_id)
         return self._suggestion_result_payload(
             confirmed=True,
+            source_agent_id=sub.agent_id,
             template_title=updated.template_title,
             preference=preference,
             hub_pref=hub_pref,

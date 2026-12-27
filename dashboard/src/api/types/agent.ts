@@ -163,10 +163,11 @@ export interface UserBriefDryRunResult {
   brief_text: string;
   preview?: {
     expert_name: string;
+    aggregate?: boolean;
     preference: string;
     sections: Array<{
       kind: "anomaly" | "stable";
-      metrics: Array<{ title: string; lines: string[] }>;
+      metrics: Array<{ title: string; lines: string[]; source?: string }>;
     }>;
     notes: string[];
   } | null;

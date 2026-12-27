@@ -822,7 +822,20 @@
   },
   "briefs": {
     "truncated": "Some content was shortened. Reply for more details.",
-    "title": "Daily Expert Brief",
+    "title": "Daily Brief",
+    "anomalyCount": "{count} items need attention",
+    "boards": "{count} sections ({names})",
+    "attention": "{count} need attention",
+    "stableCount": "{count} stable",
+    "cutoffPending": "Data cutoff pending verification",
+    "sourceUnavailable": "Source temporarily unavailable",
+    "completeness": {
+      "unverified": "Completeness pending verification",
+      "unknown": "Completeness pending verification",
+      "incomplete": "Data incomplete",
+      "partial": "Data incomplete",
+      "complete": "Data complete"
+    },
     "anomaly": "Changes need attention",
     "stable": "Core metrics are stable",
     "sections": {

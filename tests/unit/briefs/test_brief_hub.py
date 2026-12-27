@@ -13,7 +13,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from octop.infra.briefs.runner import DailyBriefService, agent_can_host_brief_hub
+from octop.infra.briefs.runner import (
+    DailyBriefService,
+    agent_can_host_brief_hub,
+    next_brief_schedule_label,
+)
 from octop.infra.briefs.suggestion import BRIEF_SUB_CONFIRM
 from octop.infra.crypto.fernet import encrypt_json
 from octop.infra.db.migrate import run_migrations
@@ -82,8 +86,8 @@ def _hold_channel(repos: RepoBundle, gw: MagicMock, channel_id: str) -> None:
 def _seed_hub(repos: RepoBundle) -> tuple[int, str, str, str]:
     user_id = repos.user_repo.create(username="alice", password_hash="hash1", role="user")
     repos.agent_repo.create(agent_id="hub_xiaotong", name="小通", user_id=user_id)
-    repos.agent_repo.create(agent_id="exp_quality", name="售后质量专家", user_id=user_id)
-    repos.agent_repo.create(agent_id="exp_profit", name="负利润专家", user_id=user_id)
+    repos.agent_repo.create(agent_id="exp_quality", name="售后质量专家 · 2a48f3dd", user_id=user_id)
+    repos.agent_repo.create(agent_id="exp_profit", name="负利润专家-319cce93", user_id=user_id)
     repos.channel_repo.create(
         channel_id="ch_hub",
         agent_id="hub_xiaotong",
@@ -149,8 +153,8 @@ async def test_hub_aggregates_one_card_anomaly_first_and_isolates_failures(
     assert card["config"]["wide_screen_mode"] is True
     assert card["header"]["template"] == "orange"
     assert "异常关注" in dumped
-    assert "负利润专家 · 来源暂不可用" in dumped
-    assert "售后质量专家 · 质退率" in dumped
+    assert "▸ 负利润**\\n• <font color='red'>**来源暂不可用" in dumped
+    assert "▸ 售后质量**\\n• **质退率" in dumped
     assert dumped.index("异常关注") < dumped.index("平稳追踪")
     assert send.await_args.args[2].receive_id == "on_alice"
 
@@ -272,8 +276,18 @@ async def test_suggestion_falls_back_to_hub_channel_and_confirm_joins_hub(
         }
     )
     dumped = json.dumps(ok["card"]["data"], ensure_ascii=False)
-    assert "已加入你的每日总早报" in dumped
-    assert "由总助手统一汇总推送" in dumped
+    assert dumped.count("✅ 已生效 · 加入每日总早报") == 1
+    assert "已添加：**负利润建议**（负利润）" in dumped
+    assert "总早报共生效 **3 项**订阅" in dumped
+    assert "下次推送：**" in dumped and "08:30**" in dumped
+    assert "319cce93" not in dumped
+    replay = svc.handle_feishu_card_action(
+        push.card["elements"][2]["actions"][0]["value"]
+        | {
+            "operator_union_id": "on_alice",
+        }
+    )
+    assert replay["card"] == ok["card"]
     assert repos.user_brief_repo.get_subscription(user_id, profit, row.subscription_id).status == (
         "subscribed"
     )
@@ -285,7 +299,7 @@ async def test_suggestion_falls_back_to_hub_channel_and_confirm_joins_hub(
 @pytest.mark.asyncio
 async def test_single_expert_mode_still_enables_own_brief(repos: RepoBundle) -> None:
     user_id = repos.user_repo.create(username="alice", password_hash="hash1", role="user")
-    repos.agent_repo.create(agent_id="exp_quality", name="售后质量专家", user_id=user_id)
+    repos.agent_repo.create(agent_id="exp_quality", name="售后质量专家 · 2a48f3dd", user_id=user_id)
     repos.channel_repo.create(
         channel_id="ch_feishu_1",
         agent_id="exp_quality",
@@ -354,7 +368,7 @@ async def test_hub_skips_source_disabled_during_previous_source(repos: RepoBundl
     assert result.status == "pushed"
     assert len(seen) == 1
     dumped = json.dumps(send.await_args.args[2].card, ensure_ascii=False)
-    skipped_name = "负利润专家" if seen[0] == quality else "售后质量专家"
+    skipped_name = "负利润" if seen[0] == quality else "售后质量"
     assert skipped_name not in dumped
     assert "来源暂不可用" not in dumped
 
@@ -442,8 +456,8 @@ async def test_hub_source_timeout_isolates_and_still_builds_card(repos: RepoBund
         result = await svc.run_for_user_agent(user_id=user_id, agent_id=hub_id, now_utc=_DUE)
     assert result.status == "pushed" and result.delivered is True
     dumped = json.dumps(send.await_args.args[2].card, ensure_ascii=False)
-    assert "负利润专家 · 来源暂不可用" in dumped
-    assert "售后质量专家 · 质退率" in dumped
+    assert "▸ 负利润**\\n• <font color='red'>**来源暂不可用" in dumped
+    assert "▸ 售后质量**\\n• **质退率" in dumped
 
 
 @pytest.mark.asyncio
@@ -513,8 +527,8 @@ async def test_hub_drops_earlier_source_disabled_before_final_card(repos: RepoBu
     assert result.status == "pushed"
     assert len(seen) == 2
     dumped = json.dumps(send.await_args.args[2].card, ensure_ascii=False)
-    dropped_name = "售后质量专家" if seen[0] == quality else "负利润专家"
-    kept_name = "负利润专家" if seen[0] == quality else "售后质量专家"
+    dropped_name = "售后质量" if seen[0] == quality else "负利润"
+    kept_name = "负利润" if seen[0] == quality else "售后质量"
     assert dropped_name not in dumped
     assert kept_name in dumped
     assert quality and profit
@@ -753,3 +767,16 @@ def test_postgresql_hub_upsert_locks_user_row(
         preferences={"brief_hub_mode": True},
     )
     assert any("FOR UPDATE" in sql for sql in executed)
+
+
+def test_next_brief_schedule_uses_configured_timezone_and_weekdays(repos: RepoBundle) -> None:
+    user_id, hub_id, _, _ = _seed_hub(repos)
+    pref = repos.user_brief_repo.get_preference(user_id, hub_id)
+    for now, expected in [
+        (datetime(2026, 12, 25, 0, 10, tzinfo=UTC), "2026-12-25 周五 08:30"),
+        (datetime(2026, 12, 25, 1, 10, tzinfo=UTC), "2026-12-28 周一 08:30"),
+        (datetime(2026, 12, 27, 10, 10, tzinfo=UTC), "2026-12-28 周一 08:30"),
+    ]:
+        assert (
+            next_brief_schedule_label(pref, now_utc=now, timezone_name="Asia/Shanghai") == expected
+        )

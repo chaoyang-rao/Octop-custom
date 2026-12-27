@@ -822,14 +822,27 @@
   },
   "briefs": {
     "truncated": "部分内容已精简，更多明细请直接回复追问",
-    "title": "每日专家早报",
+    "title": "每日早报",
+    "anomalyCount": "发现 {count} 项需关注",
+    "boards": "汇总 {count} 个板块（{names}）",
+    "attention": "{count} 项需关注",
+    "stableCount": "{count} 项平稳",
+    "cutoffPending": "数据截止时间待核验",
+    "sourceUnavailable": "来源暂不可用",
+    "completeness": {
+      "unverified": "完整性待核验",
+      "unknown": "完整性待核验",
+      "incomplete": "数据尚未齐全",
+      "partial": "数据尚未齐全",
+      "complete": "数据齐全"
+    },
     "anomaly": "发现需关注变化",
     "stable": "核心指标平稳",
     "sections": {
       "anomaly": "异常关注",
       "stable": "平稳追踪"
     },
-    "followup": "直接回复本消息即可继续追问任意指标明细",
+    "followup": "直接回复本消息可追问任意指标明细",
     "timeMeta": "统计期间、数据水位线及完整性以各指标所列时间元数据为准（{timezone}）。",
     "preference": "偏好已应用",
     "previewPending": "等待定时查询获取最新数据并核验水位线。",

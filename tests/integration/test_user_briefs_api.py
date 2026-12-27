@@ -168,7 +168,9 @@ async def test_user_briefs_api_strict_isolation_and_lifecycle(
     assert body["preview"]["preference"] == "偏好已应用：结论优先"
     assert body["preview"]["expert_name"]
     assert body["preview"]["sections"][0]["metrics"][0]["title"]
-    assert "_time_meta" in body["preview"]["notes"][0]
+    assert "_time_meta" not in body["preview"]["notes"][0]
+    assert len(body["preview"]["notes"]) == 1
+    assert len(body["preview"]["notes"][0]) <= 45
 
     # Reject dry_run=false and bad push_time.
     bad_dry = await client.post(

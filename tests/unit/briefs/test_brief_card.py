@@ -7,7 +7,11 @@ import pytest
 
 from octop.infra.briefs.card import (
     CARD_MAX_BYTES,
+    BriefMetric,
+    BriefPresentation,
+    BriefSection,
     build_brief_card,
+    clean_expert_display_name,
     present_brief,
     render_brief_fallback,
 )
@@ -33,16 +37,14 @@ _ANOMALY = """[ANOMALY]
 """
 
 
-@pytest.mark.parametrize(
-    "has_anomaly,template,icon", [(True, "orange", "📊"), (False, "blue", "☀️")]
-)
-def test_feishu_card_structure(has_anomaly: bool, template: str, icon: str) -> None:
+@pytest.mark.parametrize("has_anomaly,template", [(True, "orange"), (False, "turquoise")])
+def test_feishu_card_structure(has_anomaly: bool, template: str) -> None:
     generated = _ANOMALY + _STABLE.split("\n", 1)[1] if has_anomaly else _STABLE
     detected, body = detect_anomaly_status(generated)
     assert detected == has_anomaly
     brief = present_brief(
         body,
-        expert_name="售后质量专家",
+        expert_name="售后质量专家 · 2a48f3dd",
         has_anomaly=detected,
         timezone_name="Asia/Shanghai",
         preference="偏好已应用：结论优先",
@@ -53,42 +55,49 @@ def test_feishu_card_structure(has_anomaly: bool, template: str, icon: str) -> N
     assert card["config"]["wide_screen_mode"] is True
     assert card["config"]["enable_forward"] is False
     assert card["header"]["template"] == template
-    assert card["header"]["title"]["content"] == f"{icon} 每日专家早报 · 售后质量专家"
-    assert card["header"]["subtitle"]["content"].startswith("2026-12-28 周一 · ")
+    assert card["header"]["title"]["content"] == "📊 每日早报 · 售后质量"
+    status = "发现 1 项需关注" if has_anomaly else "核心指标平稳"
+    assert card["header"]["subtitle"]["content"] == f"2026-12-28 周一 · {status}"
     elements = card["elements"]
-    assert elements[0]["elements"] == [{"tag": "plain_text", "content": "偏好已应用：结论优先"}]
+    assert elements[0]["text"]["content"].startswith("📌 汇总 **1** 个板块（售后质量）")
+    assert elements[1]["elements"] == [{"tag": "plain_text", "content": "偏好已应用：结论优先"}]
     assert sum(element["tag"] == "hr" for element in elements) == (2 if has_anomaly else 1)
     assert elements[-2] == {
         "tag": "note",
-        "elements": [{"tag": "plain_text", "content": "截至 12 月 27 日，数据齐全。"}],
+        "elements": [{"tag": "plain_text", "content": "📅 售后质量：截至 12 月 27 日，数据齐全"}],
     }
-    assert elements[-1]["tag"] == "note"
-    assert elements[-1]["elements"][0]["content"] == "💬 直接回复本消息即可继续追问任意指标明细"
-    assert "###" not in json.dumps(card, ensure_ascii=False)
+    assert elements[-1]["elements"][0]["content"] == "💬 直接回复本消息可追问任意指标明细"
     if has_anomaly:
-        assert elements[1]["text"]["content"] == "🔴 **异常关注**"
-        assert elements[2]["text"] == {
+        assert elements[2]["text"]["content"] == "🔴 **异常关注**"
+        assert elements[3]["text"] == {
             "tag": "lark_md",
-            "content": "**交付时效**\n**2.1 天**，环比多 **0.4 天**。",
-        }
-        assert elements[3] == {
-            "tag": "note",
-            "elements": [{"tag": "plain_text", "content": "口径：12 月第 4 周，自收货到交付。"}],
+            "content": "• **交付时效**　<font color='red'>**2.1 天**</font>\n环比多 0.4 天。",
         }
     else:
-        assert elements[1]["text"]["content"] == "🟢 **平稳追踪**"
-    assert all(
-        "\n" not in part["content"]
-        for element in elements
-        for part in element.get("elements", [])
-        if part["tag"] == "plain_text"
-    )
+        assert elements[2]["text"]["content"] == "🟢 **平稳追踪**"
+    serialized = json.dumps(card, ensure_ascii=False)
+    assert "口径：" not in serialized
+    assert "2a48f3dd" not in serialized
+
+
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        ("一线生产看板专家 · 319cce93", "一线生产看板"),
+        ("售后质量专家-2A48F3DD", "售后质量"),
+        ("供应商绩效专家", "供应商绩效"),
+        ("C端质检-2026", "C端质检-2026"),
+        ("专家", "专家"),
+    ],
+)
+def test_clean_expert_display_name(name: str, expected: str) -> None:
+    assert clean_expert_display_name(name) == expected
 
 
 def test_feishu_card_escapes_dynamic_text_and_caps_utf8_size() -> None:
     metric = "### 指标 [链接](https://example.com)\n" + "🚚质" * 1600 + "\n"
     brief = present_brief(
-        f"## 异常项\n{metric * 10}## 水位线与口径说明\n已核验的数据水位线",
+        f"## 异常项\n{metric * 100}## 水位线与口径说明\n已核验的数据水位线",
         expert_name="质检专家",
         has_anomaly=True,
         timezone_name="Asia/Shanghai",
@@ -96,28 +105,92 @@ def test_feishu_card_escapes_dynamic_text_and_caps_utf8_size() -> None:
     card = build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=True, locale="en")
     content = json.dumps(card, ensure_ascii=False)
     assert len(content.encode("utf-8")) <= CARD_MAX_BYTES
-    assert "［链接］" not in content  # Link syntax was normalized before entering lark_md.
     assert "[链接](" not in content
     assert "🔴 **Needs attention**" in content
     assert "指标 链接（https://example.com）" in content
     assert "已核验的数据水位线" in content
     assert "Some content was shortened. Reply for more details." in content
-    assert content.count("指标 链接") < 10
+    assert 1 <= content.count("指标 链接") < 100
 
 
-def test_fallback_cleans_markdown_and_keeps_metric_details() -> None:
+def test_fallback_uses_same_compact_content_without_font_or_technical_fields() -> None:
     brief = present_brief(
-        "## 异常项\n### **回收 <b>数据</b>**\n- **120 台**，_环比少 5 台_。\n"
-        "阈值：大于 0。\n> 100 台为高位。\n口径：12 月第 4 周。\n## 水位线与口径说明\n截至 12 月 27 日，[查询](https://example.com)。",
+        "## 平稳项\n### **回收 <b>数据</b>**\n"
+        "- <font color='green'>120 台（▼ 5 台）</font>\n"
+        "口径：12 月第 4 周。\n## 水位线与口径说明\n"
+        "截至 12-26；completeness=unverified；crawl_time=12-27\n"
+        "公式：qualityReturns / sales；netQualityReturns 口径。\n"
+        "这是用于检验脚注字数限制的一段很长的说明文字，包含测试时间截至日期与完整性。\n",
         expert_name="质检专家",
-        has_anomaly=True,
+        has_anomaly=False,
         timezone_name="Asia/Shanghai",
     )
-    fallback = render_brief_fallback(brief, biz_date=_BIZ_DATE, has_anomaly=True)
-    assert "• 回收 数据\n120 台，环比少 5 台。" in fallback
-    assert "＞ 100 台为高位。\n口径：12 月第 4 周。" in fallback
-    assert "截至 12 月 27 日，查询（https://example.com）。" in fallback
-    assert all(markup not in fallback for markup in ("**", "###", "_", "<b>", "[查询]"))
+    assert len(brief.notes) == 1
+    assert len(brief.notes[0]) <= 45
+    assert brief.notes[0].startswith("📅 质检：截至 12-26，完整性待核验")
+    fallback = render_brief_fallback(brief, biz_date=_BIZ_DATE, has_anomaly=False)
+    assert "回收 数据：120 台（▼ 5 台）" in fallback
+    assert all(
+        markup not in fallback
+        for markup in (
+            "**",
+            "###",
+            "口径：",
+            "<b>",
+            "<font",
+            "</font>",
+            "completeness",
+            "crawl_time",
+            "qualityReturns",
+            "netQualityReturns",
+            "sales",
+        )
+    )
+
+
+def test_aggregate_groups_metrics_and_keeps_each_stable_item_on_one_line() -> None:
+    brief = BriefPresentation(
+        expert_name="小通",
+        preference="",
+        sections=[
+            BriefSection(
+                "anomaly",
+                [BriefMetric("积压量", ["300 台（▲ 10 台）", "高于上日"], "一线生产看板")],
+            ),
+            BriefSection(
+                "stable",
+                [
+                    BriefMetric("C端质退率", ["1.47%（▼ 0.22pp，减少 34 单）"], "售后质量"),
+                    BriefMetric("返修率", ["0.8%，环比持平"], "售后质量"),
+                    BriefMetric("交付时效", ["2 天，环比持平"], "供应商绩效"),
+                ],
+            ),
+        ],
+        notes=[
+            "📅 一线生产看板：截至 12-26",
+            "📅 售后质量：截至 12-26",
+            "📅 供应商绩效：截至 12-25",
+        ],
+        aggregate=True,
+    )
+    card = build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=True)
+    assert card["header"]["title"]["content"] == "📊 每日早报"
+    divs = [element["text"]["content"] for element in card["elements"] if element["tag"] == "div"]
+    assert divs[0] == (
+        "📌 汇总 **3** 个板块（一线生产看板、售后质量、供应商绩效）｜ "
+        "<font color='red'>**1 项需关注**</font> · **3 项平稳**"
+    )
+    assert (
+        "**▸ 售后质量**\n• **C端质退率**：1.47%（<font color='green'>▼ 0.22pp</font>，减少 34 单）\n• **返修率**：0.8%，环比持平"
+        in divs
+    )
+    assert "**▸ 供应商绩效**\n• **交付时效**：2 天，环比持平" in divs
+    footnotes = [element["elements"] for element in card["elements"] if element["tag"] == "note"]
+    assert [parts[0]["content"] for parts in footnotes] == [
+        *brief.notes,
+        "💬 直接回复本消息可追问任意指标明细",
+    ]
+    assert all(len(parts) == 1 for parts in footnotes)
 
 
 def test_markerless_negation_ignores_section_title() -> None:

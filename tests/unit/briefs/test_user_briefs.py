@@ -1213,7 +1213,7 @@ async def test_p0_r1_r2_realistic_feishu_inbound_union_id_direct_and_p1_r1_histo
     assert call_kwargs["receive_id_type"] == "union_id"
     assert call_kwargs["msg_type"] == "interactive"
     card = json.loads(call_kwargs["content"])
-    assert card["header"]["template"] == "blue"
+    assert card["header"]["template"] == "turquoise"
     assert any(
         f"user={u3}" in element.get("text", {}).get("content", "") for element in card["elements"]
     )
