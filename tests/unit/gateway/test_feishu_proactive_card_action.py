@@ -92,7 +92,7 @@ def test_all_five_proactive_actions_ack_immediately_and_patch_async(action: str)
             },
         }
 
-    def fake_patch(message_id: str, card: dict[str, Any]) -> None:
+    def fake_patch(message_id: str, card: dict[str, Any], generation: int | None = None) -> None:
         patched["message_id"] = message_id
         patched["card"] = card
 
@@ -151,7 +151,7 @@ def test_out_of_order_expand_then_done_never_overwrites_done_card() -> None:
 
     channel.bind_proactive_card_handler(handler)
     channel._schedule_interactive_card_patch = (  # type: ignore[method-assign]
-        lambda _mid, card: patched_templates.append(card["header"]["template"])
+        lambda _mid, card, generation=None: patched_templates.append(card["header"]["template"])
     )
 
     # Click 1: expand (slow)
@@ -216,7 +216,7 @@ def test_server_revision_and_stale_repeated_outcomes_never_overwrite_newer_state
 
     channel.bind_proactive_card_handler(handler)
     channel._schedule_interactive_card_patch = (  # type: ignore[method-assign]
-        lambda _mid, card: patched.append(card["header"]["template"])
+        lambda _mid, card, generation=None: patched.append(card["header"]["template"])
     )
 
     channel._card_action_response(
@@ -275,7 +275,7 @@ def test_atomic_gate_and_coalesce_by_revision_closes_enqueue_race_window() -> No
     release_first_patch = threading.Event()
     patched_revs: list[str] = []
 
-    def slow_patch(_mid: str, card: dict[str, Any]) -> None:
+    def slow_patch(_mid: str, card: dict[str, Any], generation: int | None = None) -> None:
         tag = card["header"]["template"]
         patched_revs.append(tag)
         if tag == "rev1":
@@ -457,7 +457,9 @@ async def test_async_card_patch_serializes_and_coalesces_per_message() -> None:
     max_in_flight = 0
     patched_ids: list[str] = []
 
-    async def fake_patch_http(message_id: str, card: dict[str, Any]) -> None:
+    async def fake_patch_http(
+        message_id: str, card: dict[str, Any], generation: int | None = None
+    ) -> None:
         nonlocal in_flight, max_in_flight
         in_flight += 1
         max_in_flight = max(max_in_flight, in_flight)
@@ -480,6 +482,52 @@ async def test_async_card_patch_serializes_and_coalesces_per_message() -> None:
         await asyncio.wait_for(task, timeout=2)
     assert max_in_flight == 1
     assert patched_ids == ["v1", "v3"]
+
+
+@pytest.mark.asyncio
+async def test_queued_event_loop_patches_never_send_http_patch_after_stop() -> None:
+    channel = _channel()
+    channel._main_loop = asyncio.get_running_loop()
+    fake_http = SimpleNamespace(patch=Mock())
+    stop_mid_refresh = False
+
+    async def fake_refresh_token() -> str:
+        if stop_mid_refresh:
+            channel._stop_proactive_card_workers()
+        return "tenant_tok"
+
+    async def fake_ensure_http() -> Any:
+        return fake_http
+
+    channel._refresh_token = fake_refresh_token  # type: ignore[method-assign]
+    channel._ensure_http = fake_ensure_http  # type: ignore[method-assign]
+    gen = channel._proactive_generation
+
+    # 1) Scheduled on event loop via call_soon_threadsafe, callback not yet executed.
+    channel._schedule_interactive_card_patch(
+        "om_loop_cb", {"header": {"template": "green"}}, generation=gen
+    )
+    # 2) Queued in _async_patch_pending with drain task created, not yet sent.
+    channel._queue_async_card_patch(
+        "om_pending_task", {"header": {"template": "blue"}}, generation=gen
+    )
+
+    await channel.stop()
+    assert channel._async_patch_pending == {}
+    assert channel._async_patch_tasks == {}
+
+    # Even after yielding and restarting in a newer generation, stale patches never issue HTTP PATCH.
+    await asyncio.sleep(0)
+    channel._running = True
+    await asyncio.sleep(0)
+
+    # 3) If generation advances mid-token-refresh right before HTTP PATCH, re-check still aborts.
+    new_gen = channel._proactive_generation
+    stop_mid_refresh = True
+    await channel._patch_interactive_card(
+        "om_mid_refresh", {"header": {"template": "red"}}, generation=new_gen
+    )
+    fake_http.patch.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -576,7 +624,9 @@ def test_duplicate_event_replay_is_idempotent() -> None:
         }
 
     channel.bind_proactive_card_handler(handler)
-    channel._schedule_interactive_card_patch = lambda mid, _card: patches.append(mid)  # type: ignore[method-assign]
+    channel._schedule_interactive_card_patch = (  # type: ignore[method-assign]
+        lambda mid, _card, generation=None: patches.append(mid)
+    )
 
     first = channel._card_action_response(_proactive_event(event_id="evt_replay_1"))
     second = channel._card_action_response(_proactive_event(event_id="evt_replay_1"))
@@ -607,7 +657,9 @@ def test_async_handler_supported_and_legacy_routes_remain_isolated() -> None:
     channel.bind_proactive_card_handler(async_handler)
     channel.set_card_action_handler(brief_handler)
     channel._shared_meeting_card_response = Mock(return_value={"toast": {"type": "info"}})
-    channel._schedule_interactive_card_patch = lambda mid, _card: patched.append(mid)  # type: ignore[method-assign]
+    channel._schedule_interactive_card_patch = (  # type: ignore[method-assign]
+        lambda mid, _card, generation=None: patched.append(mid)
+    )
 
     resp = channel._card_action_response(_proactive_event(event_id="evt_async_1"))
     assert resp["toast"]["type"] == "info"

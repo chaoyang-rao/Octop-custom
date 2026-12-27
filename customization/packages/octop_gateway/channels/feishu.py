@@ -177,7 +177,7 @@ class FeishuChannel(BaseChannel):
         self._proactive_msg_state: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._proactive_pending_patches: dict[str, tuple[tuple[int, int, int], dict[str, Any]]] = {}
         self._proactive_patching_msgs: set[str] = set()
-        self._async_patch_pending: dict[str, dict[str, Any]] = {}
+        self._async_patch_pending: dict[str, tuple[dict[str, Any], int | None]] = {}
         self._async_patch_tasks: dict[str, asyncio.Task[None]] = {}
 
     # =========================================================================
@@ -202,6 +202,13 @@ class FeishuChannel(BaseChannel):
         """Stop the Feishu channel: disconnect and cleanup."""
         self._running = False
         self._stop_proactive_card_workers()
+        self._async_patch_pending.clear()
+        patch_tasks = list(self._async_patch_tasks.values())
+        self._async_patch_tasks.clear()
+        for task in patch_tasks:
+            task.cancel()
+        if patch_tasks:
+            await asyncio.gather(*patch_tasks, return_exceptions=True)
         await self._cancel_watchdog()
         await self._stop_ws_client(force=True)
         tasks = list(self._meeting_invite_tasks)
@@ -1487,7 +1494,9 @@ class FeishuChannel(BaseChannel):
             self._proactive_workers_stop = threading.Event()
 
     def _proactive_generation_active(
-        self, generation: int | None, stop_event: threading.Event | None
+        self,
+        generation: int | None,
+        stop_event: threading.Event | None = None,
     ) -> bool:
         if not self._running:
             return False
@@ -1603,7 +1612,9 @@ class FeishuChannel(BaseChannel):
                         self._proactive_patching_msgs.discard(open_message_id)
                         return
                     _, next_card = queued
-                self._schedule_interactive_card_patch(open_message_id, next_card)
+                self._schedule_interactive_card_patch(
+                    open_message_id, next_card, generation=generation
+                )
         except Exception:
             with self._proactive_card_lock:
                 self._proactive_patching_msgs.discard(open_message_id)
@@ -1753,15 +1764,29 @@ class FeishuChannel(BaseChannel):
         threading.Thread(target=_after_ack, name="feishu-brief-card-patch", daemon=True).start()
         return processing
 
-    def _schedule_interactive_card_patch(self, message_id: str, card: dict[str, Any]) -> None:
+    def _schedule_interactive_card_patch(
+        self,
+        message_id: str,
+        card: dict[str, Any],
+        generation: int | None = None,
+    ) -> None:
+        if not self._proactive_generation_active(generation):
+            return
         loop = self._main_loop
         if loop is not None and loop.is_running():
-            loop.call_soon_threadsafe(self._queue_async_card_patch, message_id, card)
+            loop.call_soon_threadsafe(self._queue_async_card_patch, message_id, card, generation)
             return
         logger.debug("Feishu: main loop not available, skipping card patch")
 
-    def _queue_async_card_patch(self, message_id: str, card: dict[str, Any]) -> None:
-        self._async_patch_pending[message_id] = card
+    def _queue_async_card_patch(
+        self,
+        message_id: str,
+        card: dict[str, Any],
+        generation: int | None = None,
+    ) -> None:
+        if not self._proactive_generation_active(generation):
+            return
+        self._async_patch_pending[message_id] = (card, generation)
         task = self._async_patch_tasks.get(message_id)
         if task is None or task.done():
             self._async_patch_tasks[message_id] = asyncio.create_task(
@@ -1772,17 +1797,29 @@ class FeishuChannel(BaseChannel):
     async def _drain_async_card_patches(self, message_id: str) -> None:
         try:
             while True:
-                next_card = self._async_patch_pending.pop(message_id, None)
-                if next_card is None:
+                queued = self._async_patch_pending.pop(message_id, None)
+                if queued is None:
                     return
-                await self._patch_interactive_card(message_id, next_card)
+                next_card, generation = queued
+                if not self._proactive_generation_active(generation):
+                    continue
+                await self._patch_interactive_card(message_id, next_card, generation=generation)
         finally:
-            self._async_patch_tasks.pop(message_id, None)
+            if self._async_patch_tasks.get(message_id) is asyncio.current_task():
+                self._async_patch_tasks.pop(message_id, None)
             if message_id in self._async_patch_pending:
-                self._queue_async_card_patch(message_id, self._async_patch_pending.pop(message_id))
+                pending_card, pending_generation = self._async_patch_pending.pop(message_id)
+                self._queue_async_card_patch(message_id, pending_card, pending_generation)
 
-    async def _patch_interactive_card(self, message_id: str, card: dict[str, Any]) -> None:
+    async def _patch_interactive_card(
+        self,
+        message_id: str,
+        card: dict[str, Any],
+        generation: int | None = None,
+    ) -> None:
         """Update an existing interactive card after a delayed brief-button action."""
+        if not self._proactive_generation_active(generation):
+            return
         try:
             token = await self._refresh_token()
             headers = {
@@ -1792,6 +1829,8 @@ class FeishuChannel(BaseChannel):
             url = f"{_API_BASE}/im/v1/messages/{quote(message_id, safe='')}"
             payload = {"content": json.dumps(card, ensure_ascii=False)}
             http = await self._ensure_http()
+            if not self._proactive_generation_active(generation):
+                return
             async with http.patch(url, headers=headers, json=payload) as resp:
                 data = await resp.json()
             if data.get("code") != 0:
