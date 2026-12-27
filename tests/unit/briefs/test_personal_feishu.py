@@ -965,6 +965,14 @@ def test_parse_vc_display_info_chinese_dates_cross_year_and_iso() -> None:
     iso_item = _parse_vc_display_info("ISO 会议\n2026-12-27 09:15 - 10:00")
     assert iso_item["start_time"] == "2026-12-27T09:15:00"
 
+    # 4. Dot-separated date format used by real lark-cli minutes +search (YYYY.MM.DD [HH:MM]).
+    dot_dt = _parse_vc_display_info("2026.12.26 14:30\n妙记复盘会")
+    assert dot_dt["topic"] == "妙记复盘会"
+    assert dot_dt["start_time"] == "2026-12-26T14:30:00"
+    dot_date_only = _parse_vc_display_info("年度总结\n2026.12.26")
+    assert dot_date_only["topic"] == "年度总结"
+    assert dot_date_only["start_time"] == "2026-12-26"
+
 
 @pytest.mark.asyncio
 async def test_meetings_fail_close_when_participants_missing_and_30s_budget(
@@ -1048,8 +1056,8 @@ async def test_meetings_fail_close_when_participants_missing_and_30s_budget(
                                 "token": "obc_verified_ok",
                                 "display_info": (
                                     "真实<h>生产运营</h>周会的妙记\n"
-                                    "12月27日 15:05\n"
-                                    "所有者: 饶朝洋 2026年12月27日"
+                                    "2026.12.27 15:05\n"
+                                    "所有者: 饶朝洋"
                                 ),
                                 "meta_data": {
                                     "app_link": "https://feishu.cn/minutes/obc_verified_ok"
@@ -1058,17 +1066,13 @@ async def test_meetings_fail_close_when_participants_missing_and_30s_budget(
                             {
                                 "token": "obc_wrong_day_same_title",
                                 "display_info": (
-                                    "真实生产运营周会\n"
-                                    "12月20日 15:00\n"
-                                    "所有者: 饶朝洋 2026年12月20日"
+                                    "真实生产运营周会\n2026.12.20 15:00\n所有者: 饶朝洋"
                                 ),
                                 "meta_data": {},
                             },
                             {
                                 "token": "obc_unmatched_999",
-                                "display_info": (
-                                    "未参会部门例会\n12月27日 15:00\n所有者: 他人 2026年12月27日"
-                                ),
+                                "display_info": ("未参会部门例会\n2026.12.27 15:00\n所有者: 他人"),
                                 "meta_data": {},
                             },
                         ]

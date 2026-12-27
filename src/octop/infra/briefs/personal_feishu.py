@@ -419,7 +419,7 @@ _VC_TIME_LINE_RE = re.compile(
     r"^(?:开始时间|会议时间|时间|start[_\s-]?time|time)\s*[:：]\s*(.+)$", re.IGNORECASE
 )
 _VC_DATETIME_RE = re.compile(
-    r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})"
+    r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})"
     r"(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:?\d{2})?)?"
 )
 _VC_ZH_FULL_DATE_RE = re.compile(
@@ -437,7 +437,7 @@ _VC_MEETING_NO_LABELED_RE = re.compile(
 _VC_MEETING_NO_GROUPED_RE = re.compile(r"(?<!\d)(\d{3}[\s-]\d{3}[\s-]\d{3})(?!\d)")
 _VC_APP_LINK_NO_RE = re.compile(r"/meeting/(\d{9})(?:[/?#]|$)")
 _VC_META_PREFIX_RE = re.compile(
-    r"^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{4}\s*年\s*\d{1,2}\s*月|\d{1,2}\s*月\s*\d{1,2}\s*日|"
+    r"^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}\s*年\s*\d{1,2}\s*月|\d{1,2}\s*月\s*\d{1,2}\s*日|"
     r"组织者|主持人|参会人|会议室|会议号|时间|开始时间|链接|"
     r"organizer|host|participant|room|meeting\s*(?:no|id)|id\s*[:：]|https?://)",
     re.IGNORECASE,
