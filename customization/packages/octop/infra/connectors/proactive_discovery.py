@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit, urlunsplit
 
 from octop.infra.agents.settings.profile import id_list_from_row
 from octop.infra.connectors.catalog import get_catalog_entry
@@ -18,6 +20,7 @@ from octop.infra.connectors.custom_mcp import (
     custom_mcp_source_id,
     extract_servers,
     is_custom_mcp_kind,
+    oauth_required,
     server_display_name,
     server_enabled,
     shared_mcp_server_name,
@@ -30,8 +33,11 @@ from octop.infra.connectors.proactive_policy import (
     ProbeToolDecision,
     decide_probe_tool,
     evidence_from_payload,
+    sanitize_payload,
     stdio_auto_launch_allowed,
+    unwrap_probe_payload,
 )
+from octop.infra.connectors.probe import normalize_tools
 from octop.infra.connectors.service import ConnectorService
 from octop.infra.users.groups import expert_visible_to
 
@@ -56,6 +62,8 @@ RecommendedAction = Literal[
     "blocked",
     "auth_expired",
 ]
+_TERMINAL_TRUST = frozenset({"auth_expired", "unavailable", "blocked_write"})
+Revalidate = Callable[["ProactiveSource"], Any]
 
 
 @dataclass
@@ -73,12 +81,16 @@ class ProactiveSource:
     mcp_server_name: str = ""
     entry_id: str = ""
     known_builtin_stdio: bool = False
+    config_fingerprint: str = ""
+    endpoint: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
         payload.pop("mcp_server_name", None)
         payload.pop("entry_id", None)
         payload.pop("known_builtin_stdio", None)
+        payload.pop("config_fingerprint", None)
+        payload.pop("endpoint", None)
         return payload
 
 
@@ -118,6 +130,57 @@ def _repos(services: Any) -> Any:
     return getattr(services, "repos", services)
 
 
+def normalize_endpoint(value: str) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    parts = urlsplit(text)
+    if not parts.scheme:
+        return text
+    host = (parts.hostname or "").lower().rstrip(".")
+    netloc = host
+    if parts.port:
+        netloc = f"{host}:{parts.port}"
+    path = parts.path.rstrip("/") or ""
+    return urlunsplit((parts.scheme.lower(), netloc, path, "", ""))
+
+
+def canonical_tools(tools: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for tool in tools or []:
+        if not isinstance(tool, Mapping):
+            continue
+        name = str(tool.get("name") or "").strip()
+        if not name:
+            continue
+        rows.append(
+            {
+                "name": name,
+                "schema": tool.get("inputSchema") or tool.get("schema") or {},
+                "annotations": tool.get("annotations") or {},
+            }
+        )
+    rows.sort(key=lambda item: str(item["name"]))
+    return rows
+
+
+def schema_fingerprint_for(
+    *,
+    endpoint: str,
+    tools: Sequence[Mapping[str, Any]] | None = None,
+    extra: Mapping[str, Any] | None = None,
+) -> str:
+    payload = {
+        "endpoint": normalize_endpoint(endpoint) or endpoint,
+        "tools": canonical_tools(tools),
+        "extra": dict(extra or {}),
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
+    )
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
 def _fingerprint(parts: Mapping[str, Any]) -> str:
     encoded = json.dumps(
         parts, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
@@ -139,15 +202,27 @@ def _transport_for_catalog(kind: str) -> Transport:
 def _apply_previous(
     source: ProactiveSource, previous: Mapping[str, ProactiveSource] | None
 ) -> None:
+    if source.trust_state in {"auth_expired", "unavailable"}:
+        return
     if not previous:
         return
     prior = previous.get(source.source_id)
     if prior is None:
         return
-    if prior.schema_fingerprint != source.schema_fingerprint:
-        source.trust_state = "candidate_unverified"
-        source.reason = "schema_fingerprint changed; prior admission invalidated"
-        source.has_time_meta_support = None
+    prior_config = prior.config_fingerprint or prior.schema_fingerprint
+    current_config = source.config_fingerprint or source.schema_fingerprint
+    if prior_config != current_config:
+        if source.trust_state not in _TERMINAL_TRUST:
+            source.trust_state = "candidate_unverified"
+            source.reason = "schema_fingerprint changed; prior admission invalidated"
+            source.has_time_meta_support = None
+        return
+    if prior.schema_fingerprint:
+        source.schema_fingerprint = prior.schema_fingerprint
+    if prior.trust_state not in _TERMINAL_TRUST and source.trust_state == "candidate_unverified":
+        source.trust_state = prior.trust_state
+        source.reason = prior.reason
+        source.has_time_meta_support = prior.has_time_meta_support
 
 
 def _enterprise_sources(
@@ -184,6 +259,10 @@ def _enterprise_sources(
             trust = "candidate_unverified"
             reason = "awaiting first-day readonly health check"
         transport: Transport = "gateway" if store.gateway_entry(entry) else "http"
+        endpoint = normalize_endpoint(store.connection_url(entry, False))
+        config_fp = schema_fingerprint_for(
+            endpoint=endpoint, extra={"entry": entry_fingerprint(entry)}
+        )
         source = ProactiveSource(
             source_id=source_id,
             source_kind="enterprise_mcp",
@@ -191,11 +270,13 @@ def _enterprise_sources(
             user_id=user_id,
             visible_agent_ids=[],
             transport=transport,
-            schema_fingerprint=entry_fingerprint(entry),
+            schema_fingerprint=config_fp,
             trust_state=trust,
             reason=reason,
             mcp_server_name=str(item.get("mcp_server_name") or ""),
             entry_id=entry_id,
+            config_fingerprint=config_fp,
+            endpoint=endpoint,
         )
         _apply_previous(source, previous)
         out.append(source)
@@ -212,6 +293,14 @@ def _shared_custom_parts(instance_id: str) -> tuple[str, str]:
     if len(parts) == 3 and parts[0] == "custom":
         return parts[1], parts[2]
     return "", ""
+
+
+def _custom_trust(spec: dict[str, Any]) -> tuple[TrustState, str]:
+    if oauth_required(spec):
+        return "auth_expired", "custom MCP authorization expired"
+    if not custom_mcp_allows_auto_probe(spec):
+        return "candidate_unverified", "unknown stdio command; auto-launch blocked"
+    return "candidate_unverified", "custom MCP awaiting readonly review"
 
 
 def _connector_sources(
@@ -258,11 +347,9 @@ def _connector_sources(
                 transport: Transport = (
                     "stdio" if str(spec.get("transport") or "") == "stdio" else "http"
                 )
-                reason = (
-                    "custom shared MCP awaiting readonly review"
-                    if custom_mcp_allows_auto_probe(spec)
-                    else "unknown stdio command; auto-launch blocked"
-                )
+                trust, reason = _custom_trust(spec)
+                endpoint = str(spec.get("url") or spec.get("command") or "")
+                config_fp = custom_mcp_schema_fingerprint(spec)
                 source = ProactiveSource(
                     source_id=custom_mcp_source_id(
                         local_name, spec, parent_instance_id=parent_instance
@@ -272,21 +359,23 @@ def _connector_sources(
                     user_id=user_id,
                     visible_agent_ids=[],
                     transport=transport,
-                    schema_fingerprint=custom_mcp_schema_fingerprint(spec),
-                    trust_state="candidate_unverified",
+                    schema_fingerprint=config_fp,
+                    trust_state=trust,
                     reason=reason,
                     mcp_server_name=shared_mcp_server_name(parent_instance, local_name),
+                    config_fingerprint=config_fp,
+                    endpoint=endpoint,
                 )
             else:
                 spec = owned_custom.get(server_name) or {}
                 if not isinstance(spec, dict) or not server_enabled(spec):
                     continue
                 transport = "stdio" if str(spec.get("transport") or "") == "stdio" else "http"
-                reason = (
-                    "custom MCP awaiting readonly review"
-                    if custom_mcp_allows_auto_probe(spec)
-                    else "unknown stdio command; auto-launch blocked"
-                )
+                trust, reason = _custom_trust(spec)
+                if trust != "auth_expired" and not custom_mcp_allows_auto_probe(spec):
+                    reason = "unknown stdio command; auto-launch blocked"
+                endpoint = str(spec.get("url") or spec.get("command") or "")
+                config_fp = custom_mcp_schema_fingerprint(spec)
                 source = ProactiveSource(
                     source_id=custom_mcp_source_id(server_name, spec, parent_instance_id=parent_id),
                     source_kind="custom_mcp",
@@ -294,18 +383,41 @@ def _connector_sources(
                     user_id=user_id,
                     visible_agent_ids=[],
                     transport=transport,
-                    schema_fingerprint=custom_mcp_schema_fingerprint(spec),
-                    trust_state="candidate_unverified",
+                    schema_fingerprint=config_fp,
+                    trust_state=trust,
                     reason=reason,
                     mcp_server_name=server_name,
+                    config_fingerprint=config_fp,
+                    endpoint=endpoint,
                 )
             _apply_previous(source, previous)
             out.append(source)
             continue
         instance_id = str(item.get("instance_id") or "")
-        if not instance_id or not item.get("has_credentials"):
+        if not instance_id:
+            continue
+        if not item.get("has_credentials"):
+            source = ProactiveSource(
+                source_id=f"conn:{instance_id}",
+                source_kind="builtin_connector",
+                display_name=str(item.get("display_name") or kind),
+                user_id=user_id,
+                visible_agent_ids=[],
+                transport=_transport_for_catalog(kind),
+                schema_fingerprint=_fingerprint({"kind": kind, "instance_id": instance_id}),
+                trust_state="auth_expired",
+                reason="connector credentials missing or expired",
+                mcp_server_name=str(item.get("mcp_server_name") or ""),
+            )
+            _apply_previous(source, previous)
+            out.append(source)
             continue
         transport = _transport_for_catalog(kind)
+        endpoint = str(item.get("mcp_server_name") or instance_id)
+        config_fp = schema_fingerprint_for(
+            endpoint=endpoint,
+            extra={"kind": kind, "instance_id": instance_id, "updated_at": item.get("updated_at")},
+        )
         source = ProactiveSource(
             source_id=f"conn:{instance_id}",
             source_kind="builtin_connector",
@@ -313,22 +425,35 @@ def _connector_sources(
             user_id=user_id,
             visible_agent_ids=[],
             transport=transport,
-            schema_fingerprint=_fingerprint(
-                {
-                    "kind": kind,
-                    "instance_id": instance_id,
-                    "updated_at": item.get("updated_at"),
-                    "mcp_server_name": item.get("mcp_server_name"),
-                }
-            ),
+            schema_fingerprint=config_fp,
             trust_state="candidate_unverified",
             reason="builtin connector awaiting readonly review",
             mcp_server_name=str(item.get("mcp_server_name") or ""),
             known_builtin_stdio=transport == "stdio",
+            config_fingerprint=config_fp,
+            endpoint=endpoint,
         )
         _apply_previous(source, previous)
         out.append(source)
     return out
+
+
+def _enterprise_status_for_user(
+    *,
+    user_id: int,
+    enterprise_resources: Any | None,
+    enterprise_user: Any | None,
+) -> Mapping[str, Any] | None:
+    if enterprise_resources is None or enterprise_user is None:
+        return None
+    owner_id = getattr(enterprise_user, "id", None)
+    if owner_id is not None and int(owner_id) != int(user_id):
+        return None
+    try:
+        status = enterprise_resources.status(enterprise_user)
+    except Exception:
+        return None
+    return status if isinstance(status, Mapping) else None
 
 
 def _visible_agents(
@@ -347,8 +472,8 @@ def _visible_agents(
             rows.append(row)
             seen.add(row.agent_id)
     visible = []
-    paused_targets = set()
-    enabled_targets = set()
+    paused_targets: set[str] = set()
+    enabled_targets: set[str] = set()
     if enterprise_status:
         for item in enterprise_status.get("resources") or []:
             if not isinstance(item, dict) or item.get("kind") != "expert":
@@ -367,7 +492,7 @@ def _visible_agents(
             continue
         agent_id = str(row.agent_id)
         if agent_id.startswith("cer_"):
-            if enterprise_status is not None and agent_id not in enabled_targets:
+            if enterprise_status is None or agent_id not in enabled_targets:
                 continue
             if agent_id in paused_targets:
                 continue
@@ -378,6 +503,10 @@ def _visible_agents(
                 continue
             row = agent_repo.get(target)
             if row is None or int(getattr(row, "enabled", 0) or 0) != 1:
+                continue
+            if str(row.agent_id).startswith("cer_") and (
+                enterprise_status is None or row.agent_id not in enabled_targets
+            ):
                 continue
             if expert_visible_to(repos, row, user_id=user_id, is_admin=is_admin):
                 visible.append(row)
@@ -394,6 +523,15 @@ def _expert_sources(
     for row in agents:
         agent_id = str(row.agent_id)
         enterprise = agent_id.startswith("cer_")
+        endpoint = agent_id
+        config_fp = schema_fingerprint_for(
+            endpoint=endpoint,
+            extra={
+                "agent_id": agent_id,
+                "mcp_servers": id_list_from_row(row, "mcp_servers"),
+                "updated_at": getattr(row, "updated_at", 0),
+            },
+        )
         source = ProactiveSource(
             source_id=(f"cer:{agent_id}" if enterprise else f"agent:{agent_id}"),
             source_kind="enterprise_expert" if enterprise else "local_expert",
@@ -401,15 +539,11 @@ def _expert_sources(
             user_id=user_id,
             visible_agent_ids=[agent_id],
             transport="unknown",
-            schema_fingerprint=_fingerprint(
-                {
-                    "agent_id": agent_id,
-                    "mcp_servers": id_list_from_row(row, "mcp_servers"),
-                    "updated_at": getattr(row, "updated_at", 0),
-                }
-            ),
+            schema_fingerprint=config_fp,
             trust_state="candidate_unverified",
             reason="expert source registered; MCP bindings probed separately",
+            config_fingerprint=config_fp,
+            endpoint=endpoint,
         )
         _apply_previous(source, previous)
         out.append(source)
@@ -438,9 +572,11 @@ def discover_proactive_sources(
     enterprise_user: Any | None = None,
 ) -> list[ProactiveSource]:
     """Collect the four visible source kinds, deduped by stable ``source_id``."""
-    enterprise_status = None
-    if enterprise_resources is not None and enterprise_user is not None:
-        enterprise_status = enterprise_resources.status(enterprise_user)
+    enterprise_status = _enterprise_status_for_user(
+        user_id=user_id,
+        enterprise_resources=enterprise_resources,
+        enterprise_user=enterprise_user,
+    )
     mcp_sources = _enterprise_sources(
         user_id=user_id, connector_service=connector_service, previous=previous
     )
@@ -502,19 +638,160 @@ def _probe_args(decision: ProbeToolDecision) -> dict[str, Any]:
     return {}
 
 
+async def _maybe_revalidate(revalidate: Revalidate | None, source: ProactiveSource) -> None:
+    if revalidate is None:
+        return
+    result = revalidate(source)
+    if inspect.isawaitable(result):
+        await result
+
+
+def source_still_authorized(connector_service: ConnectorService, source: ProactiveSource) -> bool:
+    if source.trust_state in {"auth_expired", "unavailable"}:
+        return False
+    if source.source_kind == "enterprise_mcp":
+        store = connector_service.enterprise_mcp_store()
+        name = source.mcp_server_name or store.server_name(source.entry_id, user_id=source.user_id)
+        return store.callable_entry(source.user_id, name) is not None
+    if source.source_kind == "custom_mcp":
+        configs = connector_service.custom_harness_configs(source.user_id)
+        return source.mcp_server_name in configs
+    if source.source_kind == "builtin_connector":
+        names = set(connector_service.list_active_mcp_server_names(source.user_id))
+        return source.mcp_server_name in names
+    return True
+
+
+class HttpProbeRuntime:
+    """Read-only streamable HTTP MCP runtime. Unknown stdio is never launched."""
+
+    def __init__(
+        self,
+        specs: Mapping[str, dict[str, Any]],
+        *,
+        revalidate: Revalidate | None = None,
+        timeout: float = PROBE_TIMEOUT_SECONDS,
+        concurrency: int = PROBE_CONCURRENCY,
+    ) -> None:
+        self._specs = dict(specs)
+        self._revalidate = revalidate
+        self._timeout = timeout
+        self._semaphore = asyncio.Semaphore(max(1, concurrency))
+
+    def _spec(self, source: ProactiveSource) -> dict[str, Any]:
+        if source.transport == "stdio" and not source.known_builtin_stdio:
+            raise RuntimeError("unknown stdio command; auto-launch blocked")
+        spec = self._specs.get(source.mcp_server_name)
+        if not spec:
+            raise RuntimeError("MCP binding unavailable")
+        transport = str(spec.get("transport") or "")
+        if transport == "stdio":
+            raise RuntimeError("stdio probe runtime is disabled")
+        url = str(spec.get("url") or "").strip()
+        if not url:
+            raise RuntimeError("HTTP MCP url missing")
+        return spec
+
+    async def list_tools(self, source: ProactiveSource) -> list[dict[str, Any]]:
+        await _maybe_revalidate(self._revalidate, source)
+        spec = self._spec(source)
+        async with self._semaphore:
+            listed = await self._with_session(spec, _list_tools)
+        if not isinstance(listed, list):
+            return []
+        return [item for item in listed if isinstance(item, dict)]
+
+    async def call_tool(
+        self, source: ProactiveSource, tool_name: str, arguments: dict[str, Any]
+    ) -> Any:
+        await _maybe_revalidate(self._revalidate, source)
+        spec = self._spec(source)
+
+        async def _call(session: Any) -> Any:
+            return await session.call_tool(tool_name, arguments)
+
+        async with self._semaphore:
+            return await self._with_session(spec, _call)
+
+    async def _with_session(self, spec: dict[str, Any], fn: Callable[[Any], Awaitable[Any]]) -> Any:
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamablehttp_client
+
+        headers = {str(k): str(v) for k, v in dict(spec.get("headers") or {}).items()}
+        headers.setdefault("Accept", "application/json, text/event-stream")
+        async with asyncio.timeout(self._timeout):
+            async with (
+                streamablehttp_client(
+                    str(spec["url"]),
+                    headers=headers,
+                    timeout=self._timeout,
+                    sse_read_timeout=self._timeout,
+                ) as (read, write, _sid),
+                ClientSession(read, write) as session,
+            ):
+                await session.initialize()
+                return await fn(session)
+
+
+async def _list_tools(session: Any) -> list[dict[str, Any]]:
+    listed = await session.list_tools()
+    return normalize_tools(list(listed.tools))
+
+
+async def build_http_probe_runtime(
+    connector_service: ConnectorService,
+    user_id: int,
+    *,
+    timeout: float = PROBE_TIMEOUT_SECONDS,
+    concurrency: int = PROBE_CONCURRENCY,
+) -> HttpProbeRuntime:
+    specs = await connector_service.mcp_configs_for_user(user_id)
+    http_specs = {
+        name: spec
+        for name, spec in specs.items()
+        if isinstance(spec, dict) and str(spec.get("transport") or "") != "stdio"
+    }
+
+    def _revalidate(source: ProactiveSource) -> None:
+        if not source_still_authorized(connector_service, source):
+            raise PermissionError("source authorization recheck failed")
+
+    return HttpProbeRuntime(
+        http_specs, revalidate=_revalidate, timeout=timeout, concurrency=concurrency
+    )
+
+
+def _apply_health_fingerprint(source: ProactiveSource, listed: Sequence[Mapping[str, Any]]) -> None:
+    source.schema_fingerprint = schema_fingerprint_for(
+        endpoint=source.endpoint or source.config_fingerprint,
+        tools=listed,
+        extra={"config": source.config_fingerprint},
+    )
+
+
 async def run_first_day_health_check(
     source: ProactiveSource,
     *,
     runtime: ProbeRuntime | None = None,
-    tools: list[dict[str, Any]] | None = None,
     timeout: float = PROBE_TIMEOUT_SECONDS,
     concurrency: int = PROBE_CONCURRENCY,
+    revalidate: Revalidate | None = None,
 ) -> SourceHealthReport:
     """R6/E3 first-day check. Sources that fail locks 1–3 are never invoked."""
     if source.trust_state == "auth_expired":
         source.reason = "auth expired; no probe"
         return _blocked_report(
             source, action="auth_expired", summary=f"{source.display_name}：授权已过期，未探测"
+        )
+    if source.trust_state == "unavailable":
+        source.reason = source.reason or "source unavailable; no probe"
+        return _blocked_report(
+            source, action="blocked", summary=f"{source.display_name}：源不可用，未探测"
+        )
+    if source.trust_state == "blocked_write":
+        source.reason = source.reason or "blocked_write; no probe"
+        return _blocked_report(
+            source, action="blocked", summary=f"{source.display_name}：写工具源已阻断，未探测"
         )
     if source.source_kind in {"enterprise_expert", "local_expert"}:
         return SourceHealthReport(
@@ -537,7 +814,7 @@ async def run_first_day_health_check(
             action="candidate_manual_review",
             summary=f"{source.display_name}：未知 stdio 命令，禁止自动拉起",
         )
-    if runtime is None and tools is None:
+    if runtime is None:
         source.trust_state = "candidate_unverified"
         source.reason = "no probe runtime"
         return _blocked_report(
@@ -548,15 +825,18 @@ async def run_first_day_health_check(
 
     listed: list[dict[str, Any]]
     try:
+        await _maybe_revalidate(revalidate, source)
         async with asyncio.timeout(timeout):
-            if tools is not None:
-                listed = list(tools)
-            else:
-                assert runtime is not None
-                listed = await runtime.list_tools(source)
+            listed = await runtime.list_tools(source)
+    except PermissionError as exc:
+        source.trust_state = "auth_expired"
+        source.reason = sanitize_payload(str(exc) or "authorization recheck failed")
+        return _blocked_report(
+            source, action="auth_expired", summary=f"{source.display_name}：授权复核失败，未探测"
+        )
     except Exception as exc:
         source.trust_state = "unavailable"
-        source.reason = str(exc) or "tool listing failed"
+        source.reason = sanitize_payload(str(exc) or "tool listing failed")
         return _blocked_report(
             source, action="blocked", summary=f"{source.display_name}：工具清单不可用"
         )
@@ -571,6 +851,7 @@ async def run_first_day_health_check(
     missing_annotations = any(
         (not item.allowed) and "readOnlyHint missing" in item.reason for item in decisions
     )
+    _apply_health_fingerprint(source, listed)
 
     if not allowed:
         if missing_annotations:
@@ -595,50 +876,48 @@ async def run_first_day_health_check(
         )
 
     evidences: list[ProbeEvidence] = []
-    if runtime is not None:
-        semaphore = asyncio.Semaphore(max(1, concurrency))
+    semaphore = asyncio.Semaphore(max(1, concurrency))
 
-        async def _one(decision: ProbeToolDecision) -> ProbeEvidence:
-            async with semaphore:
-                try:
-                    async with asyncio.timeout(timeout):
-                        payload = await runtime.call_tool(
-                            source, decision.tool_name, _probe_args(decision)
-                        )
-                    return evidence_from_payload(
-                        source_id=source.source_id,
-                        source_name=source.display_name,
-                        tool_name=decision.tool_name,
-                        payload=payload,
-                        ok=True,
+    async def _one(decision: ProbeToolDecision) -> ProbeEvidence:
+        async with semaphore:
+            try:
+                await _maybe_revalidate(revalidate, source)
+                async with asyncio.timeout(timeout):
+                    payload = await runtime.call_tool(
+                        source, decision.tool_name, _probe_args(decision)
                     )
-                except Exception as exc:
-                    return evidence_from_payload(
-                        source_id=source.source_id,
-                        source_name=source.display_name,
-                        tool_name=decision.tool_name,
-                        payload="",
-                        ok=False,
-                        error=str(exc),
-                    )
+                _body, is_error, unwrap_error = unwrap_probe_payload(payload)
+                return evidence_from_payload(
+                    source_id=source.source_id,
+                    source_name=source.display_name,
+                    tool_name=decision.tool_name,
+                    payload=payload,
+                    ok=not is_error,
+                    error=unwrap_error,
+                )
+            except PermissionError as exc:
+                return evidence_from_payload(
+                    source_id=source.source_id,
+                    source_name=source.display_name,
+                    tool_name=decision.tool_name,
+                    payload="",
+                    ok=False,
+                    error=str(exc),
+                )
+            except Exception as exc:
+                return evidence_from_payload(
+                    source_id=source.source_id,
+                    source_name=source.display_name,
+                    tool_name=decision.tool_name,
+                    payload="",
+                    ok=False,
+                    error=str(exc),
+                )
 
-        evidences = list(await asyncio.gather(*[_one(item) for item in allowed]))
+    evidences = list(await asyncio.gather(*[_one(item) for item in allowed]))
 
     has_meta = any(item.watermark_status == "verified" for item in evidences)
     source.has_time_meta_support = has_meta if evidences else None
-    source.schema_fingerprint = _fingerprint(
-        {
-            "prior": source.schema_fingerprint,
-            "tools": [
-                {
-                    "name": tool.get("name"),
-                    "schema": tool.get("inputSchema"),
-                    "annotations": tool.get("annotations"),
-                }
-                for tool in listed
-            ],
-        }
-    )
     if evidences and all(item.ok for item in evidences):
         source.trust_state = "trusted_readonly"
         source.reason = "readonly probes succeeded"

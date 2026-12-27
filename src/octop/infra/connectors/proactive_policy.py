@@ -1,8 +1,7 @@
 """Read-only safety locks for proactive MCP scans.
 
-Active scans must never invoke write tools. Missing annotations stay
-``candidate_unverified``; only ``board_tools`` reviewed legacy names are
-exempt, never a global ``get_*`` wildcard.
+Active scans must never invoke write tools. Missing or conflicting
+annotations are denied; nested parameter schemas are fully walked.
 """
 
 from __future__ import annotations
@@ -13,13 +12,14 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
-from octop.infra.connectors.board_tools import _LEGACY
-
 PAYLOAD_LIMIT_BYTES = 32 * 1024
 PROBE_CONCURRENCY = 2
 PROBE_TIMEOUT_SECONDS = 15.0
 EXTERNAL_MCP_LABEL = "外部新 MCP（口径待核）"
 _CST = timezone(timedelta(hours=8))
+_TRUNCATE_SUFFIX = "…[truncated]"
+_FRESHNESS = timedelta(hours=36)
+_FUTURE_SKEW = timedelta(minutes=5)
 
 ProbeTemplate = Literal["no_args_health", "small_page_overview"]
 WatermarkStatus = Literal["verified", "unknown_external_mcp", "stale"]
@@ -58,10 +58,14 @@ _UNSAFE_KEY = re.compile(
     r"sessionid|endpoint|host|server|serverid)$"
 )
 _TRACEBACK = re.compile(
-    r"(?:Traceback \(most recent call last\):|^\s*File \".+\", line \d+|^\s*at .+\(.+:\d+:\d+\))",
-    re.M,
+    r"Traceback \(most recent call last\):.*?(?=\n\S|\Z)"
+    r"|File \".+?\", line \d+(?:, in .+)?"
+    r"|^\s*at .+\(.+:\d+:\d+\)"
+    r"|During handling of the above exception, another exception occurred:",
+    re.M | re.S,
 )
 _CAMEL = re.compile(r"([a-z0-9])([A-Z])")
+_DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 @dataclass(frozen=True)
@@ -107,35 +111,88 @@ def _unsafe_key(name: str) -> bool:
     return bool(_UNSAFE_KEY.search(compact) or _UNSAFE_KEY.search(name.casefold()))
 
 
-def _hints(tool: dict[str, Any]) -> tuple[bool | None, bool | None]:
+def _as_bool(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _hints(tool: dict[str, Any]) -> tuple[bool | None, bool | None, bool]:
+    """Return readOnlyHint, destructiveHint, and whether annotations conflict."""
     annotations = tool.get("annotations")
-    read_only = tool.get("readOnlyHint")
-    destructive = tool.get("destructiveHint")
+    top_read = _as_bool(tool.get("readOnlyHint"))
+    top_destructive = _as_bool(tool.get("destructiveHint"))
+    nested_read = None
+    nested_destructive = None
     if isinstance(annotations, dict):
-        if read_only is None:
-            read_only = annotations.get("readOnlyHint")
-        if destructive is None:
-            destructive = annotations.get("destructiveHint")
-    read_flag = read_only if isinstance(read_only, bool) else None
-    destructive_flag = destructive if isinstance(destructive, bool) else None
-    return read_flag, destructive_flag
+        nested_read = _as_bool(annotations.get("readOnlyHint"))
+        nested_destructive = _as_bool(annotations.get("destructiveHint"))
+    conflict = False
+    if top_read is not None and nested_read is not None and top_read != nested_read:
+        conflict = True
+    if (
+        top_destructive is not None
+        and nested_destructive is not None
+        and top_destructive != nested_destructive
+    ):
+        conflict = True
+    read_only = nested_read if nested_read is not None else top_read
+    destructive = nested_destructive if nested_destructive is not None else top_destructive
+    if read_only is True and destructive is True:
+        conflict = True
+    return read_only, destructive, conflict
 
 
-def _legacy_allowed(entry_id: str, tool_name: str) -> bool:
-    return tool_name in _LEGACY.get(entry_id, "").split()
-
-
-def _schema_keys(schema: Any) -> list[str]:
-    keys: list[str] = []
+def _schema_unsafe_reason(schema: Any, *, depth: int = 0) -> str | None:
+    if depth > 12 or schema is None:
+        return None
+    if isinstance(schema, list):
+        for item in schema:
+            reason = _schema_unsafe_reason(item, depth=depth + 1)
+            if reason:
+                return reason
+        return None
     if not isinstance(schema, dict):
-        return keys
+        return None
     properties = schema.get("properties")
     if isinstance(properties, dict):
-        keys.extend(str(key) for key in properties)
+        for key, value in properties.items():
+            if _unsafe_key(str(key)):
+                return f"parameter {key!r} is a write/SQL/URL/identity override"
+            reason = _schema_unsafe_reason(value, depth=depth + 1)
+            if reason:
+                return reason
     required = schema.get("required")
     if isinstance(required, list):
-        keys.extend(str(key) for key in required)
-    return keys
+        for key in required:
+            if _unsafe_key(str(key)):
+                return f"parameter {key!r} is a write/SQL/URL/identity override"
+    for union_key in ("anyOf", "oneOf", "allOf", "prefixItems"):
+        if union_key in schema:
+            reason = _schema_unsafe_reason(schema.get(union_key), depth=depth + 1)
+            if reason:
+                return reason
+    if "items" in schema:
+        reason = _schema_unsafe_reason(schema.get("items"), depth=depth + 1)
+        if reason:
+            return reason
+    additional = schema.get("additionalProperties")
+    if isinstance(additional, dict):
+        reason = _schema_unsafe_reason(additional, depth=depth + 1)
+        if reason:
+            return reason
+    pattern_properties = schema.get("patternProperties")
+    if isinstance(pattern_properties, dict):
+        for key, value in pattern_properties.items():
+            if _unsafe_key(str(key)):
+                return f"parameter {key!r} is a write/SQL/URL/identity override"
+            reason = _schema_unsafe_reason(value, depth=depth + 1)
+            if reason:
+                return reason
+    defs = schema.get("$defs") or schema.get("definitions")
+    if isinstance(defs, dict):
+        reason = _schema_unsafe_reason(list(defs.values()), depth=depth + 1)
+        if reason:
+            return reason
+    return None
 
 
 def _matched_template(tool: dict[str, Any]) -> str | None:
@@ -176,18 +233,23 @@ def decide_probe_tool(
     entry_id: str = "",
 ) -> ProbeToolDecision:
     """Apply annotation + name/schema locks. Does not invoke the tool."""
+    del entry_id  # legacy name exceptions are not used for proactive scans
     name = str(tool.get("name") or "").strip()
-    read_only, destructive = _hints(tool)
+    read_only, destructive, conflict = _hints(tool)
     schema = tool.get("inputSchema") if isinstance(tool.get("inputSchema"), dict) else {}
     normalized = normalize_tool_name(name)
 
+    if conflict:
+        return ProbeToolDecision(
+            name, False, "conflicting tool annotations", read_only, destructive, None
+        )
     if destructive is True:
         return ProbeToolDecision(
             name, False, "destructiveHint is true", read_only, destructive, None
         )
     if read_only is False:
         return ProbeToolDecision(name, False, "readOnlyHint is false", read_only, destructive, None)
-    if read_only is not True and not _legacy_allowed(entry_id, name):
+    if read_only is not True:
         return ProbeToolDecision(
             name,
             False,
@@ -204,16 +266,9 @@ def decide_probe_tool(
         return ProbeToolDecision(
             name, False, "tool name matches write/command blacklist", read_only, destructive, None
         )
-    for key in _schema_keys(schema):
-        if _unsafe_key(key):
-            return ProbeToolDecision(
-                name,
-                False,
-                f"parameter {key!r} is a write/SQL/URL/identity override",
-                read_only,
-                destructive,
-                None,
-            )
+    unsafe_schema = _schema_unsafe_reason(schema)
+    if unsafe_schema:
+        return ProbeToolDecision(name, False, unsafe_schema, read_only, destructive, None)
     template = _matched_template(tool)
     if template is None:
         return ProbeToolDecision(
@@ -247,63 +302,152 @@ def sanitize_payload(payload: Any, *, limit: int = PAYLOAD_LIMIT_BYTES) -> str:
     encoded = text.encode("utf-8")
     if len(encoded) <= limit:
         return text
-    clipped = encoded[:limit]
+    suffix = _TRUNCATE_SUFFIX.encode("utf-8")
+    budget = max(0, limit - len(suffix))
+    clipped = encoded[:budget]
     while clipped:
         try:
-            return clipped.decode("utf-8") + "…[truncated]"
+            return clipped.decode("utf-8") + _TRUNCATE_SUFFIX
         except UnicodeDecodeError:
             clipped = clipped[:-1]
-    return "…[truncated]"
+    return _TRUNCATE_SUFFIX[:limit]
 
 
-def parse_time_meta(payload: Any) -> dict[str, Any] | None:
-    data = payload
-    if isinstance(payload, str):
+def _as_mapping(payload: Any) -> dict[str, Any] | None:
+    if hasattr(payload, "model_dump"):
+        dumped = payload.model_dump(mode="json")
+        return dumped if isinstance(dumped, dict) else None
+    if isinstance(payload, dict):
+        return payload
+    return None
+
+
+def unwrap_probe_payload(payload: Any) -> tuple[Any, bool, str | None]:
+    """Unwrap a standard MCP CallToolResult. ``isError=True`` is a failed probe."""
+    mapping = _as_mapping(payload)
+    if mapping is None:
+        if isinstance(payload, str):
+            try:
+                parsed = json.loads(payload)
+            except json.JSONDecodeError:
+                return payload, False, None
+            return unwrap_probe_payload(parsed)
+        return payload, False, None
+    is_error = mapping.get("isError") is True
+    body: Any = mapping
+    if "structuredContent" in mapping or "content" in mapping or "isError" in mapping:
+        structured = mapping.get("structuredContent")
+        if structured is not None:
+            body = structured
+        else:
+            texts = [
+                str(block.get("text") or "")
+                for block in mapping.get("content") or []
+                if isinstance(block, dict) and block.get("type") == "text"
+            ]
+            if len(texts) == 1:
+                try:
+                    body = json.loads(texts[0])
+                except json.JSONDecodeError:
+                    body = texts[0]
+            elif texts:
+                body = "\n".join(texts)
+        if isinstance(body, dict) and set(body) == {"result"}:
+            inner = body.get("result")
+            if isinstance(inner, str):
+                try:
+                    body = json.loads(inner)
+                except json.JSONDecodeError:
+                    body = inner
+            else:
+                body = inner
+    error = None
+    if is_error:
+        error = sanitize_payload(body if body not in (None, "") else "MCP tool returned isError")
+    return body, is_error, error
+
+
+def _parse_watermark(value: Any) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        if _DATE_ONLY.fullmatch(text):
+            parsed = datetime.fromisoformat(text)
+            return parsed.replace(tzinfo=_CST)
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=_CST)
+    return parsed
+
+
+def _extract_time_meta(data: Any) -> dict[str, Any] | None:
+    if isinstance(data, str):
         try:
-            data = json.loads(payload)
+            data = json.loads(data)
         except json.JSONDecodeError:
             return None
     if not isinstance(data, dict):
         return None
     meta = data.get("_time_meta")
-    if not isinstance(meta, dict):
-        nested = data.get("result")
-        if isinstance(nested, dict):
-            meta = nested.get("_time_meta")
-        structured = data.get("structuredContent")
-        if meta is None and isinstance(structured, dict):
-            meta = structured.get("_time_meta")
-            result = structured.get("result")
-            if meta is None and isinstance(result, dict):
-                meta = result.get("_time_meta")
-            elif meta is None and isinstance(result, str):
-                try:
-                    parsed = json.loads(result)
-                except json.JSONDecodeError:
-                    parsed = None
-                if isinstance(parsed, dict):
-                    meta = parsed.get("_time_meta")
+    if isinstance(meta, dict):
+        return meta
+    nested = data.get("result")
+    nested_meta = nested.get("_time_meta") if isinstance(nested, dict) else None
+    if isinstance(nested_meta, dict):
+        return nested_meta
+    if isinstance(nested, str):
+        return _extract_time_meta(nested)
+    return None
+
+
+def parse_time_meta(payload: Any) -> dict[str, Any] | None:
+    body, is_error, _error = unwrap_probe_payload(payload)
+    if is_error:
+        return None
+    meta = _extract_time_meta(body)
+    if meta is None and body is not payload:
+        meta = _extract_time_meta(payload)
     if not isinstance(meta, dict):
         return None
-    watermark = (
+    watermark_raw = (
         meta.get("watermark")
         or meta.get("as_of")
         or meta.get("data_as_of")
         or meta.get("cutoff")
         or meta.get("until")
     )
-    if watermark is None or str(watermark).strip() == "":
+    parsed = _parse_watermark(watermark_raw)
+    if parsed is None:
         return None
-    completeness = str(meta.get("completeness") or meta.get("complete") or "verified")
-    if completeness in {"true", "1", "complete"}:
+    complete_flag = meta.get("complete")
+    completeness_raw = meta.get("completeness")
+    if complete_flag is False:
+        completeness = "partial"
+    elif completeness_raw is None and complete_flag is True:
         completeness = "verified"
-    if completeness not in {"verified", "partial", "unverified", "unknown"}:
-        completeness = "verified"
+    elif completeness_raw is None:
+        completeness = "unknown"
+    else:
+        completeness = str(completeness_raw)
+        if completeness in {"true", "1", "complete"}:
+            completeness = "verified"
+        if completeness not in {"verified", "partial", "unverified", "unknown"}:
+            completeness = "unverified"
+    now = datetime.now(_CST)
     stale = bool(meta.get("stale") is True or str(meta.get("status") or "") == "stale")
+    if parsed > now + _FUTURE_SKEW:
+        return None
+    if now - parsed > _FRESHNESS:
+        stale = True
+    verified = completeness == "verified" and complete_flag is not False and not stale
     return {
-        "watermark": str(watermark),
+        "watermark": parsed.isoformat(timespec="seconds"),
         "completeness": completeness,
         "stale": stale,
+        "verified": verified,
     }
 
 
@@ -317,24 +461,34 @@ def evidence_from_payload(
     error: str | None = None,
     collected_at: str | None = None,
 ) -> ProbeEvidence:
-    excerpt = sanitize_payload(payload if ok else (error or payload or ""))
+    body, is_error, unwrap_error = unwrap_probe_payload(payload)
+    failed = (not ok) or is_error
+    err_text = error or unwrap_error
+    excerpt = sanitize_payload(body if not failed else (err_text or body or ""))
     stamp = collected_at or collected_at_now()
-    meta = parse_time_meta(payload) if ok else None
-    if meta is None:
+    clean_error = sanitize_payload(err_text) if err_text else None
+    meta = parse_time_meta(payload) if not failed else None
+    if meta is None or not meta.get("verified"):
+        status: WatermarkStatus = "stale" if meta and meta.get("stale") else "unknown_external_mcp"
+        completeness = str(meta["completeness"]) if meta else "unknown"
+        watermark = str(meta["watermark"]) if meta else None
+        if status != "stale":
+            watermark = None if meta is None else watermark
+            if meta is None:
+                completeness = "unknown"
         return ProbeEvidence(
             source_id=source_id,
             source_name=source_name,
             tool_name=tool_name,
             collected_at=stamp,
-            watermark=None,
-            completeness="unknown",
-            watermark_status="unknown_external_mcp",
+            watermark=None if meta is None else watermark,
+            completeness="unknown" if meta is None else completeness,
+            watermark_status=status if meta is not None else "unknown_external_mcp",
             label=EXTERNAL_MCP_LABEL,
             payload_excerpt=excerpt,
-            ok=ok,
-            error=error,
+            ok=not failed,
+            error=clean_error,
         )
-    status: WatermarkStatus = "stale" if meta["stale"] else "verified"
     return ProbeEvidence(
         source_id=source_id,
         source_name=source_name,
@@ -342,9 +496,9 @@ def evidence_from_payload(
         collected_at=stamp,
         watermark=str(meta["watermark"]),
         completeness=str(meta["completeness"]),
-        watermark_status=status,
-        label="" if status == "verified" else EXTERNAL_MCP_LABEL,
+        watermark_status="verified",
+        label="",
         payload_excerpt=excerpt,
-        ok=ok,
-        error=error,
+        ok=True,
+        error=None,
     )

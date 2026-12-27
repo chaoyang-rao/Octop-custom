@@ -5,8 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import secrets
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.utils.ssrf_guard import (
@@ -63,7 +64,21 @@ def custom_mcp_source_id(
     *,
     parent_instance_id: str = "",
 ) -> str:
-    return f"custom:{custom_mcp_persistent_id(server_name, spec, parent_instance_id=parent_instance_id)}"
+    persistent = custom_mcp_persistent_id(server_name, spec, parent_instance_id=parent_instance_id)
+    if parent_instance_id:
+        return f"custom:{parent_instance_id}:{persistent}"
+    return f"custom:{persistent}"
+
+
+def _normalize_endpoint(url: str) -> str:
+    text = str(url or "").strip()
+    parts = urlsplit(text)
+    if not parts.scheme:
+        return text
+    host = (parts.hostname or "").lower().rstrip(".")
+    netloc = host if not parts.port else f"{host}:{parts.port}"
+    path = parts.path.rstrip("/") or ""
+    return urlunsplit((parts.scheme.lower(), netloc, path, "", ""))
 
 
 def custom_mcp_schema_fingerprint(spec: dict[str, Any] | None) -> str:
@@ -78,12 +93,19 @@ def custom_mcp_schema_fingerprint(spec: dict[str, Any] | None) -> str:
             payload["command"] = str(spec.get("command") or "")
             payload["args"] = [str(item) for item in (spec.get("args") or [])]
         else:
-            payload["url"] = str(spec.get("url") or "")
+            payload["url"] = _normalize_endpoint(str(spec.get("url") or ""))
         tools = spec.get("tools")
         if isinstance(tools, list):
             payload["tools"] = tools
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def new_custom_mcp_persistent_id(parent_instance_id: str = "") -> str:
+    token = secrets.token_hex(16)
+    if parent_instance_id:
+        return f"{parent_instance_id}:{token}"
+    return token
 
 
 def custom_mcp_allows_auto_probe(spec: dict[str, Any] | None) -> bool:
@@ -308,7 +330,16 @@ def validate_servers_map(
             raise ValueError(f"server name {key!r} conflicts with a built-in connector")
         if key in out:
             raise ValueError(f"duplicate server name {key!r}")
-        out[key] = normalize_server_spec(key, raw)
+        spec = normalize_server_spec(key, raw)
+        if not str(spec.get("persistent_id") or "").strip():
+            spec["persistent_id"] = new_custom_mcp_persistent_id()
+        out[key] = spec
+    seen_ids: set[str] = set()
+    for spec in out.values():
+        persistent_id = str(spec.get("persistent_id") or "")
+        if persistent_id in seen_ids:
+            spec["persistent_id"] = new_custom_mcp_persistent_id()
+        seen_ids.add(str(spec.get("persistent_id") or ""))
     return out
 
 
@@ -454,7 +485,9 @@ def _same_destination(spec: dict[str, Any], old: dict[str, Any]) -> bool:
     if transport != old.get("transport"):
         return False
     if transport == "streamable_http":
-        return str(spec.get("url") or "").strip() == old.get("url")
+        return _normalize_endpoint(str(spec.get("url") or "")) == _normalize_endpoint(
+            str(old.get("url") or "")
+        )
     return (
         transport == "stdio"
         and str(spec.get("command") or "").strip() == old.get("command")
@@ -497,18 +530,33 @@ def merge_preserved_oauth(
 ) -> dict[str, Any]:
     """Keep credentials bound to the saved server and its original destination."""
     out: dict[str, Any] = {}
+    unmatched_old = {
+        name: spec
+        for name, spec in existing.items()
+        if name not in new_servers and isinstance(spec, dict)
+    }
     for name, raw in new_servers.items():
         if not isinstance(raw, dict):
             out[name] = raw
             continue
-        old = existing.get(name) or {}
+        raw_old = existing.get(name)
+        old: dict[str, Any] = raw_old if isinstance(raw_old, dict) else {}
         spec = restore_masked_credentials(name, raw, old)
         spec.pop(_OAUTH_KEY, None)
         if not str(spec.get("persistent_id") or "").strip():
             kept = str(old.get("persistent_id") or "").strip()
+            if not kept:
+                for old_name, old_spec in list(unmatched_old.items()):
+                    if _same_destination(spec, old_spec):
+                        kept = str(old_spec.get("persistent_id") or "").strip()
+                        if kept:
+                            unmatched_old.pop(old_name, None)
+                            old = old_spec
+                            break
             if kept:
                 spec["persistent_id"] = kept
-        if _same_destination(spec, old):
+        destination_unchanged = bool(old) and _same_destination(spec, old)
+        if destination_unchanged:
             old_oauth = old.get(_OAUTH_KEY)
             if isinstance(old_oauth, dict) and str(old_oauth.get("access_token") or "").strip():
                 spec[_OAUTH_KEY] = dict(old_oauth)

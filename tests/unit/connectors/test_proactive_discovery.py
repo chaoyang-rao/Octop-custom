@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,18 +14,22 @@ from tests.unit.connectors.test_enterprise_mcp_sync import node as node
 
 from octop.infra.agents.settings.profile import dump_id_list
 from octop.infra.connectors.builder import mcp_server_name
-from octop.infra.connectors.custom_mcp import custom_mcp_source_id
+from octop.infra.connectors.custom_mcp import custom_mcp_source_id, merge_preserved_oauth
 from octop.infra.connectors.proactive_discovery import (
+    HttpProbeRuntime,
     ProactiveSource,
     discover_proactive_sources,
     run_first_day_health_check,
+    schema_fingerprint_for,
 )
 from octop.infra.connectors.proactive_policy import (
     EXTERNAL_MCP_LABEL,
     PAYLOAD_LIMIT_BYTES,
     decide_probe_tool,
     evidence_from_payload,
+    parse_time_meta,
     sanitize_payload,
+    unwrap_probe_payload,
 )
 from octop.infra.connectors.probe import normalize_tools
 
@@ -90,6 +96,19 @@ def _tool(
     if annotations:
         item["annotations"] = annotations
     return item
+
+
+_CST = timezone(timedelta(hours=8))
+
+
+def _fresh_watermark() -> str:
+    return datetime.now(_CST).replace(microsecond=0).isoformat(timespec="seconds")
+
+
+def _parent_id(node: Any, user_id: int) -> str:
+    row = node.services.connector_repo.get_by_user_kind(user_id, "custom-mcp")
+    assert row is not None
+    return str(row.instance_id)
 
 
 def _discover(node: Any, user_id: int, **kwargs: Any) -> list[ProactiveSource]:
@@ -185,11 +204,13 @@ async def test_discover_enterprise_custom_shared_experts_and_dedup(node: Any) ->
     assert set(enterprise.visible_agent_ids) >= {"alice-expert", "alice-expert-2", "cer_quality01"}
     assert sum(1 for item in sources if item.source_id == enterprise.source_id) == 1
 
+    alice_parent = _parent_id(node, node.alice.id)
+    bob_parent = _parent_id(node, node.bob.id)
     custom_ids = {item.source_id for item in _by_kind(sources, "custom_mcp")}
-    assert "custom:peer-stable" in custom_ids
-    assert "custom:stdio-stable" in custom_ids
-    assert "custom:shared-stable" in custom_ids
-    assert "custom:private-stable" not in custom_ids
+    assert f"custom:{alice_parent}:peer-stable" in custom_ids
+    assert f"custom:{alice_parent}:stdio-stable" in custom_ids
+    assert f"custom:{bob_parent}:shared-stable" in custom_ids
+    assert f"custom:{bob_parent}:private-stable" not in custom_ids
 
     renamed = dict(node.connector.get_custom_servers(node.alice.id))
     renamed["peer-http"] = {
@@ -198,7 +219,9 @@ async def test_discover_enterprise_custom_shared_experts_and_dedup(node: Any) ->
     }
     node.connector.put_custom_servers(node.alice.id, renamed)
     after_rename = _discover(node, node.alice.id)
-    peer = next(item for item in after_rename if item.source_id == "custom:peer-stable")
+    peer = next(
+        item for item in after_rename if item.source_id == f"custom:{alice_parent}:peer-stable"
+    )
     assert peer.display_name == "改名后的同事看板"
     old_fp = peer.schema_fingerprint
 
@@ -208,10 +231,12 @@ async def test_discover_enterprise_custom_shared_experts_and_dedup(node: Any) ->
     }
     node.connector.put_custom_servers(node.alice.id, renamed)
     previous = {item.source_id: item for item in after_rename}
-    peer_before = previous["custom:peer-stable"]
+    peer_before = previous[f"custom:{alice_parent}:peer-stable"]
     peer_before.trust_state = "trusted_readonly"
     after_schema = _discover(node, node.alice.id, previous=previous)
-    peer_after = next(item for item in after_schema if item.source_id == "custom:peer-stable")
+    peer_after = next(
+        item for item in after_schema if item.source_id == f"custom:{alice_parent}:peer-stable"
+    )
     assert peer_after.schema_fingerprint != old_fp
     assert peer_after.trust_state == "candidate_unverified"
 
@@ -299,13 +324,14 @@ async def test_stdio_and_write_tools_never_invoke_executor() -> None:
 
 
 async def test_readonly_health_probe_runs_and_honors_time_meta() -> None:
+    watermark = _fresh_watermark()
     runtime = FakeRuntime(
         tools=[_tool("health"), _tool("delete_all", readonly=False)],
         payloads={
             "health": {
                 "ok": True,
                 "_time_meta": {
-                    "watermark": "2026-12-27T10:00:00+08:00",
+                    "watermark": watermark,
                     "completeness": "verified",
                 },
             }
@@ -316,7 +342,7 @@ async def test_readonly_health_probe_runs_and_honors_time_meta() -> None:
     assert runtime.tool_calls == ["health"]
     assert report.recommended_action == "ready_for_onboarding"
     assert report.has_valid_time_meta is True
-    assert report.evidences[0].watermark == "2026-12-27T10:00:00+08:00"
+    assert report.evidences[0].watermark == watermark
     assert report.evidences[0].watermark_status == "verified"
     assert report.evidences[0].completeness == "verified"
 
@@ -341,7 +367,7 @@ def test_payload_truncation_and_traceback_scrub() -> None:
     dirty = 'Traceback (most recent call last):\n  File "app.py", line 9\n' + ("汉" * 20000)
     cleaned = sanitize_payload(dirty)
     assert "Traceback" not in cleaned
-    assert len(cleaned.encode("utf-8")) <= PAYLOAD_LIMIT_BYTES + len("…[truncated]".encode())
+    assert len(cleaned.encode("utf-8")) <= PAYLOAD_LIMIT_BYTES
     evidence = evidence_from_payload(
         source_id="custom:x",
         source_name="x",
@@ -349,9 +375,7 @@ def test_payload_truncation_and_traceback_scrub() -> None:
         payload={"blob": "a" * (PAYLOAD_LIMIT_BYTES + 50)},
         ok=True,
     )
-    assert len(evidence.payload_excerpt.encode("utf-8")) <= PAYLOAD_LIMIT_BYTES + len(
-        "…[truncated]".encode()
-    )
+    assert len(evidence.payload_excerpt.encode("utf-8")) <= PAYLOAD_LIMIT_BYTES
 
 
 def test_probe_normalize_keeps_tool_annotations() -> None:
@@ -369,15 +393,18 @@ def test_probe_normalize_keeps_tool_annotations() -> None:
     assert records[1] == {"name": "status", "description": ""}
 
 
-def test_legacy_board_tool_exception_is_not_a_global_get_wildcard() -> None:
-    allowed = decide_probe_tool(_tool("dj_overview", readonly=None), entry_id="dianjian")
-    denied = decide_probe_tool(_tool("get_overview", readonly=None), entry_id="quality")
-    assert allowed.allowed is True
-    assert denied.allowed is False
+def test_missing_annotations_are_denied_even_for_legacy_names() -> None:
+    denied_legacy = decide_probe_tool(_tool("dj_overview", readonly=None), entry_id="dianjian")
+    denied_get = decide_probe_tool(_tool("get_overview", readonly=None), entry_id="quality")
+    assert denied_legacy.allowed is False
+    assert denied_get.allowed is False
 
 
 def test_custom_source_id_helper_prefers_persistent_id() -> None:
-    assert custom_mcp_source_id("renamed", {"persistent_id": "keep-me"}) == "custom:keep-me"
+    assert (
+        custom_mcp_source_id("renamed", {"persistent_id": "keep-me"}, parent_instance_id="parent-a")
+        == "custom:parent-a:keep-me"
+    )
 
 
 @pytest.mark.parametrize(
@@ -400,3 +427,448 @@ def test_custom_source_id_helper_prefers_persistent_id() -> None:
 )
 def test_lock_rejects_unsafe_tools(tool: dict[str, Any]) -> None:
     assert decide_probe_tool(tool).allowed is False
+
+
+def test_p0_conflicting_annotations_and_nested_schema_are_denied() -> None:
+    conflict = _tool("health")
+    conflict["readOnlyHint"] = True
+    conflict["annotations"] = {"readOnlyHint": False}
+    assert decide_probe_tool(conflict).allowed is False
+    both = _tool("health", readonly=True, destructive=True)
+    assert decide_probe_tool(both).allowed is False
+    nested_object = _tool(
+        "health",
+        schema={
+            "type": "object",
+            "properties": {
+                "filter": {
+                    "type": "object",
+                    "properties": {"sql": {"type": "string"}},
+                }
+            },
+        },
+    )
+    nested_array = _tool(
+        "overview",
+        schema={
+            "type": "object",
+            "properties": {
+                "rows": {
+                    "type": "array",
+                    "items": {"type": "object", "properties": {"command": {"type": "string"}}},
+                }
+            },
+        },
+    )
+    nested_anyof = _tool(
+        "status",
+        schema={"anyOf": [{"type": "object", "properties": {"url": {"type": "string"}}}]},
+    )
+    nested_oneof = _tool(
+        "summary",
+        schema={"oneOf": [{"type": "object", "properties": {"user_id": {"type": "string"}}}]},
+    )
+    assert decide_probe_tool(nested_object).allowed is False
+    assert decide_probe_tool(nested_array).allowed is False
+    assert decide_probe_tool(nested_anyof).allowed is False
+    assert decide_probe_tool(nested_oneof).allowed is False
+
+
+async def test_p0_health_check_uses_runtime_tools_list_only() -> None:
+    assert "tools" not in inspect.signature(run_first_day_health_check).parameters
+    runtime = FakeRuntime(tools=[_tool("health", readonly=None)])
+    report = await run_first_day_health_check(_source(), runtime=runtime)
+    assert runtime.list_calls == 1
+    assert runtime.tool_calls == []
+    assert report.readonly_tools == []
+    assert report.recommended_action != "ready_for_onboarding"
+
+
+async def test_p0_terminal_states_never_enter_runtime_or_get_rewritten() -> None:
+    runtime = FakeRuntime(tools=[_tool("health")])
+    for state in ("auth_expired", "unavailable", "blocked_write"):
+        source = _source(trust_state=state, schema_fingerprint="old", config_fingerprint="old")
+        report = await run_first_day_health_check(source, runtime=runtime)
+        assert runtime.list_calls == 0
+        assert runtime.tool_calls == []
+        assert report.source.trust_state == state
+        assert report.recommended_action != "ready_for_onboarding"
+    drifted = _source(
+        trust_state="auth_expired",
+        schema_fingerprint="old",
+        config_fingerprint="old",
+    )
+    current = _source(
+        trust_state="auth_expired",
+        schema_fingerprint="new",
+        config_fingerprint="new",
+    )
+    from octop.infra.connectors.proactive_discovery import _apply_previous
+
+    _apply_previous(current, {current.source_id: drifted})
+    assert current.trust_state == "auth_expired"
+    unavailable = _source(
+        trust_state="unavailable",
+        schema_fingerprint="new",
+        config_fingerprint="new",
+    )
+    _apply_previous(
+        unavailable,
+        {
+            unavailable.source_id: _source(
+                trust_state="unavailable",
+                schema_fingerprint="old",
+                config_fingerprint="old",
+            )
+        },
+    )
+    assert unavailable.trust_state == "unavailable"
+
+
+async def test_p0_revalidate_before_list_and_call_and_endpoint_change_drops_oauth(
+    node: Any,
+) -> None:
+    runtime = FakeRuntime(tools=[_tool("health")], payloads={"health": {"ok": True}})
+
+    def deny(_source: ProactiveSource) -> None:
+        raise PermissionError("revoked")
+
+    denied = await run_first_day_health_check(_source(), runtime=runtime, revalidate=deny)
+    assert runtime.list_calls == 0
+    assert denied.source.trust_state == "auth_expired"
+
+    calls = {"n": 0}
+
+    def revoke_after_list(_source: ProactiveSource) -> None:
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise PermissionError("revoked")
+
+    runtime2 = FakeRuntime(tools=[_tool("health")], payloads={"health": {"ok": True}})
+    failed = await run_first_day_health_check(
+        _source(), runtime=runtime2, revalidate=revoke_after_list
+    )
+    assert runtime2.list_calls == 1
+    assert runtime2.tool_calls == []
+    assert failed.recommended_action != "ready_for_onboarding"
+
+    node.connector.put_custom_servers(
+        node.alice.id,
+        {
+            "peer-http": {
+                "transport": "streamable_http",
+                "url": "https://peer.example/mcp",
+                "persistent_id": "peer-stable",
+            }
+        },
+    )
+    node.connector.apply_custom_server_oauth(
+        node.alice.id,
+        "peer-http",
+        {"access_token": "old-token", "oauth_client_id": "cid"},
+        issuer="https://peer.example",
+        resource="https://peer.example/mcp",
+    )
+    before = _discover(node, node.alice.id)
+    parent = _parent_id(node, node.alice.id)
+    prior = next(item for item in before if item.source_id == f"custom:{parent}:peer-stable")
+    prior.trust_state = "trusted_readonly"
+    node.connector.put_custom_servers(
+        node.alice.id,
+        {
+            "peer-http": {
+                "transport": "streamable_http",
+                "url": "https://peer.example/mcp-v2",
+                "persistent_id": "peer-stable",
+            }
+        },
+    )
+    stored = node.connector.get_custom_servers(node.alice.id)["peer-http"]
+    assert "oauth" not in stored or not stored.get("oauth", {}).get("access_token")
+    after = _discover(node, node.alice.id, previous={prior.source_id: prior})
+    changed = next(item for item in after if item.source_id == prior.source_id)
+    assert changed.trust_state == "candidate_unverified"
+    assert changed.schema_fingerprint != prior.schema_fingerprint
+
+
+async def test_p1_call_tool_result_is_error_never_ready() -> None:
+    runtime = FakeRuntime(
+        tools=[_tool("health")],
+        payloads={
+            "health": {
+                "isError": True,
+                "content": [{"type": "text", "text": "upstream failed"}],
+                "structuredContent": {
+                    "_time_meta": {
+                        "watermark": _fresh_watermark(),
+                        "completeness": "verified",
+                    }
+                },
+            }
+        },
+    )
+    report = await run_first_day_health_check(_source(), runtime=runtime)
+    assert report.evidences[0].ok is False
+    assert report.recommended_action != "ready_for_onboarding"
+    body, is_error, error = unwrap_probe_payload(runtime.payloads["health"])
+    assert is_error is True
+    assert error
+    assert body["_time_meta"]["completeness"] == "verified"
+
+
+def test_p1_time_meta_rejects_bad_dates_incomplete_and_stale() -> None:
+    watermark = _fresh_watermark()
+    bad = parse_time_meta({"_time_meta": {"watermark": "yesterday", "completeness": "verified"}})
+    assert bad is None
+    incomplete = parse_time_meta(
+        {"_time_meta": {"watermark": watermark, "complete": False, "completeness": "verified"}}
+    )
+    assert incomplete is not None
+    assert incomplete["verified"] is False
+    unverified = parse_time_meta(
+        {"_time_meta": {"watermark": watermark, "completeness": "partial"}}
+    )
+    assert unverified is not None
+    assert unverified["verified"] is False
+    missing = parse_time_meta({"_time_meta": {"watermark": watermark}})
+    assert missing is not None
+    assert missing["verified"] is False
+    stale = parse_time_meta(
+        {
+            "_time_meta": {
+                "watermark": "2020-01-01T00:00:00+08:00",
+                "completeness": "verified",
+            }
+        }
+    )
+    assert stale is not None
+    assert stale["stale"] is True
+    assert stale["verified"] is False
+    evidence = evidence_from_payload(
+        source_id="custom:x",
+        source_name="x",
+        tool_name="health",
+        payload={"_time_meta": {"watermark": watermark, "complete": False}},
+        ok=True,
+    )
+    assert evidence.watermark_status != "verified"
+
+
+def test_p1_sanitizer_strips_inline_traceback_and_caps_bytes() -> None:
+    dirty_error = 'failed Traceback (most recent call last): File "app.py", line 9 boom'
+    evidence = evidence_from_payload(
+        source_id="custom:x",
+        source_name="x",
+        tool_name="health",
+        payload=dirty_error,
+        ok=False,
+        error=dirty_error,
+    )
+    assert evidence.error is not None
+    assert "Traceback" not in evidence.error
+    assert "Traceback" not in evidence.payload_excerpt
+    huge = "汉" * 20000
+    cleaned = sanitize_payload(huge)
+    assert cleaned.endswith("…[truncated]")
+    assert len(cleaned.encode("utf-8")) <= PAYLOAD_LIMIT_BYTES
+
+
+async def test_p1_persistent_id_is_parent_scoped_and_inherited_on_save(node: Any) -> None:
+    node.connector.put_custom_servers(
+        node.alice.id,
+        {
+            "peer-http": {
+                "transport": "streamable_http",
+                "url": "https://peer.example/mcp",
+                "persistent_id": "same-name",
+            }
+        },
+    )
+    node.connector.put_custom_servers(
+        node.bob.id,
+        {
+            "peer-http": {
+                "transport": "streamable_http",
+                "url": "https://bob.example/mcp",
+                "persistent_id": "same-name",
+                "shared": True,
+            }
+        },
+    )
+    alice_parent = _parent_id(node, node.alice.id)
+    bob_parent = _parent_id(node, node.bob.id)
+    alice_ids = {item.source_id for item in _discover(node, node.alice.id)}
+    assert f"custom:{alice_parent}:same-name" in alice_ids
+    assert f"custom:{bob_parent}:same-name" in alice_ids
+    stored = node.connector.get_custom_servers(node.alice.id)["peer-http"]["persistent_id"]
+    node.connector.put_custom_servers(
+        node.alice.id,
+        {
+            "peer-http": {
+                "transport": "streamable_http",
+                "url": "https://peer.example/mcp",
+                "display_name": "改名",
+            }
+        },
+    )
+    assert node.connector.get_custom_servers(node.alice.id)["peer-http"]["persistent_id"] == stored
+    node.connector.put_custom_servers(
+        node.alice.id,
+        {
+            "peer-renamed": {
+                "transport": "streamable_http",
+                "url": "https://peer.example/mcp",
+            }
+        },
+    )
+    renamed = node.connector.get_custom_servers(node.alice.id)["peer-renamed"]
+    assert renamed["persistent_id"] == stored
+    merged = merge_preserved_oauth(
+        {"peer-http": {"transport": "streamable_http", "url": "https://peer.example/mcp"}},
+        {
+            "peer-http": {
+                "transport": "streamable_http",
+                "url": "https://peer.example/mcp",
+                "persistent_id": "keep-me",
+            }
+        },
+    )
+    assert merged["peer-http"]["persistent_id"] == "keep-me"
+
+
+async def test_p1_cer_fail_close_without_authoritative_status(node: Any) -> None:
+    await authorize(node)
+    node.services.agent_repo.create(
+        agent_id="cer_quality01",
+        user_id=node.alice.id,
+        name="企业质量专家",
+        mcp_servers=dump_id_list([]),
+        config_json='{"enterprise_resource":{"resource_id":"quality"}}',
+    )
+    closed = _discover(node, node.alice.id)
+    assert all(item.source_id != "cer:cer_quality01" for item in closed)
+    revoked = _discover(
+        node,
+        node.alice.id,
+        enterprise_resources=SimpleNamespace(
+            status=lambda _user: {
+                "resources": [
+                    {
+                        "kind": "expert",
+                        "target_id": "cer_quality01",
+                        "enabled": False,
+                        "paused": False,
+                    }
+                ]
+            }
+        ),
+        enterprise_user=node.alice,
+    )
+    assert all(item.source_id != "cer:cer_quality01" for item in revoked)
+    allowed = _discover(
+        node,
+        node.alice.id,
+        enterprise_resources=SimpleNamespace(
+            status=lambda _user: {
+                "resources": [
+                    {
+                        "kind": "expert",
+                        "target_id": "cer_quality01",
+                        "enabled": True,
+                        "paused": False,
+                    }
+                ]
+            }
+        ),
+        enterprise_user=node.alice,
+    )
+    assert any(item.source_id == "cer:cer_quality01" for item in allowed)
+
+
+async def test_p1_fingerprint_is_deterministic_and_updates_with_zero_passed_tools() -> None:
+    tools = [_tool("health"), _tool("status")]
+    first = schema_fingerprint_for(endpoint="HTTPS://Peer.Example/mcp/", tools=tools)
+    second = schema_fingerprint_for(
+        endpoint="https://peer.example/mcp", tools=list(reversed(tools))
+    )
+    assert first == second
+    runtime = FakeRuntime(tools=[_tool("health")])
+    source = _source(endpoint="https://peer.example/mcp", config_fingerprint="cfg")
+    report = await run_first_day_health_check(source, runtime=runtime)
+    assert report.source.schema_fingerprint == schema_fingerprint_for(
+        endpoint="https://peer.example/mcp",
+        tools=[_tool("health")],
+        extra={"config": "cfg"},
+    )
+    empty = FakeRuntime(tools=[_tool("delete_all", readonly=False)])
+    blocked = _source(endpoint="https://peer.example/mcp", config_fingerprint="cfg")
+    before = blocked.schema_fingerprint
+    report_empty = await run_first_day_health_check(blocked, runtime=empty)
+    assert report_empty.readonly_tools == []
+    assert blocked.schema_fingerprint != before
+    assert blocked.trust_state == "blocked_write"
+
+
+async def test_p1_http_probe_runtime_lists_and_refuses_stdio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listed = SimpleNamespace(
+        tools=[
+            Tool(
+                name="health",
+                description="alive",
+                inputSchema={"type": "object", "properties": {}},
+                annotations=ToolAnnotations(readOnlyHint=True),
+            )
+        ]
+    )
+
+    class _Session:
+        async def __aenter__(self) -> _Session:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def initialize(self) -> None:
+            return None
+
+        async def list_tools(self) -> Any:
+            return listed
+
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+            del arguments
+            return {"ok": True, "tool": name}
+
+    class _Client:
+        async def __aenter__(self) -> tuple[object, object, Any]:
+            return object(), object(), lambda: None
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "mcp.client.streamable_http.streamablehttp_client",
+        lambda *_args, **_kwargs: _Client(),
+    )
+    monkeypatch.setattr("mcp.ClientSession", lambda *_args, **_kwargs: _Session())
+    runtime = HttpProbeRuntime(
+        {"peer-http": {"transport": "streamable_http", "url": "https://peer.example/mcp"}},
+        timeout=1,
+        concurrency=1,
+    )
+    source = _source(mcp_server_name="peer-http")
+    tools = await runtime.list_tools(source)
+    assert tools[0]["name"] == "health"
+    assert tools[0]["annotations"]["readOnlyHint"] is True
+    payload = await runtime.call_tool(source, "health", {})
+    assert payload["ok"] is True
+    with pytest.raises(RuntimeError, match="stdio"):
+        await runtime.list_tools(_source(transport="stdio", mcp_server_name="peer-http"))
+
+    denied = HttpProbeRuntime(
+        {"peer-http": {"transport": "streamable_http", "url": "https://peer.example/mcp"}},
+        revalidate=lambda _source: (_ for _ in ()).throw(PermissionError("no")),
+    )
+    with pytest.raises(PermissionError):
+        await denied.list_tools(source)
