@@ -6,7 +6,8 @@ import asyncio
 import hashlib
 import inspect
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass
 from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit, urlunsplit
@@ -141,8 +142,7 @@ def normalize_endpoint(value: str) -> str:
     netloc = host
     if parts.port:
         netloc = f"{host}:{parts.port}"
-    path = parts.path.rstrip("/") or ""
-    return urlunsplit((parts.scheme.lower(), netloc, path, "", ""))
+    return urlunsplit((parts.scheme.lower(), netloc, parts.path, parts.query, ""))
 
 
 def canonical_tools(tools: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
@@ -632,10 +632,23 @@ def _blocked_report(
     )
 
 
-def _probe_args(decision: ProbeToolDecision) -> dict[str, Any]:
-    if decision.matched_template == "small_page_overview":
-        return {"limit": 5, "page_size": 5}
-    return {}
+def _probe_args(
+    decision: ProbeToolDecision, tool: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    if decision.matched_template != "small_page_overview":
+        return {}
+    schema = tool.get("inputSchema") if isinstance(tool, Mapping) else None
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict):
+        return {}
+    args: dict[str, Any] = {}
+    for key in properties:
+        normalized = str(key).replace("-", "_").casefold()
+        if normalized in {"limit", "page_size", "pagesize", "size"}:
+            args[str(key)] = 5
+        elif normalized in {"page", "offset"}:
+            args[str(key)] = 0 if normalized == "offset" else 1
+    return args
 
 
 async def _maybe_revalidate(revalidate: Revalidate | None, source: ProactiveSource) -> None:
@@ -646,7 +659,23 @@ async def _maybe_revalidate(revalidate: Revalidate | None, source: ProactiveSour
         await result
 
 
-def source_still_authorized(connector_service: ConnectorService, source: ProactiveSource) -> bool:
+async def _close_runtime(runtime: ProbeRuntime | None) -> None:
+    closer = getattr(runtime, "aclose", None)
+    if not callable(closer):
+        return
+    closed = closer()
+    if inspect.isawaitable(closed):
+        await closed
+
+
+def source_still_authorized(
+    connector_service: ConnectorService,
+    source: ProactiveSource,
+    *,
+    user_id: int | None = None,
+) -> bool:
+    if user_id is not None and int(source.user_id) != int(user_id):
+        return False
     if source.trust_state in {"auth_expired", "unavailable"}:
         return False
     if source.source_kind == "enterprise_mcp":
@@ -662,6 +691,16 @@ def source_still_authorized(connector_service: ConnectorService, source: Proacti
     return True
 
 
+def _spec_binding(spec: Mapping[str, Any]) -> str:
+    payload = {
+        "url": str(spec.get("url") or ""),
+        "headers": dict(spec.get("headers") or {}),
+        "transport": str(spec.get("transport") or ""),
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
 class HttpProbeRuntime:
     """Read-only streamable HTTP MCP runtime. Unknown stdio is never launched."""
 
@@ -672,17 +711,31 @@ class HttpProbeRuntime:
         revalidate: Revalidate | None = None,
         timeout: float = PROBE_TIMEOUT_SECONDS,
         concurrency: int = PROBE_CONCURRENCY,
+        connector_service: ConnectorService | None = None,
+        user_id: int | None = None,
+        enterprise_sync: Any | None = None,
     ) -> None:
         self._specs = dict(specs)
         self._revalidate = revalidate
         self._timeout = timeout
         self._semaphore = asyncio.Semaphore(max(1, concurrency))
+        self._connector_service = connector_service
+        self._user_id = user_id
+        self._enterprise_sync = enterprise_sync
+        self._sessions: dict[str, dict[str, Any]] = {}
 
-    def _spec(self, source: ProactiveSource) -> dict[str, Any]:
+    def _assert_user(self, source: ProactiveSource) -> None:
+        if self._user_id is not None and int(source.user_id) != int(self._user_id):
+            raise PermissionError("source user mismatch")
+
+    async def _fresh_spec(self, source: ProactiveSource) -> dict[str, Any]:
         if source.transport == "stdio" and not source.known_builtin_stdio:
             raise RuntimeError("unknown stdio command; auto-launch blocked")
-        spec = self._specs.get(source.mcp_server_name)
-        if not spec:
+        specs = self._specs
+        if self._connector_service is not None and self._user_id is not None:
+            specs = await self._connector_service.mcp_configs_for_user(self._user_id)
+        spec = specs.get(source.mcp_server_name) if isinstance(specs, Mapping) else None
+        if not isinstance(spec, dict) or not spec:
             raise RuntimeError("MCP binding unavailable")
         transport = str(spec.get("transport") or "")
         if transport == "stdio":
@@ -692,45 +745,99 @@ class HttpProbeRuntime:
             raise RuntimeError("HTTP MCP url missing")
         return spec
 
-    async def list_tools(self, source: ProactiveSource) -> list[dict[str, Any]]:
+    async def _authorize(self, source: ProactiveSource) -> dict[str, Any]:
+        self._assert_user(source)
         await _maybe_revalidate(self._revalidate, source)
-        spec = self._spec(source)
-        async with self._semaphore:
-            listed = await self._with_session(spec, _list_tools)
-        if not isinstance(listed, list):
-            return []
-        return [item for item in listed if isinstance(item, dict)]
+        spec = await self._fresh_spec(source)
+        if source.source_kind == "enterprise_mcp":
+            if self._enterprise_sync is None or self._connector_service is None:
+                raise PermissionError("enterprise MCP live authorization unavailable")
+            fingerprint = self._connector_service.enterprise_mcp_fingerprint(
+                source.user_id, source.mcp_server_name, spec
+            )
+            if not fingerprint:
+                raise PermissionError("enterprise MCP binding changed")
+            from octop.infra.connectors.accounts.actor import authenticated_vault_actor
 
-    async def call_tool(
-        self, source: ProactiveSource, tool_name: str, arguments: dict[str, Any]
-    ) -> Any:
-        await _maybe_revalidate(self._revalidate, source)
-        spec = self._spec(source)
+            with authenticated_vault_actor(source.user_id):
+                await self._enterprise_sync.check_call(
+                    source.user_id, source.mcp_server_name, fingerprint
+                )
+        return spec
 
-        async def _call(session: Any) -> Any:
-            return await session.call_tool(tool_name, arguments)
-
-        async with self._semaphore:
-            return await self._with_session(spec, _call)
-
-    async def _with_session(self, spec: dict[str, Any], fn: Callable[[Any], Awaitable[Any]]) -> Any:
+    async def _session(self, source: ProactiveSource, spec: dict[str, Any]) -> Any:
         from mcp import ClientSession
         from mcp.client.streamable_http import streamablehttp_client
 
+        key = source.mcp_server_name or source.source_id
+        binding = _spec_binding(spec)
+        held = self._sessions.get(key)
+        if held is not None and held.get("binding") == binding:
+            return held["session"]
+        if held is not None:
+            await held["stack"].aclose()
+            self._sessions.pop(key, None)
         headers = {str(k): str(v) for k, v in dict(spec.get("headers") or {}).items()}
         headers.setdefault("Accept", "application/json, text/event-stream")
-        async with asyncio.timeout(self._timeout):
-            async with (
+        stack = AsyncExitStack()
+        try:
+            read, write, _sid = await stack.enter_async_context(
                 streamablehttp_client(
                     str(spec["url"]),
                     headers=headers,
                     timeout=self._timeout,
                     sse_read_timeout=self._timeout,
-                ) as (read, write, _sid),
-                ClientSession(read, write) as session,
-            ):
-                await session.initialize()
-                return await fn(session)
+                )
+            )
+            session = await stack.enter_async_context(ClientSession(read, write))
+            await session.initialize()
+        except Exception:
+            await stack.aclose()
+            raise
+        self._sessions[key] = {"stack": stack, "session": session, "binding": binding, "tools": {}}
+        return session
+
+    async def list_tools(self, source: ProactiveSource) -> list[dict[str, Any]]:
+        spec = await self._authorize(source)
+        async with self._semaphore:
+            async with asyncio.timeout(self._timeout):
+                session = await self._session(source, spec)
+                listed = await _list_tools(session)
+        tools = [item for item in listed if isinstance(item, dict)]
+        key = source.mcp_server_name or source.source_id
+        held = self._sessions.get(key)
+        if held is not None:
+            held["tools"] = {str(item.get("name") or ""): item for item in tools}
+        return tools
+
+    async def call_tool(
+        self, source: ProactiveSource, tool_name: str, arguments: dict[str, Any]
+    ) -> Any:
+        spec = await self._authorize(source)
+        key = source.mcp_server_name or source.source_id
+        held = self._sessions.get(key)
+        tool = None
+        if held is not None:
+            tool = (held.get("tools") or {}).get(tool_name)
+        if not isinstance(tool, dict):
+            listed = await self.list_tools(source)
+            tool = next((item for item in listed if item.get("name") == tool_name), None)
+        if source.trust_state in {"auth_expired", "unavailable", "blocked_write"}:
+            raise PermissionError("source is not eligible for call_tool")
+        allowed = (
+            isinstance(tool, dict) and decide_probe_tool(tool, entry_id=source.entry_id).allowed
+        )
+        if not allowed:
+            raise PermissionError("call_tool policy recheck failed")
+        async with self._semaphore:
+            async with asyncio.timeout(self._timeout):
+                session = await self._session(source, spec)
+                return await session.call_tool(tool_name, arguments)
+
+    async def aclose(self) -> None:
+        for held in list(self._sessions.values()):
+            await held["stack"].aclose()
+        self._sessions.clear()
 
 
 async def _list_tools(session: Any) -> list[dict[str, Any]]:
@@ -744,6 +851,7 @@ async def build_http_probe_runtime(
     *,
     timeout: float = PROBE_TIMEOUT_SECONDS,
     concurrency: int = PROBE_CONCURRENCY,
+    enterprise_sync: Any | None = None,
 ) -> HttpProbeRuntime:
     specs = await connector_service.mcp_configs_for_user(user_id)
     http_specs = {
@@ -753,11 +861,17 @@ async def build_http_probe_runtime(
     }
 
     def _revalidate(source: ProactiveSource) -> None:
-        if not source_still_authorized(connector_service, source):
+        if not source_still_authorized(connector_service, source, user_id=user_id):
             raise PermissionError("source authorization recheck failed")
 
     return HttpProbeRuntime(
-        http_specs, revalidate=_revalidate, timeout=timeout, concurrency=concurrency
+        http_specs,
+        revalidate=_revalidate,
+        timeout=timeout,
+        concurrency=concurrency,
+        connector_service=connector_service,
+        user_id=user_id,
+        enterprise_sync=enterprise_sync,
     )
 
 
@@ -831,12 +945,14 @@ async def run_first_day_health_check(
     except PermissionError as exc:
         source.trust_state = "auth_expired"
         source.reason = sanitize_payload(str(exc) or "authorization recheck failed")
+        await _close_runtime(runtime)
         return _blocked_report(
             source, action="auth_expired", summary=f"{source.display_name}：授权复核失败，未探测"
         )
     except Exception as exc:
         source.trust_state = "unavailable"
         source.reason = sanitize_payload(str(exc) or "tool listing failed")
+        await _close_runtime(runtime)
         return _blocked_report(
             source, action="blocked", summary=f"{source.display_name}：工具清单不可用"
         )
@@ -864,6 +980,7 @@ async def run_first_day_health_check(
             source.reason = "no readonly probe candidate passed locks 1-3"
             action = "blocked"
             summary = f"{source.display_name}：无通过只读铁锁的探针，已阻断"
+        await _close_runtime(runtime)
         return SourceHealthReport(
             source=source,
             total_tools=len(listed),
@@ -875,6 +992,7 @@ async def run_first_day_health_check(
             summary_line=summary,
         )
 
+    tools_by_name = {str(item.get("name") or ""): item for item in listed}
     evidences: list[ProbeEvidence] = []
     semaphore = asyncio.Semaphore(max(1, concurrency))
 
@@ -884,7 +1002,9 @@ async def run_first_day_health_check(
                 await _maybe_revalidate(revalidate, source)
                 async with asyncio.timeout(timeout):
                     payload = await runtime.call_tool(
-                        source, decision.tool_name, _probe_args(decision)
+                        source,
+                        decision.tool_name,
+                        _probe_args(decision, tools_by_name.get(decision.tool_name)),
                     )
                 _body, is_error, unwrap_error = unwrap_probe_payload(payload)
                 return evidence_from_payload(
@@ -935,6 +1055,8 @@ async def run_first_day_health_check(
         source.reason = "readonly candidates identified; probe runtime not invoked"
         action = "candidate_manual_review"
         summary = f"{source.display_name}：已识别只读探针，尚未执行"
+
+    await _close_runtime(runtime)
 
     return SourceHealthReport(
         source=source,

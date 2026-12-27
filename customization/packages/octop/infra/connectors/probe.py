@@ -102,12 +102,16 @@ def tool_record(item: Any) -> dict[str, Any] | None:
         "name": name,
         "description": str(raw.get("description") or ""),
     }
+    if "readOnlyHint" in raw:
+        record["readOnlyHint"] = raw["readOnlyHint"]
+    if "destructiveHint" in raw:
+        record["destructiveHint"] = raw["destructiveHint"]
     annotations = _annotation_dict(raw.get("annotations"))
     if annotations:
         record["annotations"] = annotations
-        if "readOnlyHint" in annotations:
+        if "readOnlyHint" not in record and "readOnlyHint" in annotations:
             record["readOnlyHint"] = annotations["readOnlyHint"]
-        if "destructiveHint" in annotations:
+        if "destructiveHint" not in record and "destructiveHint" in annotations:
             record["destructiveHint"] = annotations["destructiveHint"]
     schema = raw.get("inputSchema") or raw.get("input_schema")
     if isinstance(schema, dict):

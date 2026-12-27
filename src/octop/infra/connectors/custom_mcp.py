@@ -77,8 +77,7 @@ def _normalize_endpoint(url: str) -> str:
         return text
     host = (parts.hostname or "").lower().rstrip(".")
     netloc = host if not parts.port else f"{host}:{parts.port}"
-    path = parts.path.rstrip("/") or ""
-    return urlunsplit((parts.scheme.lower(), netloc, path, "", ""))
+    return urlunsplit((parts.scheme.lower(), netloc, parts.path, parts.query, ""))
 
 
 def custom_mcp_schema_fingerprint(spec: dict[str, Any] | None) -> str:
@@ -331,15 +330,14 @@ def validate_servers_map(
         if key in out:
             raise ValueError(f"duplicate server name {key!r}")
         spec = normalize_server_spec(key, raw)
-        if not str(spec.get("persistent_id") or "").strip():
-            spec["persistent_id"] = new_custom_mcp_persistent_id()
         out[key] = spec
     seen_ids: set[str] = set()
-    for spec in out.values():
-        persistent_id = str(spec.get("persistent_id") or "")
+    for name, spec in out.items():
+        persistent_id = str(spec.get("persistent_id") or "").strip() or name
         if persistent_id in seen_ids:
-            spec["persistent_id"] = new_custom_mcp_persistent_id()
-        seen_ids.add(str(spec.get("persistent_id") or ""))
+            raise ValueError(f"duplicate persistent_id {persistent_id!r}")
+        spec["persistent_id"] = persistent_id
+        seen_ids.add(persistent_id)
     return out
 
 
@@ -530,11 +528,6 @@ def merge_preserved_oauth(
 ) -> dict[str, Any]:
     """Keep credentials bound to the saved server and its original destination."""
     out: dict[str, Any] = {}
-    unmatched_old = {
-        name: spec
-        for name, spec in existing.items()
-        if name not in new_servers and isinstance(spec, dict)
-    }
     for name, raw in new_servers.items():
         if not isinstance(raw, dict):
             out[name] = raw
@@ -545,14 +538,6 @@ def merge_preserved_oauth(
         spec.pop(_OAUTH_KEY, None)
         if not str(spec.get("persistent_id") or "").strip():
             kept = str(old.get("persistent_id") or "").strip()
-            if not kept:
-                for old_name, old_spec in list(unmatched_old.items()):
-                    if _same_destination(spec, old_spec):
-                        kept = str(old_spec.get("persistent_id") or "").strip()
-                        if kept:
-                            unmatched_old.pop(old_name, None)
-                            old = old_spec
-                            break
             if kept:
                 spec["persistent_id"] = kept
         destination_unchanged = bool(old) and _same_destination(spec, old)

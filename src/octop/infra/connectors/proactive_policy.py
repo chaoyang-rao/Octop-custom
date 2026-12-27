@@ -61,9 +61,11 @@ _TRACEBACK = re.compile(
     r"Traceback \(most recent call last\):.*?(?=\n\S|\Z)"
     r"|File \".+?\", line \d+(?:, in .+)?"
     r"|^\s*at .+\(.+:\d+:\d+\)"
+    r"|at\s+\S+\s+\([^)]+:\d+:\d+\)"
     r"|During handling of the above exception, another exception occurred:",
     re.M | re.S,
 )
+_UNREVIEWED_SCHEMA_KEYS = ("if", "then", "else", "not", "$ref")
 _CAMEL = re.compile(r"([a-z0-9])([A-Z])")
 _DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -142,7 +144,9 @@ def _hints(tool: dict[str, Any]) -> tuple[bool | None, bool | None, bool]:
 
 
 def _schema_unsafe_reason(schema: Any, *, depth: int = 0) -> str | None:
-    if depth > 12 or schema is None:
+    if depth > 12:
+        return "schema recursion depth exceeded"
+    if schema is None:
         return None
     if isinstance(schema, list):
         for item in schema:
@@ -152,6 +156,9 @@ def _schema_unsafe_reason(schema: Any, *, depth: int = 0) -> str | None:
         return None
     if not isinstance(schema, dict):
         return None
+    for key in _UNREVIEWED_SCHEMA_KEYS:
+        if key in schema:
+            return f"unreviewed schema keyword {key}"
     properties = schema.get("properties")
     if isinstance(properties, dict):
         for key, value in properties.items():
@@ -288,16 +295,29 @@ def stdio_auto_launch_allowed(*, transport: str, known_builtin: bool) -> bool:
     return known_builtin
 
 
+def _strip_stacks(value: Any) -> Any:
+    if isinstance(value, str):
+        return _TRACEBACK.sub("[traceback stripped]", value)
+    if isinstance(value, dict):
+        return {key: _strip_stacks(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_strip_stacks(item) for item in value]
+    if isinstance(value, tuple):
+        return [_strip_stacks(item) for item in value]
+    return value
+
+
 def sanitize_payload(payload: Any, *, limit: int = PAYLOAD_LIMIT_BYTES) -> str:
-    if payload is None:
+    cleaned = _strip_stacks(payload)
+    if cleaned is None:
         text = ""
-    elif isinstance(payload, str):
-        text = payload
+    elif isinstance(cleaned, str):
+        text = cleaned
     else:
         try:
-            text = json.dumps(payload, ensure_ascii=False, default=str)
+            text = json.dumps(cleaned, ensure_ascii=False, default=str)
         except TypeError:
-            text = str(payload)
+            text = _TRACEBACK.sub("[traceback stripped]", str(cleaned))
     text = _TRACEBACK.sub("[traceback stripped]", text)
     encoded = text.encode("utf-8")
     if len(encoded) <= limit:
@@ -361,6 +381,8 @@ def unwrap_probe_payload(payload: Any) -> tuple[Any, bool, str | None]:
                     body = inner
             else:
                 body = inner
+    if isinstance(body, dict) and (body.get("ok") is False or body.get("success") is False):
+        is_error = True
     error = None
     if is_error:
         error = sanitize_payload(body if body not in (None, "") else "MCP tool returned isError")
@@ -418,6 +440,8 @@ def parse_time_meta(payload: Any) -> dict[str, Any] | None:
         or meta.get("data_as_of")
         or meta.get("cutoff")
         or meta.get("until")
+        or meta.get("data_cutoff")
+        or meta.get("cutoff_at")
     )
     parsed = _parse_watermark(watermark_raw)
     if parsed is None:
@@ -471,18 +495,16 @@ def evidence_from_payload(
     if meta is None or not meta.get("verified"):
         status: WatermarkStatus = "stale" if meta and meta.get("stale") else "unknown_external_mcp"
         completeness = str(meta["completeness"]) if meta else "unknown"
-        watermark = str(meta["watermark"]) if meta else None
-        if status != "stale":
-            watermark = None if meta is None else watermark
-            if meta is None:
-                completeness = "unknown"
+        watermark = str(meta["watermark"]) if meta and status == "stale" else None
+        if meta is None:
+            completeness = "unknown"
         return ProbeEvidence(
             source_id=source_id,
             source_name=source_name,
             tool_name=tool_name,
             collected_at=stamp,
-            watermark=None if meta is None else watermark,
-            completeness="unknown" if meta is None else completeness,
+            watermark=watermark,
+            completeness=completeness,
             watermark_status=status if meta is not None else "unknown_external_mcp",
             label=EXTERNAL_MCP_LABEL,
             payload_excerpt=excerpt,

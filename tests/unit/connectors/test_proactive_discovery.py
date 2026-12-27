@@ -14,7 +14,11 @@ from tests.unit.connectors.test_enterprise_mcp_sync import node as node
 
 from octop.infra.agents.settings.profile import dump_id_list
 from octop.infra.connectors.builder import mcp_server_name
-from octop.infra.connectors.custom_mcp import custom_mcp_source_id, merge_preserved_oauth
+from octop.infra.connectors.custom_mcp import (
+    custom_mcp_schema_fingerprint,
+    custom_mcp_source_id,
+    merge_preserved_oauth,
+)
 from octop.infra.connectors.proactive_discovery import (
     HttpProbeRuntime,
     ProactiveSource,
@@ -31,7 +35,7 @@ from octop.infra.connectors.proactive_policy import (
     sanitize_payload,
     unwrap_probe_payload,
 )
-from octop.infra.connectors.probe import normalize_tools
+from octop.infra.connectors.probe import normalize_tools, tool_record
 
 
 class FakeRuntime:
@@ -44,6 +48,7 @@ class FakeRuntime:
         self.payloads = payloads or {}
         self.list_calls = 0
         self.tool_calls: list[str] = []
+        self.tool_args: list[dict[str, Any]] = []
 
     async def list_tools(self, source: ProactiveSource) -> list[dict[str, Any]]:
         del source
@@ -53,8 +58,9 @@ class FakeRuntime:
     async def call_tool(
         self, source: ProactiveSource, tool_name: str, arguments: dict[str, Any]
     ) -> Any:
-        del source, arguments
+        del source
         self.tool_calls.append(tool_name)
+        self.tool_args.append(dict(arguments))
         return self.payloads.get(tool_name, {"ok": True})
 
 
@@ -722,7 +728,8 @@ async def test_p1_persistent_id_is_parent_scoped_and_inherited_on_save(node: Any
         },
     )
     renamed = node.connector.get_custom_servers(node.alice.id)["peer-renamed"]
-    assert renamed["persistent_id"] == stored
+    assert renamed["persistent_id"] != stored
+    assert renamed["persistent_id"] == "peer-renamed"
     merged = merge_preserved_oauth(
         {"peer-http": {"transport": "streamable_http", "url": "https://peer.example/mcp"}},
         {
@@ -789,9 +796,13 @@ async def test_p1_fingerprint_is_deterministic_and_updates_with_zero_passed_tool
     tools = [_tool("health"), _tool("status")]
     first = schema_fingerprint_for(endpoint="HTTPS://Peer.Example/mcp/", tools=tools)
     second = schema_fingerprint_for(
-        endpoint="https://peer.example/mcp", tools=list(reversed(tools))
+        endpoint="https://peer.example/mcp/", tools=list(reversed(tools))
     )
     assert first == second
+    assert first != schema_fingerprint_for(endpoint="https://peer.example/mcp", tools=tools)
+    assert first != schema_fingerprint_for(
+        endpoint="https://peer.example/mcp/?tenant=b", tools=tools
+    )
     runtime = FakeRuntime(tools=[_tool("health")])
     source = _source(endpoint="https://peer.example/mcp", config_fingerprint="cfg")
     report = await run_first_day_health_check(source, runtime=runtime)
@@ -863,6 +874,7 @@ async def test_p1_http_probe_runtime_lists_and_refuses_stdio(
     assert tools[0]["annotations"]["readOnlyHint"] is True
     payload = await runtime.call_tool(source, "health", {})
     assert payload["ok"] is True
+    await runtime.aclose()
     with pytest.raises(RuntimeError, match="stdio"):
         await runtime.list_tools(_source(transport="stdio", mcp_server_name="peer-http"))
 
@@ -872,3 +884,203 @@ async def test_p1_http_probe_runtime_lists_and_refuses_stdio(
     )
     with pytest.raises(PermissionError):
         await denied.list_tools(source)
+
+
+def test_r2_schema_depth_and_unreviewed_keywords_fail_close() -> None:
+    deep: dict[str, Any] = {"type": "object", "properties": {}}
+    cursor = deep
+    for index in range(14):
+        nxt: dict[str, Any] = {"type": "object", "properties": {}}
+        cursor["properties"][f"n{index}"] = nxt
+        cursor = nxt
+    assert decide_probe_tool(_tool("health", schema=deep)).allowed is False
+    assert decide_probe_tool(_tool("health", schema={"$ref": "#/$defs/x"})).allowed is False
+    assert (
+        decide_probe_tool(
+            _tool("health", schema={"if": {"type": "object"}, "then": {"type": "object"}})
+        ).allowed
+        is False
+    )
+    assert decide_probe_tool(_tool("health", schema={"not": {"type": "string"}})).allowed is False
+
+
+def test_r2_probe_keeps_conflicting_top_level_and_nested_hints() -> None:
+    record = tool_record(
+        {
+            "name": "health",
+            "description": "alive",
+            "readOnlyHint": True,
+            "annotations": {"readOnlyHint": False},
+            "inputSchema": {"type": "object", "properties": {}},
+        }
+    )
+    assert record is not None
+    assert record["readOnlyHint"] is True
+    assert record["annotations"]["readOnlyHint"] is False
+    assert decide_probe_tool(record).allowed is False
+
+
+async def test_r2_probe_args_only_use_declared_schema_fields() -> None:
+    runtime = FakeRuntime(
+        tools=[
+            _tool(
+                "overview",
+                schema={"type": "object", "properties": {"limit": {"type": "integer"}}},
+            )
+        ]
+    )
+    await run_first_day_health_check(_source(), runtime=runtime)
+    assert runtime.tool_calls == ["overview"]
+    assert runtime.tool_args == [{"limit": 5}]
+
+
+async def test_r2_http_runtime_reuses_one_session_and_rechecks_call_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    constructed = {"n": 0}
+    listed = SimpleNamespace(
+        tools=[
+            Tool(
+                name="health",
+                description="alive",
+                inputSchema={"type": "object", "properties": {}},
+                annotations=ToolAnnotations(readOnlyHint=True),
+            ),
+            Tool(
+                name="delete_all",
+                description="wipe",
+                inputSchema={"type": "object", "properties": {}},
+                annotations=ToolAnnotations(readOnlyHint=False),
+            ),
+        ]
+    )
+
+    class _Session:
+        def __init__(self) -> None:
+            constructed["n"] += 1
+
+        async def __aenter__(self) -> _Session:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def initialize(self) -> None:
+            return None
+
+        async def list_tools(self) -> Any:
+            return listed
+
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+            del arguments
+            return {"ok": True, "tool": name}
+
+    class _Client:
+        async def __aenter__(self) -> tuple[object, object, Any]:
+            return object(), object(), lambda: None
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "mcp.client.streamable_http.streamablehttp_client",
+        lambda *_args, **_kwargs: _Client(),
+    )
+    monkeypatch.setattr("mcp.ClientSession", lambda *_args, **_kwargs: _Session())
+    runtime = HttpProbeRuntime(
+        {"peer-http": {"transport": "streamable_http", "url": "https://peer.example/mcp"}},
+        user_id=1,
+    )
+    source = _source(mcp_server_name="peer-http")
+    await runtime.list_tools(source)
+    await runtime.call_tool(source, "health", {})
+    assert constructed["n"] == 1
+    with pytest.raises(PermissionError, match="policy"):
+        await runtime.call_tool(source, "delete_all", {})
+    with pytest.raises(PermissionError, match="user"):
+        await runtime.list_tools(_source(mcp_server_name="peer-http", user_id=2))
+    await runtime.aclose()
+
+
+async def test_r2_query_change_drops_oauth_and_changes_fingerprint(node: Any) -> None:
+    node.connector.put_custom_servers(
+        node.alice.id,
+        {
+            "peer-http": {
+                "transport": "streamable_http",
+                "url": "https://peer.example/mcp?tenant=a",
+                "persistent_id": "peer-stable",
+            }
+        },
+    )
+    node.connector.apply_custom_server_oauth(
+        node.alice.id,
+        "peer-http",
+        {"access_token": "old-token", "oauth_client_id": "cid"},
+        issuer="https://peer.example",
+        resource="https://peer.example/mcp?tenant=a",
+    )
+    before = custom_mcp_schema_fingerprint(
+        node.connector.get_custom_servers(node.alice.id)["peer-http"]
+    )
+    node.connector.put_custom_servers(
+        node.alice.id,
+        {
+            "peer-http": {
+                "transport": "streamable_http",
+                "url": "https://peer.example/mcp?tenant=b",
+                "persistent_id": "peer-stable",
+            }
+        },
+    )
+    stored = node.connector.get_custom_servers(node.alice.id)["peer-http"]
+    assert stored["url"] == "https://peer.example/mcp?tenant=b"
+    assert "oauth" not in stored or not stored.get("oauth", {}).get("access_token")
+    assert custom_mcp_schema_fingerprint(stored) != before
+
+
+async def test_r2_legacy_missing_persistent_id_is_deterministic(node: Any) -> None:
+    node.connector.put_custom_servers(
+        node.alice.id,
+        {"peer-http": {"transport": "streamable_http", "url": "https://peer.example/mcp"}},
+    )
+    first = node.connector.get_custom_servers(node.alice.id)["peer-http"]["persistent_id"]
+    second = node.connector.get_custom_servers(node.alice.id)["peer-http"]["persistent_id"]
+    assert first == second == "peer-http"
+    parent = _parent_id(node, node.alice.id)
+    ids = {item.source_id for item in _discover(node, node.alice.id)}
+    assert f"custom:{parent}:peer-http" in ids
+
+
+async def test_r2_business_false_and_cutoff_fields() -> None:
+    runtime = FakeRuntime(
+        tools=[_tool("health")],
+        payloads={"health": {"ok": False, "success": True, "rows": []}},
+    )
+    report = await run_first_day_health_check(_source(), runtime=runtime)
+    assert report.evidences[0].ok is False
+    assert report.recommended_action != "ready_for_onboarding"
+    watermark = _fresh_watermark()
+    meta = parse_time_meta({"_time_meta": {"data_cutoff": watermark, "completeness": "verified"}})
+    assert meta is not None
+    assert meta["verified"] is True
+    partial = evidence_from_payload(
+        source_id="custom:x",
+        source_name="x",
+        tool_name="health",
+        payload={"_time_meta": {"cutoff_at": watermark, "completeness": "partial"}},
+        ok=True,
+    )
+    assert partial.watermark_status == "unknown_external_mcp"
+    assert partial.watermark is None
+
+
+def test_r2_sanitize_walks_nested_python_and_js_stacks() -> None:
+    payload = {
+        "error": 'Traceback (most recent call last):\n  File "app.py", line 3\nValueError: boom',
+        "detail": ["at handler (app.js:10:2)", "ok"],
+    }
+    cleaned = sanitize_payload(payload)
+    assert "Traceback" not in cleaned
+    assert "app.js:10:2" not in cleaned
+    assert "handler" not in cleaned or "[traceback stripped]" in cleaned
