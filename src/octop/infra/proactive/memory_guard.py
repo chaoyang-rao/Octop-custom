@@ -26,7 +26,10 @@ type CaptureOrigin = Literal[
 ]
 
 _FACT_TYPES = frozenset(("preference", "in_progress", "closed", "business_snapshot"))
-_RELATIVE = re.compile(r"今天|昨天|本周|(?<!\w)(?:today|yesterday|this week)(?!\w)", re.IGNORECASE)
+_RELATIVE = re.compile(
+    r"今天|昨天|前天|明天|后天|本周|上周|下周|(?<!\w)(?:today|yesterday|tomorrow|this week)(?!\w)",
+    re.IGNORECASE,
+)
 _DATE_ONLY = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 _PRIVATE_PATTERN = re.compile(
     r"<at\b|https?://|\b(?:ou|oc|om|on)_[\da-zA-Z]+\b|"
@@ -55,15 +58,25 @@ class MemoryFact:
 def _normalize_dates(text: str, date: datetime) -> str:
     today = date.date()
     yesterday = today - timedelta(days=1)
+    tomorrow = today + timedelta(days=1)
     monday = today - timedelta(days=today.weekday())
     week = f"{monday.isoformat()} 至 {(monday + timedelta(days=6)).isoformat()}"
+    days = {
+        "今天": today,
+        "today": today,
+        "昨天": yesterday,
+        "yesterday": yesterday,
+        "前天": today - timedelta(days=2),
+        "明天": tomorrow,
+        "tomorrow": tomorrow,
+        "后天": today + timedelta(days=2),
+    }
     dates = {
-        "今天": today.isoformat(),
-        "today": today.isoformat(),
-        "昨天": yesterday.isoformat(),
-        "yesterday": yesterday.isoformat(),
+        **{word: day.isoformat() for word, day in days.items()},
         "本周": week,
         "this week": week,
+        "上周": f"{monday - timedelta(days=7):%Y-%m-%d} 至 {monday - timedelta(days=1):%Y-%m-%d}",
+        "下周": f"{monday + timedelta(days=7):%Y-%m-%d} 至 {monday + timedelta(days=13):%Y-%m-%d}",
     }
     return _RELATIVE.sub(lambda match: dates[match[0].casefold()], text)
 
@@ -198,6 +211,14 @@ class ProactiveMemory:
             fact for node in self._memory.get_tree() if (fact := self._fact(node, now)) is not None
         ]
 
+    def _domain_facts(self, domain: str, now: int) -> Iterable[MemoryFact]:
+        domain = domain.strip().casefold()
+        return (
+            fact
+            for fact in self._facts(now)
+            if fact.domain == domain or (fact.domain == "*" and fact.fact_type == "preference")
+        )
+
     def recall(
         self,
         *,
@@ -208,12 +229,10 @@ class ProactiveMemory:
         token_budget: int = 1500,
     ) -> list[MemoryFact]:
         today = datetime.fromtimestamp(now, self._zone).date()
-        domain = domain.strip().casefold()
         facts = [
             fact
-            for fact in self._facts(now)
-            if (fact.domain == domain or (fact.domain == "*" and fact.fact_type == "preference"))
-            and (fact.state == "active" or (include_background and fact.state == "background"))
+            for fact in self._domain_facts(domain, now)
+            if fact.state == "active" or (include_background and fact.state == "background")
         ]
 
         def rank(fact: MemoryFact) -> tuple[int, int, str]:
@@ -245,7 +264,9 @@ class ProactiveMemory:
 
     def filter_memory_refs(self, references: Iterable[str], *, domain: str, now: int) -> list[str]:
         """Revalidate references on every use, including after a correction or disable."""
-        active = {fact.memory_id for fact in self.recall(domain=domain, now=now)}
+        active = {
+            fact.memory_id for fact in self._domain_facts(domain, now) if fact.state == "active"
+        }
         return [reference for reference in dict.fromkeys(references) if reference in active]
 
     def list_stale_or_unverified_memories(self, *, now: int, limit: int = 5) -> list[MemoryFact]:

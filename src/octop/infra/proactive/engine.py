@@ -65,6 +65,18 @@ def _number(value: object) -> float | None:
         return None
 
 
+def _source_is_stale(item: Observation, now: int) -> bool:
+    if item.get("watermark_status") in ("stale", "missing", "discontinued", "断更"):
+        return True
+    observed = _time(item.get("last_available_at"))
+    expected_by = _time(item.get("expected_by"))
+    return (
+        expected_by is not None
+        and expected_by < now
+        and (observed is None or observed < expected_by)
+    )
+
+
 def _refs(value: object) -> list[str]:
     if not isinstance(value, (list, tuple)):
         return []
@@ -99,6 +111,12 @@ class _Candidate:
     impact: float = 0.5
     loop_id: str | None = None
     valid_until: int | None = None
+
+    @property
+    def fingerprint(self) -> str:
+        # For E3 the candidate key is the source's schema fingerprint from discovery.
+        key = json.dumps((self.code, self.source_id, self.key), ensure_ascii=False)
+        return sha256(key.encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -261,11 +279,20 @@ class ProactiveEngine:
         payload = report if isinstance(report, Mapping) else report.to_dict()
         source = _mapping(payload.get("source"))
         visible = source.get("visible_agent_ids")
-        if (
-            source.get("user_id") != user_id
-            or not isinstance(visible, (list, tuple))
-            or hub_agent_id not in visible
+        if source.get("user_id") != user_id or not isinstance(visible, (list, tuple)):
+            return
+        action = payload.get("recommended_action")
+        trust = source.get("trust_state")
+        if visible:
+            if hub_agent_id not in visible:
+                return
+        elif (
+            source.get("source_kind") not in ("enterprise_mcp", "custom_mcp", "builtin_connector")
+            or trust not in ("candidate_unverified", "trusted_readonly", "blocked_write")
+            or action == "auth_expired"
         ):
+            # Slice A's user-authorized connector inventory can have no expert
+            # binding. Empty visibility is valid only for these MCP sources.
             return
         if not _text(source.get("schema_fingerprint")):
             return
@@ -300,7 +327,6 @@ class ProactiveEngine:
         }
         name = _text(record["source_name"])
         key = _text(source.get("schema_fingerprint"))
-        action = payload.get("recommended_action")
         if action == "auth_expired":
             yield self._candidate(
                 record,
@@ -332,7 +358,7 @@ class ProactiveEngine:
             watermark=watermark,
             status=status,
         )
-        if action == "ready_for_onboarding" and source.get("trust_state") == "trusted_readonly":
+        if action == "ready_for_onboarding" and trust == "trusted_readonly":
             yield self._candidate(
                 record,
                 "E3",
@@ -349,26 +375,6 @@ class ProactiveEngine:
     def _other_findings(self, inputs: ScanInput, now: int) -> Iterable[_Candidate | None]:
         local = self.local_datetime(now)
         today = local.date()
-        for item in inputs.sources:
-            stale = item.get("watermark_status") in ("stale", "missing", "discontinued")
-            observed = _time(item.get("last_available_at"))
-            expected_by = _time(item.get("expected_by"))
-            if stale or (
-                expected_by is not None
-                and expected_by < now
-                and (observed is None or observed < expected_by)
-            ):
-                yield self._candidate(
-                    item,
-                    "R4",
-                    "P1",
-                    "freshness",
-                    "数据源断更",
-                    "当前统计期缺少更新。该期数据缺失，需重新读取来源。",
-                    now,
-                    watermark=_watermark(item),
-                    status="stale",
-                )
         for item in inputs.authorizations:
             if item.get("status") in ("auth_expired", "expired", "revoked"):
                 yield self._candidate(
@@ -497,26 +503,41 @@ class ProactiveEngine:
     ) -> list[ProactiveFinding]:
         current = int(self.clock()) if now is None else now
         rules = self.repo.get_rule_values(user_id, hub_agent_id)
-        operational = list(self._other_findings(inputs, current))
+        stale_observations = [item for item in inputs.sources if _source_is_stale(item, current)]
         stale_sources = {
-            finding.source_id
-            for finding in operational
-            if finding is not None and finding.code == "R4"
+            source_id for item in stale_observations if (source_id := _text(item.get("source_id")))
         }
         for source_id in stale_sources:
             self.repo.invalidate_source_findings(
                 user_id, hub_agent_id, source_id, "R1", now=current
             )
+        health_reports = inputs.source_health_reports
+        if health_reports and not self.repo.owns_hub(user_id, hub_agent_id):
+            health_reports = ()
         candidates = [
             *(
                 self._metric(item, current, rules)
                 for item in inputs.metrics
                 if _text(item.get("source_id")) not in stale_sources
             ),
-            *operational,
+            *(
+                self._candidate(
+                    item,
+                    "R4",
+                    "P1",
+                    "freshness",
+                    "数据源断更",
+                    "当前统计期缺少更新。该期数据缺失，需重新读取来源。",
+                    current,
+                    watermark=_watermark(item),
+                    status="stale",
+                )
+                for item in stale_observations
+            ),
+            *self._other_findings(inputs, current),
             *(
                 finding
-                for report in inputs.source_health_reports
+                for report in health_reports
                 for finding in self._source_health(report, user_id, hub_agent_id, current)
             ),
         ]
@@ -528,7 +549,7 @@ class ProactiveEngine:
             if (
                 rules.get(("mute_category", category))
                 or rules.get(("mute_source", candidate.source_id))
-                or (candidate.code == "E3" and rules.get(("accept_source", candidate.source_id)))
+                or (candidate.code == "E3" and rules.get(("accept_source", candidate.fingerprint)))
             ):
                 continue
             finding = self._save(user_id, hub_agent_id, candidate, current)
@@ -541,7 +562,6 @@ class ProactiveEngine:
     def _save(
         self, user_id: int, hub_agent_id: str, candidate: _Candidate, now: int
     ) -> ProactiveFinding:
-        key = json.dumps((candidate.code, candidate.source_id, candidate.key), ensure_ascii=False)
         # Daily observations need a fresh read in the next scan; a priority upgrade
         # can be re-delivered as soon as a newer observation substantiates it.
         next_day = self.local_datetime(now).date() + timedelta(days=1)
@@ -567,7 +587,7 @@ class ProactiveEngine:
                     "confidence": candidate.confidence,
                     "impact": candidate.impact,
                     "valid_until": valid_until,
-                    "fingerprint": sha256(key.encode()).hexdigest(),
+                    "fingerprint": candidate.fingerprint,
                     "created_at": now,
                     "updated_at": now,
                 }

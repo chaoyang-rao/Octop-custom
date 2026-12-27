@@ -76,6 +76,26 @@ def test_g7_normalizes_dates_and_expired_snapshot_never_recalled(
     assert stale.requires_mcp_refresh and not guard.confirm(snapshot.memory_id, now=future)
 
 
+def test_relative_dates_normalize_in_the_hub_timezone_across_year_boundary(
+    memories: tuple[ProactiveMemory, Memory],
+) -> None:
+    guard, _ = memories
+    # The hub reaches Jan 1 before UTC. The week starts on Monday.
+    local_start = (MONDAY + timedelta(days=4)).replace(hour=0, minute=5)
+    fact = capture(
+        guard,
+        "preference",
+        "今天、昨天、前天、明天、后天；本周、上周、下周；Today, yesterday, TOMORROW, this week, todayish",
+        now=int(local_start.timestamp()),
+    )
+    assert fact is not None
+    assert fact.text == (
+        "2027-01-01、2026-12-31、2026-12-30、2027-01-02、2027-01-03；"
+        "2026-12-28 至 2027-01-03、2026-12-21 至 2026-12-27、2027-01-04 至 2027-01-10；"
+        "2027-01-01, 2026-12-31, 2027-01-02, 2026-12-28 至 2027-01-03, todayish"
+    )
+
+
 def test_stale_in_progress_never_enters_today_and_closed_is_background(
     memories: tuple[ProactiveMemory, Memory],
 ) -> None:
@@ -142,6 +162,45 @@ def test_g8_recall_caps_and_immediate_correction_or_disable(
         item.memory_id for item in guard.recall(domain="维修", now=NOW)
     }
     assert guard.recall(domain="另一个领域", now=NOW) == []
+
+
+def test_references_revalidate_all_active_domain_facts_beyond_recall_budget(
+    memories: tuple[ProactiveMemory, Memory],
+) -> None:
+    guard, _ = memories
+    eligible = []
+    for index in range(6):
+        fact = capture(guard, "preference", f"维修报告格式 {index}")
+        assert fact is not None
+        eligible.append(fact.memory_id)
+    oversized = capture(guard, "in_progress", "请核验" + "详" * 510)
+    foreign = capture(guard, "preference", "仓库巡检格式", domain="仓储")
+    global_pref = capture(guard, "preference", "默认使用中文", domain="*")
+    stale = capture(guard, "in_progress", "旧事项待核验", now=NOW - 8 * 86400)
+    closed = capture(guard, "closed", "旧事项已结案")
+    assert oversized and foreign and global_pref and stale and closed
+    recalled = guard.recall(domain="维修", now=NOW)
+    assert len(recalled) == 5 and oversized not in recalled
+
+    requested = [
+        oversized.memory_id,
+        *eligible,
+        foreign.memory_id,
+        stale.memory_id,
+        closed.memory_id,
+        eligible[0],
+        global_pref.memory_id,
+    ]
+    assert guard.filter_memory_refs(requested, domain=" 维修 ", now=NOW) == [
+        oversized.memory_id,
+        *eligible,
+        global_pref.memory_id,
+    ]
+    assert guard.disable(oversized.memory_id, now=NOW)
+    assert guard.filter_memory_refs(requested, domain="维修", now=NOW) == [
+        *eligible,
+        global_pref.memory_id,
+    ]
 
 
 def test_layer_budgets_keep_complete_turns_and_current_domain_refs() -> None:

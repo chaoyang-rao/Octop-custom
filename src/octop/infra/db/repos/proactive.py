@@ -18,7 +18,7 @@ _SEVEN_DAYS = 7 * 86400
 _ACTION_RULES = {
     "proactive_mute_category": ("mute_category", "category"),
     "proactive_mute_source": ("mute_source", "source_id"),
-    "proactive_accept_source": ("accept_source", "source_id"),
+    "proactive_accept_source": ("accept_source", "fingerprint"),
 }
 _ACTIONS = ("proactive_expand", "proactive_done", *_ACTION_RULES)
 
@@ -33,7 +33,8 @@ def _is_allowed(finding: DbRow, rules: Mapping[tuple[str, str], object]) -> bool
         and not rules.get(("mute_category", finding["category"]))
         and not rules.get(("mute_source", finding["source_id"]))
         and not (
-            finding["scenario_code"] == "E3" and rules.get(("accept_source", finding["source_id"]))
+            finding["scenario_code"] == "E3"
+            and rules.get(("accept_source", finding["fingerprint"]))
         )
     )
 
@@ -46,6 +47,16 @@ def _was_delivered(finding: DbRow, delivered: Mapping[str, str]) -> bool:
 class ProactiveRepo:
     def __init__(self, db: DatabasePool) -> None:
         self._db = db
+
+    def owns_hub(self, user_id: int, hub_agent_id: str) -> bool:
+        with self._db.connect() as conn:
+            return (
+                conn.execute(
+                    "SELECT 1 FROM agents WHERE user_id=? AND agent_id=?",
+                    (user_id, hub_agent_id),
+                ).fetchone()
+                is not None
+            )
 
     @contextmanager
     def _locked(self, user_id: int) -> Iterator[Any]:
@@ -70,14 +81,16 @@ class ProactiveRepo:
         with self._db.connect() as conn:
             return self._rules(conn, (user_id, hub_agent_id))
 
-    def list_rules(self, user_id: int, *, active_only: bool = True) -> list[DbRow]:
+    def list_rules(
+        self, user_id: int, hub_agent_id: str, *, active_only: bool = True
+    ) -> list[DbRow]:
         with self._db.connect() as conn:
             rows = conn.execute(
                 """SELECT rule_id,user_id,hub_agent_id,kind,target,value_json,updated_at
-                   FROM proactive_rules WHERE user_id=?
+                   FROM proactive_rules WHERE user_id=? AND hub_agent_id=?
                    AND kind IN ('mute_category','mute_source','accept_source')
                    ORDER BY updated_at DESC,rule_id""",
-                (user_id,),
+                (user_id, hub_agent_id),
             ).fetchall()
         result: list[DbRow] = []
         for row in rows:
@@ -119,16 +132,17 @@ class ProactiveRepo:
             return True
 
     def list_findings(
-        self, user_id: int, *, status: str | None = None, limit: int = 50
+        self, user_id: int, hub_agent_id: str, *, status: str | None = None, limit: int = 50
     ) -> list[DbRow]:
         with self._db.connect() as conn:
             rows = conn.execute(
                 """SELECT finding_id,user_id,hub_agent_id,scenario_code,category,priority,
                           source_id,source_name,title,summary,draft_markdown,evidence_meta,
                           fingerprint,status,helpful_at,created_at,updated_at
-                   FROM proactive_findings WHERE user_id=? AND (status=? OR ?=1)
+                   FROM proactive_findings WHERE user_id=? AND hub_agent_id=?
+                   AND (status=? OR ?=1)
                    ORDER BY updated_at DESC,finding_id LIMIT ?""",
-                (user_id, status, int(status is None), max(0, min(limit, 200))),
+                (user_id, hub_agent_id, status, int(status is None), max(0, min(limit, 200))),
             ).fetchall()
         findings: list[DbRow] = []
         for row in rows:
@@ -308,12 +322,10 @@ class ProactiveRepo:
             findings = [row for row in selected if row is not None]
             priority = min((row["priority"] for row in findings), default="P3")
             p0_today = sum(
-                list(json.loads(row["fingerprints_json"]).values()).count("P0")
-                for row in today
-                if row["kind"] == "intraday"
+                list(json.loads(row["fingerprints_json"]).values()).count("P0") for row in today
             )
             selected_p0 = sum(row["priority"] == "P0" for row in findings)
-            if kind == "intraday" and p0_today + selected_p0 > 3:
+            if selected_p0 and p0_today + selected_p0 > 3:
                 return None
             loop_id = None
             if kind == "c7":
@@ -620,8 +632,9 @@ class ProactiveRepo:
                 )
             ):
                 conn.execute(
-                    "UPDATE proactive_action_tokens SET status='stale' WHERE action_id=?",
-                    (action_id,),
+                    """UPDATE proactive_action_tokens SET status='stale'
+                       WHERE user_id=? AND hub_agent_id=? AND action_id=?""",
+                    (*scope, action_id),
                 )
                 return "stale", action, None, False
             if kind:
@@ -639,8 +652,16 @@ class ProactiveRepo:
             )
             updated = conn.execute(
                 """UPDATE proactive_findings SET status=?,helpful_at=?,updated_at=?,
-                     revision=revision+? WHERE finding_id=? RETURNING *""",
-                (status, helpful, now, int(action != "proactive_expand"), finding["finding_id"]),
+                     revision=revision+? WHERE user_id=? AND hub_agent_id=? AND finding_id=?
+                     RETURNING *""",
+                (
+                    status,
+                    helpful,
+                    now,
+                    int(action != "proactive_expand"),
+                    *scope,
+                    finding["finding_id"],
+                ),
             ).fetchone()
             if token["loop_id"] is not None and action == "proactive_done":
                 conn.execute(
@@ -649,7 +670,8 @@ class ProactiveRepo:
                     (now, *scope, token["loop_id"]),
                 )
             conn.execute(
-                "UPDATE proactive_action_tokens SET status='applied' WHERE action_id=?",
-                (action_id,),
+                """UPDATE proactive_action_tokens SET status='applied'
+                   WHERE user_id=? AND hub_agent_id=? AND action_id=?""",
+                (*scope, action_id),
             )
             return "applied", action, dict(updated), False

@@ -32,16 +32,22 @@ def metric(key: str = "orders", **extra: object) -> dict[str, object]:
 
 
 def health(
-    uid: int, action: str = "ready_for_onboarding", *, agent: str = HUB
+    uid: int,
+    action: str = "ready_for_onboarding",
+    *,
+    agent: str | None = HUB,
+    fingerprint: str = "schema-1",
+    trust: str = "trusted_readonly",
 ) -> dict[str, object]:
     return {
         "source": {
             "source_id": "new-mcp",
+            "source_kind": "custom_mcp",
             "display_name": "运营 MCP",
             "user_id": uid,
-            "visible_agent_ids": [agent],
-            "schema_fingerprint": "schema-1",
-            "trust_state": "trusted_readonly",
+            "visible_agent_ids": [] if agent is None else [agent],
+            "schema_fingerprint": fingerprint,
+            "trust_state": trust,
         },
         "recommended_action": action,
         "has_valid_time_meta": False,
@@ -127,6 +133,108 @@ def test_source_health_protocol_and_ownership(stored: Stored) -> None:
         row["evidence_meta"]["watermark_status"] == "unknown_external_mcp" for row in results
     )
     assert "PRIVATE_RAW" not in repr(results)
+
+
+@pytest.mark.parametrize(
+    "stale_report",
+    [
+        {"watermark_status": "stale"},
+        {"watermark_status": "missing"},
+        {"watermark_status": "discontinued"},
+        {"watermark_status": "断更"},
+        {"expected_by": NOW, "last_available_at": NOW - 1},
+    ],
+)
+def test_stale_source_blocks_r1_without_enough_fields_for_r4(
+    stored: Stored, stale_report: dict[str, object]
+) -> None:
+    _, repos, uid = stored
+    engine = ProactiveEngine(repos.proactive_repo)
+    assert len(engine.discover(uid, HUB, ScanInput(metrics=[metric()]), now=NOW)) == 1
+    (unrelated,) = engine.discover(
+        uid,
+        HUB,
+        ScanInput(
+            sources=[{"source_id": "ops", **stale_report}],
+            metrics=[metric(value=130), metric(source_id="warehouse")],
+        ),
+        now=NOW + 1,
+    )
+    assert unrelated["source_id"] == "warehouse"
+    assert engine.select_morning_brief_findings(uid, HUB, now=NOW + 1) == [unrelated]
+
+
+def test_unbound_health_report_is_limited_to_its_user_and_owned_hub(stored: Stored) -> None:
+    _, repos, uid = stored
+    other = repos.user_repo.create(username="other", password_hash="hash", role="admin")
+    repos.agent_repo.create(agent_id="other-hub", user_id=other, name="其他用户总助手")
+    engine = ProactiveEngine(repos.proactive_repo)
+    assert not engine.discover(
+        uid, "other-hub", ScanInput(source_health_reports=[health(uid, agent=None)]), now=NOW
+    )
+    assert not engine.discover(
+        uid,
+        HUB,
+        ScanInput(
+            source_health_reports=[
+                health(other, agent=None),
+                health(uid, "auth_expired", agent=None, trust="auth_expired"),
+            ],
+        ),
+        now=NOW,
+    )
+    rows = engine.discover(
+        uid, HUB, ScanInput(source_health_reports=[health(uid, agent=None)]), now=NOW
+    )
+    assert {row["scenario_code"] for row in rows} == {"R6", "E3"}
+    assert {(row["user_id"], row["hub_agent_id"]) for row in rows} == {(uid, HUB)}
+
+
+def test_accept_source_only_suppresses_the_accepted_schema(stored: Stored) -> None:
+    _, repos, uid = stored
+    repo = repos.proactive_repo
+    engine = ProactiveEngine(repo)
+    original = ScanInput(source_health_reports=[health(uid, agent=None)])
+    original_rows = engine.discover(uid, HUB, original, now=NOW)
+    accepted = next(row for row in original_rows if row["scenario_code"] == "E3")
+    action_id = repo.issue_card_actions(
+        uid, HUB, accepted["finding_id"], "channel", message_id="original", expires_at=NOW + 60
+    )["proactive_accept_source"]
+    assert (
+        engine.handle_card_action(action_id, uid, "original", "channel", now=NOW)["status"]
+        == "applied"
+    )
+    assert repo.get_rule_values(uid, HUB) == {("accept_source", accepted["fingerprint"]): True}
+    assert [row["scenario_code"] for row in engine.discover(uid, HUB, original, now=NOW + 1)] == [
+        "R6"
+    ]
+    assert (
+        engine.reserve_delivery(
+            uid,
+            HUB,
+            kind="morning",
+            delivery_key="accepted",
+            finding_ids=[accepted["finding_id"]],
+            now=NOW + 1,
+        )
+        is None
+    )
+
+    updated = ScanInput(source_health_reports=[health(uid, agent=None, fingerprint="schema-2")])
+    new_rows = engine.discover(uid, HUB, updated, now=NOW + 2)
+    assert {row["scenario_code"] for row in new_rows} == {"R6", "E3"}
+    assert {row["fingerprint"] for row in new_rows}.isdisjoint(
+        row["fingerprint"] for row in original_rows
+    )
+    offered = next(row for row in new_rows if row["scenario_code"] == "E3")
+    assert engine.reserve_delivery(
+        uid,
+        HUB,
+        kind="morning",
+        delivery_key="changed",
+        finding_ids=[offered["finding_id"]],
+        now=NOW + 2,
+    )
 
 
 def test_personal_scenarios_and_top_three(stored: Stored) -> None:
@@ -239,6 +347,33 @@ def test_g2_shared_fingerprints_and_p0_budget(stored: Stored) -> None:
     assert reserve("new-week", updated, next_week, "weekly")
 
 
+def test_p0_quota_counts_every_delivery_kind_and_releases_failed_reservations(
+    stored: Stored,
+) -> None:
+    _, repos, uid = stored
+    engine = ProactiveEngine(repos.proactive_repo)
+    rows = engine.discover(
+        uid, HUB, ScanInput(metrics=[metric(f"critical-{i}", value=130) for i in range(4)]), now=NOW
+    )
+    ids = [row["finding_id"] for row in rows]
+
+    def reserve(kind: DeliveryKind, key: str, findings: list[str]) -> str | None:
+        return engine.reserve_delivery(
+            uid, HUB, kind=kind, delivery_key=key, finding_ids=findings, now=NOW
+        )
+
+    assert reserve("weekly", "four", ids) is None
+    morning = reserve("morning", "morning", ids[:2])
+    assert morning and repos.proactive_repo.settle_delivery(uid, HUB, morning, sent=True)
+    tentative = reserve("weekly", "weekly", ids[2:3])
+    assert tentative
+    for kind in ("afternoon", "intraday", "weekly"):
+        assert reserve(kind, f"over-{kind}", ids[3:]) is None
+    assert repos.proactive_repo.settle_delivery(uid, HUB, tentative, sent=False)
+    assert reserve("afternoon", "released-slot", ids[3:])
+    assert reserve("intraday", "full-again", ids[2:3]) is None
+
+
 @pytest.mark.parametrize(
     "action,expected_status",
     [
@@ -311,15 +446,41 @@ def test_old_rule_action_cannot_override_new_rule(stored: Stored) -> None:
     repo.set_rule(uid, HUB, "mute_source", "ops", False, now=NOW + 1)
     assert engine.handle_card_action(token, uid, "old", "channel", now=NOW + 2)["status"] == "stale"
     assert repo.get_rule_values(uid, HUB)[("mute_source", "ops")] is False
-    assert repo.list_rules(uid) == []
-    (rule,) = repo.list_rules(uid, active_only=False)
+    assert repo.list_rules(uid, HUB) == []
+    (rule,) = repo.list_rules(uid, HUB, active_only=False)
     assert not repo.restore_rule(uid + 1, rule["rule_id"])
     assert repo.restore_rule(uid, rule["rule_id"])
-    (matching,) = repo.list_findings(uid, status="active")
+    (matching,) = repo.list_findings(uid, HUB, status="active")
     assert matching["finding_id"] == row["finding_id"] and isinstance(
         matching["evidence_meta"], dict
     )
-    assert repo.list_findings(uid + 1) == []
+    assert repo.list_findings(uid + 1, HUB) == []
     repo.set_rule(uid, HUB, "mute_category", "risk", True, now=NOW + 3)
     assert engine.select_morning_brief_findings(uid, HUB, now=NOW + 3) == []
     assert engine.discover(uid, HUB, ScanInput(metrics=[metric()]), now=NOW + 3) == []
+
+
+def test_same_user_hubs_isolate_finding_rule_lists_and_card_feedback(stored: Stored) -> None:
+    _, repos, uid = stored
+    repo = repos.proactive_repo
+    engine = ProactiveEngine(repo)
+    other_hub = "owner-second-hub"
+    repos.agent_repo.create(agent_id=other_hub, user_id=uid, name="第二总助手")
+    inputs = ScanInput(metrics=[metric()])
+    (first,) = engine.discover(uid, HUB, inputs, now=NOW)
+    (second,) = engine.discover(uid, other_hub, inputs, now=NOW)
+    assert first["fingerprint"] == second["fingerprint"]
+    assert repo.list_findings(uid, HUB) == [first]
+    assert repo.list_findings(uid, other_hub) == [second]
+    token = repo.issue_card_actions(
+        uid, other_hub, second["finding_id"], "channel", message_id="card", expires_at=NOW + 30
+    )["proactive_mute_source"]
+    assert (
+        engine.handle_card_action(token, uid, "card", "channel", now=NOW + 1)["status"] == "applied"
+    )
+    assert repo.list_findings(uid, HUB, status="active") == [first]
+    (muted,) = repo.list_findings(uid, other_hub, status="muted_source")
+    assert muted["finding_id"] == second["finding_id"]
+    assert repo.list_rules(uid, HUB, active_only=False) == []
+    (rule,) = repo.list_rules(uid, other_hub)
+    assert rule["target"] == "ops" and rule["hub_agent_id"] == other_hub
