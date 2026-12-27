@@ -645,17 +645,42 @@ class ProactiveEngine:
         channel_id: str,
         *,
         now: int | None = None,
+        hub_agent_id: str | None = None,
     ) -> CardActionResult:
+        current = int(self.clock()) if now is None else now
         status, action, row, repeated = self.repo.apply_card_action(
             action_id,
             actor_user_id,
             message_id,
             channel_id,
-            now=int(self.clock()) if now is None else now,
+            now=current,
+            hub_agent_id=hub_agent_id,
         )
+        tokens: dict[str, str] = {}
+        if (
+            row is not None
+            and status == "applied"
+            and not repeated
+            and action == "proactive_expand"
+        ):
+            tokens = self.repo.issue_card_actions(
+                actor_user_id,
+                row["hub_agent_id"],
+                row["finding_id"],
+                channel_id,
+                message_id=message_id,
+                expires_at=min(row["valid_until"], current + 86400),
+                expected_revision=row["revision"],
+            )
         return {
             "status": cast(Literal["applied", "stale", "invalid"], status),
             "action": cast(CardAction | None, action),
             "finding": self._public(row) if row is not None else None,
             "repeated": repeated,
+            # Expansion keeps the original sibling buttons usable. Give it a
+            # distinct patch revision between the base and terminal DB revisions.
+            "revision": row["revision"] * 2 + int(action == "proactive_expand")
+            if row is not None
+            else None,
+            "action_tokens": tokens,
         }

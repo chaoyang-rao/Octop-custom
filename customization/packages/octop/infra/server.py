@@ -32,7 +32,7 @@ from octop.infra.db.migrate import run_migrations
 from octop.infra.db.services import SharedServices, build_shared_services
 from octop.infra.gateway.gateway import Gateway
 from octop.infra.proactive.scheduler import ProactiveCareScheduler
-from octop.infra.proactive.service import ProactiveCareService
+from octop.infra.proactive.service import ProactiveAdvisorService, ProactiveCareService
 from octop.infra.setup import password_file as _wizard_pw
 from octop.infra.setup.wizard_tokens import WizardTokenStore
 from octop.infra.users.manager import UserManager
@@ -45,8 +45,10 @@ if TYPE_CHECKING:
     from octop.infra.auth.sso.service import SsoService
     from octop.infra.conversations.service import ConversationService
     from octop.infra.conversations.transfer import ConversationTransfer
+    from octop.infra.db.repos.proactive import ProactiveRepo
     from octop.infra.db.services import SharedServices
     from octop.infra.history.trajectory.service import TrajectoryService
+    from octop.infra.proactive.engine import ProactiveEngine
     from octop.infra.tasks.manager import TaskManager
 
 logger = logging.getLogger(__name__)
@@ -337,6 +339,7 @@ class AppRuntime:
     proactive_scheduler: ProactiveCareScheduler
     trajectory_service: TrajectoryService | None = None
     daily_brief_service: DailyBriefService | None = None
+    proactive_advisor: ProactiveAdvisorService | None = None
     history_archive: Any | None = None
     bridge_manager: Any | None = None
     task_manager: TaskManager | None = None
@@ -362,6 +365,8 @@ class AppRuntime:
         )
         if self.daily_brief_service is not None:
             self.daily_brief_service.replace_repos(services.repos)
+        if self.proactive_advisor is not None:
+            self.proactive_advisor.replace_services(services)
         if self.trajectory_service is not None:
             from octop.infra.history.trajectory.store import TrajectoryStore  # noqa: PLC0415
 
@@ -494,6 +499,15 @@ class OctopServer:
     @property
     def database_bound(self) -> bool:
         return self.services is not None and self.app_runtime is not None
+
+    @property
+    def proactive_repo(self) -> ProactiveRepo | None:
+        return self.services.repos.proactive_repo if self.services is not None else None
+
+    @property
+    def proactive_engine(self) -> ProactiveEngine | None:
+        runtime = self.app_runtime
+        return runtime.proactive_advisor.engine if runtime and runtime.proactive_advisor else None
 
     async def start(self, *, serve_background: bool = True) -> None:
         if self._started:
@@ -732,6 +746,13 @@ class OctopServer:
             timezone=config.default_timezone,
         )
         gateway.bind_brief_card_handler(daily_brief_service.handle_feishu_card_action)
+        proactive_advisor = ProactiveAdvisorService(
+            services=self.services,
+            gateway=gateway,
+            briefs=daily_brief_service,
+            agent_manager=registry,
+        )
+        gateway.bind_proactive_card_handler(proactive_advisor.handle_feishu_card_action)
 
         registry.set_cron_manager(cron_mgr)
         registry.set_team_processor(gateway.processor.teams)
@@ -827,6 +848,7 @@ class OctopServer:
             user_manager=user_mgr,
             proactive_scheduler=proactive_scheduler,
             daily_brief_service=daily_brief_service,
+            proactive_advisor=proactive_advisor,
             trajectory_service=trajectory_service,
             history_archive=history_archive,
             bridge_manager=bridge_mgr,
@@ -835,6 +857,7 @@ class OctopServer:
         from octop.infra.connectors.enterprise_mcp_sync import sync_for
 
         company_mcp = sync_for(self)
+        proactive_advisor.enterprise_sync = company_mcp
         registry.set_enterprise_mcp_authorizer(company_mcp.check_call)
         from octop.infra.connectors.team_overview import TeamOverviewReader
 
@@ -899,6 +922,17 @@ class OctopServer:
             if not self._client_update_pending:
                 resume_pending_index_jobs(self.services)
 
+        if config.enterprise_authority_url:
+            from octop.infra.enterprise_resources.node import resources_for
+
+            proactive_advisor.enterprise_resources = resources_for(self)
+        if (
+            self._serve_background
+            and not self._client_update_pending
+            and not config.enterprise_center_enabled
+        ):
+            proactive_advisor.start()
+
         # Resume Bridge links that opted into auto-reconnect (best-effort).
         async def _resume_bridges() -> None:
             with suppress(Exception):
@@ -925,6 +959,8 @@ class OctopServer:
             install_daily_brief_jobs(rt.cron_manager, brief_service=rt.daily_brief_service)
             rt.gateway.bind_brief_card_handler(rt.daily_brief_service.handle_feishu_card_action)
         await rt.proactive_scheduler.start_all()
+        if self._serve_background and rt.proactive_advisor is not None:
+            rt.proactive_advisor.start()
         if rt.task_manager is not None:
             await rt.task_manager.start()
         from octop.infra.connectors.board_monitors import monitors_for
@@ -1029,6 +1065,9 @@ class OctopServer:
         if not self._started:
             return
         try:
+            if self.app_runtime is not None and self.app_runtime.proactive_advisor is not None:
+                self.app_runtime.gateway.bind_proactive_card_handler(None)
+                await self.app_runtime.proactive_advisor.stop()
             client_updates = getattr(self, "_client_updates", None)
             for name in (
                 "_board_monitors",

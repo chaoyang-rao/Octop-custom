@@ -164,6 +164,7 @@ class Gateway:
         self._reconcile_task: asyncio.Task[None] | None = None
         self._history_backfill = HistoryBackfillQueue()
         self._brief_card_handler: Any = None
+        self._proactive_card_handler: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     def replace_repos(self, repos: RepoBundle) -> None:
         """Point channel/thread persistence at a rebound control-plane pool."""
@@ -191,6 +192,21 @@ class Gateway:
         setter = getattr(channel, "set_card_action_handler", None)
         if callable(setter) and self._brief_card_handler is not None:
             setter(self._brief_card_handler)
+
+    def bind_proactive_card_handler(
+        self, handler: Callable[[dict[str, Any]], dict[str, Any]] | None
+    ) -> None:
+        self._proactive_card_handler = handler
+        manager = self._channel_manager
+        if manager is not None:
+            for channel_id in manager.channel_ids:
+                self._bind_feishu_proactive_card_handler(manager.get_channel(channel_id))
+
+    def _bind_feishu_proactive_card_handler(self, channel: Any) -> None:
+        if getattr(channel, "channel_type", "") == "feishu":
+            setter = getattr(channel, "bind_proactive_card_handler", None)
+            if callable(setter):
+                setter(self._proactive_card_handler)
 
     @property
     def ws_hub(self) -> WebSocketHub:
@@ -571,19 +587,24 @@ class Gateway:
         *,
         feishu_card: FeishuCardPush | None = None,
         pre_send_check: Callable[[], bool] | None = None,
-    ) -> None:
+        send_started: list[bool] | None = None,
+    ) -> dict[str, Any] | None:
         """Push a complete proactive message without running the agent."""
 
+        receipt: dict[str, Any] | None = None
+
         async def _locked() -> None:
+            nonlocal receipt
             session = self.require_session(agent_id, session_key)
             if feishu_card is not None:
                 if not is_feishu_personal_dm(session):
                     raise ValueError("Feishu card requires a private Feishu session")
-                await send_feishu_card(
+                receipt = await send_feishu_card(
                     self._channel_manager,
                     self._channel_id_for_session(session),
                     feishu_card,
                     pre_send_check=pre_send_check,
+                    send_started=send_started,
                 )
                 return
             if pre_send_check is not None and not pre_send_check():
@@ -593,6 +614,7 @@ class Gateway:
                 await self.notify_dashboard_push(session, agent_id, text)
 
         await self.run_in_session(agent_id, session_key, _locked)
+        return receipt
 
     async def push_session_text(
         self,
@@ -1025,6 +1047,7 @@ class Gateway:
                 registered.set_media_backend(backend)
         if registered is not None and row.kind == "feishu":
             self._bind_feishu_brief_card_handler(registered)
+            self._bind_feishu_proactive_card_handler(registered)
         self._set_runtime_status(row.channel_id, connected=True)
         if row.kind == "weixin" and registered is not None:
             self._listen_for_weixin_context_token(registered, row)

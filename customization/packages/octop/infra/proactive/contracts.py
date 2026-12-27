@@ -69,3 +69,5 @@ class CardActionResult(TypedDict):
     action: CardAction | None
     finding: ProactiveFinding | None
     repeated: bool
+    revision: int | None
+    action_tokens: dict[str, str]

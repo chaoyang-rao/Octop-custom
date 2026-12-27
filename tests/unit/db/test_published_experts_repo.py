@@ -27,7 +27,7 @@ def test_published_experts_table_exists(db: SqlitePool) -> None:
         v = conn.execute("SELECT version FROM _schema_version").fetchone()[0]
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(published_experts)").fetchall()}
     assert "published_experts" in names
-    assert v == 36
+    assert v == 37
     assert "published_expert_id" in cols
 
 
@@ -95,8 +95,8 @@ def test_published_expert_repo_get_by_source_and_update_meta(db: SqlitePool) -> 
         icon_name="old",
         color="#111111",
     )
-    assert repo.get_by_source_agent_id("agent-xyz") is not None
-    assert repo.get_by_source_agent_id("agent-xyz").id == row.id
+    fetched = repo.get_by_source_agent_id("agent-xyz")
+    assert fetched is not None and fetched.id == row.id
     assert repo.get_by_source_agent_id("missing") is None
 
     updated = repo.update_snapshot_meta(

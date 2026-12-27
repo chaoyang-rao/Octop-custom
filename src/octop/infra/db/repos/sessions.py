@@ -313,15 +313,21 @@ class SessionRepo:
         self,
         agent_id: str,
         *,
+        user_id: int | None = None,
         limit: int = 100,
     ) -> list[SessionRow]:
-        """Query Feishu personal DM sessions for ``agent_id`` without dashboard crowding."""
+        """Query Feishu DM sessions for this agent, optionally restricted to their owner."""
+        sql = (
+            "SELECT * FROM sessions "
+            "WHERE agent_id = ? AND channel_type = 'feishu' AND chat_type = 'dm' "
+        )
+        params: tuple[object, ...] = (agent_id,)
+        if user_id is not None:
+            sql += "AND user_id = ? "
+            params += (user_id,)
         with self._db.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM sessions "
-                "WHERE agent_id = ? AND channel_type = 'feishu' AND chat_type = 'dm' "
-                "ORDER BY updated_at DESC LIMIT ?",
-                (agent_id, limit),
+                sql + "ORDER BY updated_at DESC LIMIT ?", (*params, limit)
             ).fetchall()
         return [SessionRow.from_row(r) for r in rows]
 

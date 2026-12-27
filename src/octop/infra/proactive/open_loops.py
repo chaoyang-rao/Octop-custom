@@ -78,6 +78,8 @@ class LoopDelivery:
     delivery_id: str
     loop_id: str
     finding: ProactiveFinding
+    session_id: str
+    message_id: str
 
 
 class OpenLoopTracker:
@@ -199,6 +201,7 @@ class OpenLoopTracker:
         read_state: Callable[[DbRow], LoopState | None],
         *,
         now: int | None = None,
+        memory_refs: Callable[[DbRow], list[str]] | None = None,
     ) -> list[LoopDelivery]:
         """Read closure/presence before reserving. Only returned cards may be sent."""
         current = int(self.engine.clock()) if now is None else now
@@ -250,7 +253,7 @@ class OpenLoopTracker:
                 "completeness": "partial",
                 "watermark_status": "needs_recheck" if stale else "reference",
                 "source_refs": [row["session_id"], row["message_id"], row["evidence_ref"]],
-                "memory_refs": [],
+                "memory_refs": memory_refs(row) if memory_refs is not None else [],
             }
             morning = self.engine.local_datetime(row["last_user_at"]).hour < 12
             summary = "上午这件事停在这里。" if morning else "这件事今天停在这里。"
@@ -287,5 +290,9 @@ class OpenLoopTracker:
                 standalone_fingerprint=f"c7-intent:{row['topic_fingerprint']}",
             )
             if delivery_id is not None:
-                results.append(LoopDelivery(delivery_id, row["loop_id"], finding))
+                results.append(
+                    LoopDelivery(
+                        delivery_id, row["loop_id"], finding, row["session_id"], row["message_id"]
+                    )
+                )
         return results

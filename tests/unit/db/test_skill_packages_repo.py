@@ -28,7 +28,7 @@ def test_skill_packages_table_exists(db: SqlitePool) -> None:
         v = conn.execute("SELECT version FROM _schema_version").fetchone()[0]
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(skill_packages)").fetchall()}
     assert "skill_packages" in names
-    assert v == 36
+    assert v == 37
     assert "skill_package_id" in cols
 
 
@@ -39,7 +39,8 @@ def test_skill_package_repo_create_get(db: SqlitePool) -> None:
     )
     assert row.pk >= 1
     assert row.shared is False
-    assert repo.get(row.id).name == "Office"
+    fetched = repo.get(row.id)
+    assert fetched is not None and fetched.name == "Office"
     assert repo.list_all()[0].id == row.id
     with db.connect() as conn:
         stored = conn.execute(

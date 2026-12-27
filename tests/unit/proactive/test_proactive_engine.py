@@ -448,8 +448,8 @@ def test_old_rule_action_cannot_override_new_rule(stored: Stored) -> None:
     assert repo.get_rule_values(uid, HUB)[("mute_source", "ops")] is False
     assert repo.list_rules(uid, HUB) == []
     (rule,) = repo.list_rules(uid, HUB, active_only=False)
-    assert not repo.restore_rule(uid + 1, rule["rule_id"])
-    assert repo.restore_rule(uid, rule["rule_id"])
+    assert not repo.restore_rule(uid + 1, HUB, rule["rule_id"])
+    assert repo.restore_rule(uid, HUB, rule["rule_id"])
     (matching,) = repo.list_findings(uid, HUB, status="active")
     assert matching["finding_id"] == row["finding_id"] and isinstance(
         matching["evidence_meta"], dict

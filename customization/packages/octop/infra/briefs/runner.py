@@ -86,6 +86,7 @@ if TYPE_CHECKING:
     from octop.infra.db.repos.sessions import SessionRow
     from octop.infra.db.services import RepoBundle
     from octop.infra.gateway.gateway import Gateway
+    from octop.infra.proactive.engine import ProactiveEngine
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +193,25 @@ def agent_can_host_brief_hub(agent_row: Any, user_id: int) -> bool:
         return False
     owner_id = getattr(agent_row, "user_id", None)
     return owner_id is not None and int(owner_id) == int(user_id)
+
+
+def authorized_proactive_hubs(
+    repos: RepoBundle, user_id: int, hub_agent_id: str | None = None
+) -> list[UserExpertPreferenceRow]:
+    user = repos.user_repo.get(user_id)
+    if user is None or user.disabled:
+        return []
+    preferences = (
+        repos.user_brief_repo.list_preferences_for_user(user_id)
+        if hub_agent_id is None
+        else [repos.user_brief_repo.get_preference(user_id, hub_agent_id)]
+    )
+    return [
+        pref
+        for pref in preferences
+        if pref.preferences.get("brief_hub_mode") is True
+        and agent_can_host_brief_hub(repos.agent_repo.get(pref.agent_id), user_id)
+    ]
 
 
 def parse_hhmm(hhmm: str) -> tuple[int, int]:
@@ -410,6 +430,7 @@ class DailyBriefService:
         brief_generator: BriefGenerator | None = None,
         per_source_timeout_seconds: float = _DEFAULT_PER_SOURCE_TIMEOUT_SECONDS,
         personal_feishu_collector: PersonalFeishuCollector | None = None,
+        proactive_engine: ProactiveEngine | None = None,
     ) -> None:
         self._repos = repos
         self._gateway = gateway
@@ -418,6 +439,7 @@ class DailyBriefService:
         self._brief_generator = brief_generator
         self._per_source_timeout_seconds = float(per_source_timeout_seconds)
         self._personal_feishu_collector = personal_feishu_collector
+        self.proactive_engine = proactive_engine
 
     def replace_repos(self, repos: RepoBundle) -> None:
         self._repos = repos
@@ -722,6 +744,82 @@ class DailyBriefService:
         if delivery_channel == "web":
             return web_session
         return feishu_session or web_session
+
+    def _build_morning_card(
+        self,
+        presentation: BriefPresentation,
+        *,
+        user_id: int,
+        hub_agent_id: str,
+        biz_date: str,
+        has_anomaly: bool,
+        locale: Locale,
+        now: int,
+    ) -> tuple[dict[str, Any], str | None, bool]:
+        base = build_brief_card(
+            presentation, biz_date=biz_date, has_anomaly=has_anomaly, locale=locale
+        )
+        engine = self.proactive_engine
+        if engine is None:
+            return base, None, False
+        key = f"morning:{biz_date}"
+        try:
+            findings = engine.select_morning_brief_findings(user_id, hub_agent_id, limit=3, now=now)
+            while findings:
+                candidate = build_brief_card(
+                    presentation,
+                    biz_date=biz_date,
+                    has_anomaly=has_anomaly,
+                    locale=locale,
+                    proactive_findings=findings,
+                )
+                if candidate == base:
+                    findings = findings[:-1]
+                    continue
+                reservation = engine.reserve_delivery(
+                    user_id,
+                    hub_agent_id,
+                    kind="morning",
+                    delivery_key=key,
+                    finding_ids=[finding["finding_id"] for finding in findings],
+                    standalone_fingerprint=key,
+                    now=now,
+                )
+                if reservation:
+                    return candidate, reservation, True
+                findings = findings[:-1]
+        except Exception:
+            logger.warning("Unable to add proactive findings to morning brief", exc_info=True)
+        try:
+            reservation = engine.reserve_delivery(
+                user_id,
+                hub_agent_id,
+                kind="morning",
+                delivery_key=key,
+                standalone_fingerprint=key,
+                now=now,
+            )
+        except Exception:
+            logger.warning("Unable to reserve morning brief delivery", exc_info=True)
+            reservation = None
+        return base, reservation, False
+
+    def _settle_morning_card(
+        self,
+        user_id: int,
+        hub_agent_id: str,
+        reservation: str,
+        *,
+        sent: bool,
+        base_fingerprint: str | None = None,
+    ) -> None:
+        if self.proactive_engine is not None:
+            try:
+                self.proactive_engine.repo.settle_delivery(
+                    user_id, hub_agent_id, reservation, sent=sent, base_fingerprint=base_fingerprint
+                )
+            except Exception:
+                logger.warning("Unable to reconcile morning brief delivery", exc_info=True)
 
     async def run_for_user_agent(
         self,
@@ -1175,35 +1273,53 @@ class DailyBriefService:
                 self._brief_actor_allowed(user_id, source_id) for source_id in rendered_source_ids
             )
 
+        reservation = None
+        send_started = [False]
+        receipt: dict[str, Any] | None = None
+        includes_findings = False
         try:
             if not _rendered_sources_still_allowed():
                 raise RuntimeError("hub source became unavailable before send")
             if direct_feishu is not None or feishu_recipient:
                 assert presentation is not None
+                if is_hub_run:
+                    card, reservation, includes_findings = self._build_morning_card(
+                        presentation,
+                        user_id=user_id,
+                        hub_agent_id=agent_id,
+                        biz_date=biz_date,
+                        has_anomaly=has_anomaly,
+                        locale=locale,
+                        now=int(now.timestamp()),
+                    )
+                else:
+                    card = build_brief_card(
+                        presentation, biz_date=biz_date, has_anomaly=has_anomaly, locale=locale
+                    )
                 card_push = FeishuCardPush(
                     receive_id=direct_feishu[1] if direct_feishu else feishu_recipient,
-                    card=build_brief_card(
-                        presentation, biz_date=biz_date, has_anomaly=has_anomaly, locale=locale
-                    ),
+                    card=card,
                     fallback_text=render_brief_fallback(
                         presentation, biz_date=biz_date, has_anomaly=has_anomaly, locale=locale
                     ),
                 )
                 if direct_feishu is not None:
-                    await send_feishu_card(
+                    receipt = await send_feishu_card(
                         self._gateway.channel_manager,
                         direct_feishu[0],
                         card_push,
                         pre_send_check=_rendered_sources_still_allowed,
+                        **({"send_started": send_started} if reservation else {}),
                     )
                 else:
                     assert session is not None
-                    await self._gateway.push_text_from_session(
+                    receipt = await self._gateway.push_text_from_session(
                         agent_id,
                         session.session_key,
                         brief_text,
                         feishu_card=card_push,
                         pre_send_check=_rendered_sources_still_allowed,
+                        **({"send_started": send_started} if reservation else {}),
                     )
             else:
                 assert session is not None
@@ -1218,8 +1334,12 @@ class DailyBriefService:
                     await self._gateway.push_text_from_session(
                         agent_id, session.session_key, brief_text
                     )
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
+            if reservation and not send_started[0]:
+                self._settle_morning_card(user_id, agent_id, reservation, sent=False)
             brief_repo.release_push_slot(push_id)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             logger.warning(
                 "DailyBriefService: delivery failed user=%s agent=%s session=%s: %s",
                 user_id,
@@ -1241,6 +1361,18 @@ class DailyBriefService:
                 brief_text=brief_text,
                 items=items_payload,
                 error=str(exc),
+            )
+
+        if reservation:
+            # The text fallback contains only the base brief.
+            self._settle_morning_card(
+                user_id,
+                agent_id,
+                reservation,
+                sent=True,
+                base_fingerprint=f"morning:{biz_date}"
+                if includes_findings and not interactive_card_accepted(receipt)
+                else None,
             )
 
         # P1-2 & P1-R1: Persist delivered brief into target thread history ONLY when owned by user_id.

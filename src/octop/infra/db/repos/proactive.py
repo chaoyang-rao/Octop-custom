@@ -100,13 +100,13 @@ class ProactiveRepo:
                 result.append(record)
         return result
 
-    def restore_rule(self, user_id: int, rule_id: str) -> bool:
+    def restore_rule(self, user_id: int, hub_agent_id: str, rule_id: str) -> bool:
         now = now_ts()
         with self._locked(user_id) as conn:
             rule = conn.execute(
-                """SELECT * FROM proactive_rules WHERE user_id=? AND rule_id=?
+                """SELECT * FROM proactive_rules WHERE user_id=? AND hub_agent_id=? AND rule_id=?
                    AND kind IN ('mute_category','mute_source','accept_source')""",
-                (user_id, rule_id),
+                (user_id, hub_agent_id, rule_id),
             ).fetchone()
             if rule is None:
                 return False
@@ -114,8 +114,8 @@ class ProactiveRepo:
                 return True
             conn.execute(
                 """UPDATE proactive_rules SET value_json='false',revision=revision+1,updated_at=?
-                   WHERE user_id=? AND rule_id=?""",
-                (now, user_id, rule_id),
+                   WHERE user_id=? AND hub_agent_id=? AND rule_id=?""",
+                (now, user_id, hub_agent_id, rule_id),
             )
             fields = {
                 "mute_category": ("category", "muted_category"),
@@ -127,7 +127,7 @@ class ProactiveRepo:
                 conn.execute(
                     f"""UPDATE proactive_findings SET status='active',revision=revision+1
                         WHERE user_id=? AND hub_agent_id=? AND {column}=? AND status=?""",
-                    (user_id, rule["hub_agent_id"], rule["target"], status),
+                    (user_id, hub_agent_id, rule["target"], status),
                 )
             return True
 
@@ -256,14 +256,14 @@ class ProactiveRepo:
 
     @staticmethod
     def _delivery_state(
-        conn: Any, scope: tuple[int, str], biz_date: str, now: int
+        conn: Any, user_id: int, biz_date: str, now: int
     ) -> tuple[dict[str, str], list[DbRow]]:
         delivered: dict[str, str] = {}
         today: list[DbRow] = []
         for row in conn.execute(
-            """SELECT * FROM proactive_deliveries WHERE user_id=? AND hub_agent_id=?
+            """SELECT * FROM proactive_deliveries WHERE user_id=?
                AND status<>'failed' AND (created_at>? OR biz_date=?)""",
-            (*scope, now - _SEVEN_DAYS, biz_date),
+            (user_id, now - _SEVEN_DAYS, biz_date),
         ).fetchall():
             if row["biz_date"] == biz_date:
                 today.append(dict(row))
@@ -278,7 +278,7 @@ class ProactiveRepo:
         scope = (user_id, hub_agent_id)
         with self._db.connect() as conn:
             rules = self._rules(conn, scope)
-            delivered, _ = self._delivery_state(conn, scope, biz_date, now)
+            delivered, _ = self._delivery_state(conn, user_id, biz_date, now)
             return [
                 row
                 for row in self._active_findings(conn, scope, now)
@@ -307,7 +307,7 @@ class ProactiveRepo:
             return None
         scope = (user_id, hub_agent_id)
         with self._locked(user_id) as conn:
-            delivered, today = self._delivery_state(conn, scope, biz_date, now)
+            delivered, today = self._delivery_state(conn, user_id, biz_date, now)
             if len(today) >= 8:
                 return None
             rules = self._rules(conn, scope)
@@ -360,7 +360,11 @@ class ProactiveRepo:
                    (delivery_id,user_id,hub_agent_id,delivery_key,biz_date,kind,priority,
                     fingerprints_json,status,created_at)
                    VALUES (?,?,?,?,?,?,?,?,'reserved',?)
-                   ON CONFLICT(user_id,hub_agent_id,delivery_key) DO NOTHING RETURNING delivery_id""",
+                   ON CONFLICT(user_id,hub_agent_id,delivery_key) DO UPDATE SET
+                     delivery_id=excluded.delivery_id, priority=excluded.priority,
+                     fingerprints_json=excluded.fingerprints_json,status='reserved',
+                     created_at=excluded.created_at
+                   WHERE proactive_deliveries.status='failed' RETURNING delivery_id""",
                 (
                     delivery_id,
                     *scope,
@@ -383,14 +387,37 @@ class ProactiveRepo:
             return delivery_id
 
     def settle_delivery(
-        self, user_id: int, hub_agent_id: str, delivery_id: str, *, sent: bool
+        self,
+        user_id: int,
+        hub_agent_id: str,
+        delivery_id: str,
+        *,
+        sent: bool,
+        base_fingerprint: str | None = None,
+        loop_id: str | None = None,
     ) -> bool:
+        scope = (user_id, hub_agent_id)
         with self._locked(user_id) as conn:
             result = conn.execute(
-                """UPDATE proactive_deliveries SET status=? WHERE user_id=? AND hub_agent_id=?
-                   AND delivery_id=? AND status='reserved' RETURNING delivery_id""",
-                ("sent" if sent else "failed", user_id, hub_agent_id, delivery_id),
+                """UPDATE proactive_deliveries SET status=?,
+                     fingerprints_json=COALESCE(?,fingerprints_json),
+                     priority=CASE WHEN ?='' THEN priority ELSE 'P3' END
+                   WHERE user_id=? AND hub_agent_id=? AND delivery_id=? AND status='reserved'
+                   RETURNING delivery_id""",
+                (
+                    "sent" if sent else "failed",
+                    json.dumps({base_fingerprint: "P3"}) if base_fingerprint else None,
+                    base_fingerprint or "",
+                    *scope,
+                    delivery_id,
+                ),
             ).fetchone()
+            if result is not None and not sent and loop_id is not None:
+                conn.execute(
+                    """UPDATE proactive_open_loops SET status='open',followup_count=0
+                       WHERE user_id=? AND hub_agent_id=? AND loop_id=? AND status='followed_up'""",
+                    (*scope, loop_id),
+                )
             return result is not None
 
     def claim_run(
@@ -524,6 +551,7 @@ class ProactiveRepo:
         *,
         expires_at: int,
         message_id: str = "",
+        expected_revision: int | None = None,
     ) -> dict[str, str]:
         if not channel_id.strip():
             raise ValueError("card actions require a channel id")
@@ -533,7 +561,11 @@ class ProactiveRepo:
                 "SELECT * FROM proactive_findings WHERE user_id=? AND hub_agent_id=? AND finding_id=?",
                 (*scope, finding_id),
             ).fetchone()
-            if finding is None or not _is_allowed(finding, self._rules(conn, scope)):
+            if (
+                finding is None
+                or (expected_revision is not None and finding["revision"] != expected_revision)
+                or not _is_allowed(finding, self._rules(conn, scope))
+            ):
                 return {}
             tokens = {}
             for action in _ACTIONS:
@@ -556,7 +588,7 @@ class ProactiveRepo:
                         action,
                         channel_id,
                         message_id,
-                        expires_at,
+                        min(expires_at, finding["valid_until"]),
                         finding["revision"],
                         rule_revision,
                     ),
@@ -594,7 +626,14 @@ class ProactiveRepo:
             return True
 
     def apply_card_action(
-        self, action_id: str, actor_user_id: int, message_id: str, channel_id: str, *, now: int
+        self,
+        action_id: str,
+        actor_user_id: int,
+        message_id: str,
+        channel_id: str,
+        *,
+        now: int,
+        hub_agent_id: str | None = None,
     ) -> tuple[str, str | None, DbRow | None, bool]:
         invalid = ("invalid", None, None, False)
         if not (action_id and message_id and channel_id):
@@ -605,14 +644,16 @@ class ProactiveRepo:
                    AND message_id=? AND channel_id=? AND expires_at>?""",
                 (action_id, actor_user_id, message_id, channel_id, now),
             ).fetchone()
-            if token is None:
+            if token is None or (
+                hub_agent_id is not None and token["hub_agent_id"] != hub_agent_id
+            ):
                 return invalid
             scope = (actor_user_id, token["hub_agent_id"])
             finding = conn.execute(
                 "SELECT * FROM proactive_findings WHERE user_id=? AND hub_agent_id=? AND finding_id=?",
                 (*scope, token["finding_id"]),
             ).fetchone()
-            if finding is None:
+            if finding is None or finding["valid_until"] <= now:
                 return invalid
             action = str(token["action"])
             if token["status"] == "applied":

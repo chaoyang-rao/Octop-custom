@@ -11,7 +11,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, convert_to_messages, message_to_dict
 
 from octop.infra.db.repos._base import now_ts
-from octop.infra.db.repos.thread_messages import ThreadMessageInput
+from octop.infra.db.repos.thread_messages import ThreadMessageInput, ThreadMessageRow
 from octop.infra.gateway.process.message_keys import (
     CHECKPOINT_TS_KEY,
     STREAM_ERROR_CODE_KEY,
@@ -167,7 +167,7 @@ def live_message_inputs(
     return message_inputs(prepared, dedupe_missing_ids=dedupe_missing_ids)
 
 
-def _wire_text(item: ThreadMessageInput) -> str:
+def _wire_text(item: ThreadMessageInput | ThreadMessageRow) -> str:
     try:
         wire = json.loads(item.message_json)
     except json.JSONDecodeError:

@@ -18,6 +18,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class FeishuCardRejected(RuntimeError):
+    """Feishu confirmed it did not deliver the interactive card."""
+
+
 @dataclass(frozen=True)
 class FeishuCardPush:
     receive_id: str
@@ -127,7 +131,7 @@ async def send_feishu_card(
         raise RuntimeError(f"feishu card delivery unconfirmed (code={code!r})")
 
     if not push.allow_text_fallback or push.fallback_text is None:
-        raise RuntimeError(f"feishu card rejected (code={code})")
+        raise FeishuCardRejected(f"feishu card rejected (code={code})")
 
     if manager is not None and manager.get_channel(channel_id) is not channel:
         raise RuntimeError(f"feishu channel {channel_id!r} lease lost")

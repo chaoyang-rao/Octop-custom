@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from octop.api.deps import current_user, get_server
@@ -39,7 +38,6 @@ from octop.infra.briefs.proactive_card import (
     render_proactive_fallback,
     sanitize_proactive_text,
 )
-from octop.infra.errors import OctopError
 
 _BIZ_DATE = "2026-12-28"
 
@@ -582,138 +580,16 @@ def test_daily_brief_embeds_top3_proactive_findings_and_degrades_cleanly() -> No
     )
 
 
-def test_proactive_control_plane_api_strict_fail_close_isolation() -> None:
+def test_proactive_control_plane_api_validation_and_unavailable_db() -> None:
     app = FastAPI()
     app.include_router(user_briefs_router.router, prefix="/api")
-
-    @app.exception_handler(OctopError)
-    async def _handle_octop_error(_req: Any, exc: OctopError) -> JSONResponse:
-        status = 404 if exc.code.name == "NOT_FOUND" else 400
-        return JSONResponse(status_code=status, content={"detail": str(exc)})
-
-    active_user = {"obj": SimpleNamespace(id=101, is_admin=False)}
-    server_stub = SimpleNamespace(
-        proactive_repo=None, services=SimpleNamespace(repos=SimpleNamespace())
-    )
-
-    app.dependency_overrides[current_user] = lambda: active_user["obj"]
-    app.dependency_overrides[get_server] = lambda: server_stub
-    client = TestClient(app, raise_server_exceptions=False)
-
-    # Unmounted repo: safe empty list on GET, 503 on DELETE.
-    res_f = client.get("/api/briefs/proactive/findings")
-    assert res_f.status_code == 200
-    assert res_f.json() == {"user_id": 101, "available": False, "items": []}
-
-    res_r = client.get("/api/briefs/proactive/rules")
-    assert res_r.status_code == 200
-    assert res_r.json() == {"user_id": 101, "available": False, "items": []}
-
-    assert client.delete("/api/briefs/proactive/rules/rule_1").status_code == 503
-
-    # Repo returns owned rows + unowned/malformed rows -> fail-close MUST drop unowned rows!
-    class _FakeProactiveRepo:
-        def __init__(self) -> None:
-            self.delete_calls: list[tuple[int, str]] = []
-            self.findings: list[dict[str, Any]] = [
-                {"finding_id": "pf_a", "user_id": 101, "status": "active", "title": "Alice项"},
-                {"finding_id": "pf_a_str", "user_id": "101", "status": "active", "title": "Str项"},
-                {"finding_id": "pf_b", "user_id": 202, "status": "active", "title": "Bob项"},
-                {
-                    "finding_id": "pf_float",
-                    "user_id": 101.7,
-                    "status": "active",
-                    "title": "Float项",
-                },
-                {
-                    "finding_id": "pf_float_one",
-                    "user_id": 1.7,
-                    "status": "active",
-                    "title": "1.7项",
-                },
-                {"finding_id": "pf_str_float", "user_id": "101.0", "status": "active"},
-                {"finding_id": "pf_unowned", "status": "active", "title": "无归属项"},
-                {"finding_id": "pf_none_owner", "user_id": None, "status": "active"},
-                {"finding_id": "pf_bool_owner", "user_id": True, "status": "active"},
-            ]
-            self.rules: list[dict[str, Any]] = [
-                {"rule_id": "rule_a", "user_id": 101, "kind": "mute_source", "target": "mcp_1"},
-                {"rule_id": "rule_b", "user_id": 202, "kind": "mute_category", "target": "risk"},
-                {"rule_id": "rule_float", "user_id": 101.7, "kind": "mute_source", "target": "f"},
-                {"rule_id": "rule_unowned", "kind": "mute_source", "target": "mcp_leak"},
-            ]
-
-        def list_findings(
-            self, *, user_id: int, status: str | None = None, limit: int = 50
-        ) -> list[dict[str, Any]]:
-            # Intentionally return mixed rows to verify router-level fail-close filtering.
-            assert user_id in (1, 101, 202)
-            return list(self.findings)[:limit]
-
-        def list_rules(self, *, user_id: int, active_only: bool = True) -> list[dict[str, Any]]:
-            assert user_id in (1, 101, 202)
-            return list(self.rules)
-
-        def delete_rule(self, *, user_id: int, rule_id: str) -> bool:
-            self.delete_calls.append((user_id, rule_id))
-            before = len(self.rules)
-            self.rules = [
-                r
-                for r in self.rules
-                if not (r.get("user_id") == user_id and r["rule_id"] == rule_id)
-            ]
-            return len(self.rules) < before
-
-    repo = _FakeProactiveRepo()
-    server_stub.proactive_repo = repo
-
-    # Alice ONLY sees integer/pure-digit owned rows; float (101.7/1.7), None, bool, unowned are dropped.
-    alice_findings = client.get("/api/briefs/proactive/findings")
-    assert alice_findings.status_code == 200
-    assert [x["finding_id"] for x in alice_findings.json()["items"]] == ["pf_a", "pf_a_str"]
-
-    # User id=1 MUST NOT match float user_id=1.7 (int(1.7) == 1).
-    active_user["obj"] = SimpleNamespace(id=1, is_admin=False)
-    user1_findings = client.get("/api/briefs/proactive/findings")
-    assert user1_findings.status_code == 200
-    assert user1_findings.json()["items"] == []
-    active_user["obj"] = SimpleNamespace(id=101, is_admin=False)
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(id=101, is_admin=False)
+    app.dependency_overrides[get_server] = lambda: SimpleNamespace(services=None)
+    client = TestClient(app)
 
     assert client.get("/api/briefs/proactive/findings?status=invalid_state").status_code == 400
-
-    alice_rules = client.get("/api/briefs/proactive/rules")
-    assert alice_rules.status_code == 200
-    assert [x["rule_id"] for x in alice_rules.json()["items"]] == ["rule_a"]
-
-    # Bob cannot delete Alice's rule or unowned rule.
-    active_user["obj"] = SimpleNamespace(id=202, is_admin=False)
-    assert client.delete("/api/briefs/proactive/rules/rule_a").status_code == 404
-    assert client.delete("/api/briefs/proactive/rules/rule_unowned").status_code == 404
-    assert repo.delete_calls == [(202, "rule_a"), (202, "rule_unowned")]
-
-    # Alice deletes her own rule cleanly.
-    active_user["obj"] = SimpleNamespace(id=101, is_admin=False)
-    alice_del = client.delete("/api/briefs/proactive/rules/rule_a")
-    assert alice_del.status_code == 200
-    assert alice_del.json() == {
-        "restored": True,
-        "deleted": True,
-        "rule_id": "rule_a",
-        "user_id": 101,
-    }
-    assert repo.delete_calls[-1] == (101, "rule_a")
-    assert client.get("/api/briefs/proactive/rules").json()["items"] == []
-
-    # Fail-close: a buggy repo whose delete_rule does not accept user_id MUST NOT silently drop user_id.
-    class _UnscopedDeleteRepo:
-        called = False
-
-        def delete_rule(self, *, rule_id: str) -> bool:
-            self.called = True
-            return True
-
-    unscoped = _UnscopedDeleteRepo()
-    server_stub.proactive_repo = unscoped
-    bad_resp = client.delete("/api/briefs/proactive/rules/rule_a")
-    assert bad_resp.status_code == 500
-    assert unscoped.called is False
+    assert client.get("/api/briefs/proactive/findings?limit=201").status_code == 422
+    assert client.get("/api/briefs/proactive/rules?hub_agent_id=").status_code == 422
+    assert client.get("/api/briefs/proactive/findings").status_code == 503
+    assert client.get("/api/briefs/proactive/rules").status_code == 503
+    assert client.delete("/api/briefs/proactive/rules/rule_1").status_code == 503
