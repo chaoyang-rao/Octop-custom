@@ -387,12 +387,12 @@ def test_security_sanitization_strips_traceback_tags_hashes_and_bare_numbers() -
     dirty = (
         "[ANOMALYZ] 我会先加载工具 schema，然后拉取数据。\n"
         "交付时效 2.6 天（内部追踪 550e8400-e29b-41d4-a716-446655440000 "
-        "deadbeef1234567890abcd xxx_1a2b3c4d5e6f 看板_a1b2c3d4e5f6）。\n"
+        "deadbeef1234567890abcd xxx_1a2b3c4d5e6f foo_a1b2c3d4e5_bar 看板_a1b2c3d4e5f6）。\n"
         "internal_id=987654321\n"
         "0.09\n"
         '行内报错：Traceback (most recent call last): File "/app/inline.py", line 9, in go\n'
         "RuntimeError: inline secret\n\n"
-        "保留正文：report_20261227 正常。\n"
+        "保留正文：report_20261227 abc 正常，20261227 def 也保留。\n"
         "Traceback (most recent call last):\n"
         '  File "/app/src/worker.py", line 42, in run\n'
         "    raise RuntimeError('secret db fail')\n"
@@ -400,7 +400,8 @@ def test_security_sanitization_strips_traceback_tags_hashes_and_bare_numbers() -
     )
     cleaned = sanitize_proactive_text(dirty)
     assert "交付时效 2.6 天" in cleaned
-    assert "report_20261227" in cleaned
+    assert "report_20261227 abc" in cleaned
+    assert "20261227 def" in cleaned
     for forbidden in (
         "Traceback",
         "worker.py",
@@ -412,6 +413,7 @@ def test_security_sanitization_strips_traceback_tags_hashes_and_bare_numbers() -
         "deadbeef1234567890abcd",
         "xxx_1a2b3c4d5e6f",
         "1a2b3c4d5e6f",
+        "a1b2c3d4e5",
         "a1b2c3d4e5f6",
         "internal_id",
         "0.09",

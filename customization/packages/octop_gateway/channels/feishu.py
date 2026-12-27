@@ -166,6 +166,7 @@ class FeishuChannel(BaseChannel):
         self._card_action_handler: Any = None
         self._proactive_card_handler: Any = None
         self._proactive_card_lock = threading.Lock()
+        self._proactive_workers_stop = threading.Event()
         self._proactive_card_queue: queue.Queue[Any] = queue.Queue(
             maxsize=_PROACTIVE_CARD_QUEUE_MAXSIZE
         )
@@ -1416,12 +1417,6 @@ class FeishuChannel(BaseChannel):
                     return {"toast": {"type": "error", "content": "操作与当前消息不匹配"}}
                 if ctx["owner_ids"] and not (ctx["owner_ids"] & operator_ids):
                     return {"toast": {"type": "error", "content": "只能由本人操作这张卡片"}}
-            if event_id:
-                if event_id in self._seen_proactive_events:
-                    return {"toast": {"type": "info", "content": "该操作已处理"}}
-                self._seen_proactive_events[event_id] = time.time()
-                while len(self._seen_proactive_events) > _DEDUP_MAX_SIZE:
-                    self._seen_proactive_events.popitem(last=False)
 
         payload: dict[str, Any] = {
             "kind": PROACTIVE_CARD_ACTION_KIND,
@@ -1438,10 +1433,12 @@ class FeishuChannel(BaseChannel):
         }
         return self._run_proactive_card_handler(handler, payload, open_message_id, invalid)
 
-    def _proactive_worker_loop(self) -> None:
-        while True:
-            task = self._proactive_card_queue.get()
-            if task is None:
+    def _proactive_worker_loop(
+        self, work_queue: queue.Queue[Any], stop_event: threading.Event
+    ) -> None:
+        while not stop_event.is_set():
+            task = work_queue.get()
+            if stop_event.is_set() or task is None:
                 return
             try:
                 task()
@@ -1450,11 +1447,16 @@ class FeishuChannel(BaseChannel):
 
     def _ensure_proactive_card_workers(self) -> None:
         with self._proactive_card_lock:
+            if self._proactive_workers_stop.is_set():
+                self._proactive_workers_stop = threading.Event()
+            stop_event = self._proactive_workers_stop
+            work_queue = self._proactive_card_queue
             alive = [t for t in self._proactive_card_workers if t.is_alive()]
             while len(alive) < _PROACTIVE_CARD_MAX_WORKERS:
                 idx = len(alive) + 1
                 worker = threading.Thread(
                     target=self._proactive_worker_loop,
+                    args=(work_queue, stop_event),
                     name=f"feishu-proactive-card-{idx}",
                     daemon=True,
                 )
@@ -1464,24 +1466,24 @@ class FeishuChannel(BaseChannel):
 
     def _stop_proactive_card_workers(self) -> None:
         with self._proactive_card_lock:
-            count = len(self._proactive_card_workers)
+            stop_event = self._proactive_workers_stop
+            stop_event.set()
+            workers = self._proactive_card_workers
             self._proactive_card_workers = []
-        for _ in range(count):
-            with contextlib.suppress(queue.Full):
-                self._proactive_card_queue.put_nowait(None)
-
-    def _next_proactive_msg_seq(self, open_message_id: str) -> int:
-        with self._proactive_card_lock:
-            state = self._proactive_msg_state.get(open_message_id)
-            if state is None:
-                state = {"next_seq": 0, "applied_seq": 0, "applied_rev": None, "terminal": False}
-                self._proactive_msg_state[open_message_id] = state
-                while len(self._proactive_msg_state) > _DEDUP_MAX_SIZE:
-                    self._proactive_msg_state.popitem(last=False)
-            else:
-                self._proactive_msg_state.move_to_end(open_message_id)
-            state["next_seq"] = int(state["next_seq"]) + 1
-            return int(state["next_seq"])
+            work_queue = self._proactive_card_queue
+            while True:
+                try:
+                    work_queue.get_nowait()
+                except queue.Empty:
+                    break
+            for _ in range(len(workers)):
+                with contextlib.suppress(queue.Full):
+                    work_queue.put_nowait(None)
+            self._proactive_card_queue = queue.Queue(maxsize=_PROACTIVE_CARD_QUEUE_MAXSIZE)
+            self._proactive_workers_stop = threading.Event()
+        for worker in workers:
+            if worker is not threading.current_thread() and worker.is_alive():
+                worker.join(timeout=0.5)
 
     def _apply_proactive_patch_result(
         self,
@@ -1598,39 +1600,57 @@ class FeishuChannel(BaseChannel):
         invalid: dict[str, Any],
     ) -> dict[str, Any]:
         self._ensure_proactive_card_workers()
-        seq = self._next_proactive_msg_seq(open_message_id)
         action_name = str(payload.get("action") or "")
+        event_id = str(payload.get("event_id") or "").strip()
 
-        def _execute() -> None:
+        with self._proactive_card_lock:
+            if event_id and event_id in self._seen_proactive_events:
+                return {"toast": {"type": "info", "content": "该操作已处理"}}
+            state = self._proactive_msg_state.get(open_message_id)
+            if state is None:
+                state = {"next_seq": 0, "applied_seq": 0, "applied_rev": None, "terminal": False}
+                self._proactive_msg_state[open_message_id] = state
+                while len(self._proactive_msg_state) > _DEDUP_MAX_SIZE:
+                    self._proactive_msg_state.popitem(last=False)
+            else:
+                self._proactive_msg_state.move_to_end(open_message_id)
+            seq = int(state["next_seq"]) + 1
+
+            def _execute() -> None:
+                try:
+                    result = handler(payload)
+                    if inspect.isawaitable(result):
+
+                        async def _await(awaitable: Any) -> Any:
+                            return await awaitable
+
+                        coro = _await(result)
+                        loop = self._main_loop
+                        if loop is not None and loop.is_running():
+                            result = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=15)
+                        else:
+                            result = asyncio.run(coro)
+                except Exception:
+                    logger.exception("Feishu proactive card action handler failed")
+                    return
+                if not isinstance(result, dict):
+                    return
+                self._apply_proactive_patch_result(
+                    open_message_id=open_message_id,
+                    action_name=action_name,
+                    seq=seq,
+                    result=result,
+                )
+
             try:
-                result = handler(payload)
-                if inspect.isawaitable(result):
-
-                    async def _await(awaitable: Any) -> Any:
-                        return await awaitable
-
-                    coro = _await(result)
-                    loop = self._main_loop
-                    if loop is not None and loop.is_running():
-                        result = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=15)
-                    else:
-                        result = asyncio.run(coro)
-            except Exception:
-                logger.exception("Feishu proactive card action handler failed")
-                return
-            if not isinstance(result, dict):
-                return
-            self._apply_proactive_patch_result(
-                open_message_id=open_message_id,
-                action_name=action_name,
-                seq=seq,
-                result=result,
-            )
-
-        try:
-            self._proactive_card_queue.put_nowait(_execute)
-        except queue.Full:
-            return {"toast": {"type": "info", "content": "当前操作较多，请稍后重试"}}
+                self._proactive_card_queue.put_nowait(_execute)
+            except queue.Full:
+                return {"toast": {"type": "info", "content": "当前操作较多，请稍后重试"}}
+            state["next_seq"] = seq
+            if event_id:
+                self._seen_proactive_events[event_id] = time.time()
+                while len(self._seen_proactive_events) > _DEDUP_MAX_SIZE:
+                    self._seen_proactive_events.popitem(last=False)
         return {"toast": {"type": "info", "content": "处理中，请稍候…"}}
 
     def _brief_subscription_card_response(self, data: Any, value: dict[str, Any]) -> dict[str, Any]:

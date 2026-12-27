@@ -108,18 +108,9 @@ _UUID_TOKEN = re.compile(
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
     re.I,
 )
-_HEX_HASH = re.compile(
-    r"(?<![A-Za-z0-9_])(?:(?=[0-9a-f]{16,64}(?![A-Za-z0-9_]))(?=.*[a-f])[0-9a-f]{16,64}|[0-9a-f]{32,64})(?![A-Za-z0-9_])",
-    re.I,
-)
-_PREFIXED_HEX_HASH = re.compile(
-    r"\b[A-Za-z][A-Za-z0-9-]*_(?:(?=[0-9a-f]{8,64}\b)(?=.*[a-f])[0-9a-f]{8,64}|[0-9a-f]{16,64})\b",
-    re.I,
-)
-_UNDERSCORE_HEX_SUFFIX = re.compile(
-    r"_(?:(?=[0-9a-f]{8,64}\b)(?=.*[a-f])[0-9a-f]{8,64}|[0-9a-f]{16,64})\b",
-    re.I,
-)
+_IDENT_TOKEN = re.compile(r"[A-Za-z0-9_]+")
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+_HEX_LETTERS = frozenset("abcdefABCDEF")
 _MACHINE_SUFFIX = re.compile(r"(?:\s*·\s*|\s*-\s*)[0-9a-f]{6,12}\b", re.I)
 _INTERNAL_ID_KV = re.compile(
     r"\b(?:internal_id|raw_id|row_id|record_pk|sha256|md5)\s*[:=：]\s*[A-Za-z0-9_.-]{3,64}",
@@ -235,6 +226,29 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def _is_hex_hash_segment(seg: str, *, standalone: bool) -> bool:
+    if not seg or not all(ch in _HEX_CHARS for ch in seg):
+        return False
+    has_hex_letter = any(ch in _HEX_LETTERS for ch in seg)
+    if standalone:
+        return (16 <= len(seg) <= 64 and has_hex_letter) or (32 <= len(seg) <= 64)
+    return (8 <= len(seg) <= 64 and has_hex_letter) or (32 <= len(seg) <= 64)
+
+
+def _strip_internal_hash_token(match: re.Match[str]) -> str:
+    """Clean internal hex-hash segments per identifier without cross-word lookahead."""
+    token = match.group(0)
+    if "_" not in token:
+        return "" if _is_hex_hash_segment(token, standalone=True) else token
+    parts = token.split("_")
+    if not any(_is_hex_hash_segment(part, standalone=False) for part in parts):
+        return token
+    kept = [part for part in parts if part and not _is_hex_hash_segment(part, standalone=False)]
+    if len(kept) <= 1 and all(part.isascii() for part in kept):
+        return ""
+    return "_".join(kept)
+
+
 def sanitize_proactive_text(text: str, *, preserve_markdown: bool = False) -> str:
     """Remove protocol tags, tracebacks, AI narration, internal hashes, and bare numbers."""
     if not text:
@@ -255,9 +269,7 @@ def sanitize_proactive_text(text: str, *, preserve_markdown: bool = False) -> st
         line = _INLINE_STACK_FRAME.sub("", line)
         line = _INTERNAL_ID_KV.sub("", line)
         line = _UUID_TOKEN.sub("", line)
-        line = _PREFIXED_HEX_HASH.sub("", line)
-        line = _UNDERSCORE_HEX_SUFFIX.sub("", line)
-        line = _HEX_HASH.sub("", line)
+        line = _IDENT_TOKEN.sub(_strip_internal_hash_token, line)
         line = _MACHINE_SUFFIX.sub("", line)
         if not preserve_markdown:
             line = plain_brief_line(line)

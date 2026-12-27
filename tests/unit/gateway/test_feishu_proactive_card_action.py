@@ -324,13 +324,21 @@ def test_atomic_gate_and_coalesce_by_revision_closes_enqueue_race_window() -> No
     assert patched_revs == ["rev1", "rev3"]
 
 
-def test_bounded_queue_full_returns_busy_toast_without_blocking_ws_thread() -> None:
+def test_bounded_queue_full_returns_busy_toast_and_allows_retry_same_event_id() -> None:
     channel = _channel()
     channel._proactive_card_queue = queue.Queue(maxsize=1)
-    # Pre-fill the bounded queue without starting workers to simulate saturation.
+    # Pre-fill the bounded queue without active workers to simulate saturation.
     channel._proactive_card_workers = [Mock(is_alive=Mock(return_value=True)) for _ in range(4)]
     channel._proactive_card_queue.put_nowait(lambda: None)
-    channel.bind_proactive_card_handler(Mock(return_value={"toast": {"type": "success"}}))
+    handled: list[str] = []
+    done = threading.Event()
+
+    def handler(payload: dict[str, Any]) -> dict[str, Any]:
+        handled.append(str(payload["event_id"]))
+        done.set()
+        return {"toast": {"type": "success"}}
+
+    channel.bind_proactive_card_handler(handler)
 
     started = time.monotonic()
     resp = channel._card_action_response(_proactive_event(event_id="evt_q_full"))
@@ -338,6 +346,59 @@ def test_bounded_queue_full_returns_busy_toast_without_blocking_ws_thread() -> N
     assert elapsed < 0.05
     assert resp["toast"]["type"] == "info"
     assert "稍后重试" in resp["toast"]["content"]
+    assert "evt_q_full" not in channel._seen_proactive_events
+
+    # Once queue clears and real workers run, retrying the SAME event_id MUST succeed (not deduped).
+    channel._proactive_card_queue.get_nowait()
+    channel._proactive_card_workers = []
+    retry_resp = channel._card_action_response(_proactive_event(event_id="evt_q_full"))
+    assert retry_resp["toast"]["content"] == "处理中，请稍候…"
+    assert done.wait(2)
+    assert handled == ["evt_q_full"]
+    channel._stop_proactive_card_workers()
+
+
+def test_stop_and_restart_on_full_64_queue_drains_backlog_without_leaking_workers() -> None:
+    channel = _channel()
+    release_busy = threading.Event()
+    busy_entered = threading.Event()
+    busy_count = 0
+    busy_lock = threading.Lock()
+    backlog_ran: list[int] = []
+
+    def busy_task() -> None:
+        nonlocal busy_count
+        with busy_lock:
+            busy_count += 1
+            if busy_count == 4:
+                busy_entered.set()
+        release_busy.wait(5)
+
+    channel._ensure_proactive_card_workers()
+    old_workers = list(channel._proactive_card_workers)
+    assert len(old_workers) == 4
+
+    # Occupy all 4 workers, then fill all 64 slots of the bounded queue with backlog tasks.
+    for _ in range(4):
+        channel._proactive_card_queue.put_nowait(busy_task)
+    assert busy_entered.wait(2)
+    for idx in range(64):
+        channel._proactive_card_queue.put_nowait(lambda i=idx: backlog_ran.append(i))
+    assert channel._proactive_card_queue.full()
+
+    # Stop while queue is completely full; release busy workers shortly so they exit immediately.
+    threading.Timer(0.02, release_busy.set).start()
+    channel._stop_proactive_card_workers()
+    assert all(not w.is_alive() for w in old_workers)
+    assert backlog_ran == []
+
+    # Restarting spawns exactly 4 workers (never 8) and processes fresh work normally.
+    channel._ensure_proactive_card_workers()
+    new_workers = list(channel._proactive_card_workers)
+    assert len(new_workers) == 4
+    assert sum(1 for w in (*old_workers, *new_workers) if w.is_alive()) == 4
+    channel._stop_proactive_card_workers()
+    assert all(not w.is_alive() for w in new_workers)
 
 
 @pytest.mark.asyncio
