@@ -431,17 +431,17 @@ def test_verify_attended_meetings_strictly_excludes_unverified() -> None:
         {"meeting_id": "m_missing_participants", "host_id": "ou_me"},
         {"meeting_id": "m_empty_participants", "participants": []},
         {"meeting_id": "m_union_match", "participants": [{"union_id": "on_me"}]},
-        # Real lark-cli vc +search shape (id + display_info + meta_data, no participants field).
+        # Real lark-cli 1.0.97 vc +search shape (multiline string display_info, no participants).
         {
             "id": "m_vc_real",
-            "display_info": {"topic": "生产运营例会", "start_time": "2026-12-27T14:00:00+08:00"},
-            "meta_data": {"meeting_no": "987654321"},
+            "display_info": "生产运营<h>例会</h>\n2026-12-27 14:00 - 15:00 | 组织者: 张三 | 会议号: 987-654-321",
+            "meta_data": {"app_link": "https://applink.feishu.cn/client/vc/meeting/987654321"},
         },
-        # Even with display_info/meta_data, explicit non-matching participants must fail-close.
+        # Even with real display_info/meta_data, explicit non-matching participants must fail-close.
         {
             "id": "m_vc_other_participants",
-            "display_info": {"topic": "他人会议"},
-            "meta_data": {"meeting_no": "111111111"},
+            "display_info": "他人会议\n2026-12-27 16:00 - 17:00",
+            "meta_data": {},
             "participants": [{"open_id": "ou_other"}],
         },
     ]
@@ -974,21 +974,47 @@ async def test_meetings_fail_close_when_participants_missing_and_30s_budget(
                             },
                             {
                                 "id": "m_vc_other_only",
-                                "display_info": {"topic": "含他人不含本人参会人"},
-                                "meta_data": {"meeting_no": "222333444"},
+                                "display_info": "含他人不含本人参会人\n2026-12-27 11:00 - 12:00",
+                                "meta_data": {},
                                 "participants": [{"open_id": "ou_other"}],
                                 "minute_token": "obc_should_never_fetch_2",
                             },
                             {
                                 "id": "m_vc_real_ok",
-                                "display_info": {
-                                    "topic": "真实生产运营周会",
-                                    "start_time": "2026-12-27T15:00:00+08:00",
-                                },
+                                "display_info": (
+                                    "真实<h>生产运营</h>周会\n"
+                                    "2026-12-27 15:00 - 16:00 | 组织者: 饶朝洋 | 会议号: 555-666-777"
+                                ),
                                 "meta_data": {
-                                    "meeting_no": "555666777",
-                                    "minute_token": "obc_verified_ok",
+                                    "app_link": "https://applink.feishu.cn/client/vc/meeting/555666777"
                                 },
+                            },
+                            {
+                                "id": "m_vc_dict_compat",
+                                "display_info": {
+                                    "topic": "字典兼容会议",
+                                    "start_time": "2026-12-27T17:00:00+08:00",
+                                },
+                                "meta_data": {"minute_token": "obc_dict_ok"},
+                            },
+                        ]
+                    }
+                }
+            )
+        if cmd == ["minutes", "+search"]:
+            return json.dumps(
+                {
+                    "data": {
+                        "items": [
+                            {
+                                "minute_token": "obc_verified_ok",
+                                "meeting_no": "555666777",
+                                "title": "真实生产运营周会",
+                            },
+                            {
+                                "minute_token": "obc_unmatched_999",
+                                "meeting_no": "999888777",
+                                "title": "未参会妙记",
                             },
                         ]
                     }
@@ -1007,7 +1033,14 @@ async def test_meetings_fail_close_when_participants_missing_and_30s_budget(
                                     "summary": "多步会议拉取在宽松超时内完成",
                                     "todos": [],
                                 },
-                            }
+                            },
+                            {
+                                "minute_token": "obc_dict_ok",
+                                "artifacts": {
+                                    "summary": "兼容 dict display_info",
+                                    "todos": [],
+                                },
+                            },
                         ]
                     }
                 }
@@ -1028,10 +1061,14 @@ async def test_meetings_fail_close_when_participants_missing_and_30s_budget(
     digest = await collector.collect(
         user_id=user_id, sources=["meetings", "messages"], now_utc=_NOW_UTC
     )
-    assert [m.meeting_id for m in digest.meetings] == ["m_vc_real_ok"]
+    assert [m.meeting_id for m in digest.meetings] == ["m_vc_real_ok", "m_vc_dict_compat"]
     assert digest.meetings[0].title == "真实生产运营周会"
     assert digest.meetings[0].time_label == "12-27 15:00"
+    assert digest.meetings[0].summary == "多步会议拉取在宽松超时内完成"
+    assert digest.meetings[1].title == "字典兼容会议"
+    assert digest.meetings[1].time_label == "12-27 17:00"
     assert all("obc_should_never_fetch" not in call for call in fetched_minute_tokens)
+    assert all("obc_unmatched_999" not in call for call in fetched_minute_tokens)
     status_map = {st.source: st for st in digest.source_statuses}
     assert status_map["meetings"].ok is True
     assert status_map["messages"].ok is False and "超时" in (status_map["messages"].error or "")

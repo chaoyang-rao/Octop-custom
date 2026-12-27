@@ -411,11 +411,110 @@ def _has_explicit_participants_field(record: Mapping[str, Any]) -> bool:
     return any(key in record for key in _PARTICIPANT_KEYS)
 
 
+_HIGHLIGHT_TAG_RE = re.compile(r"</?h>", re.IGNORECASE)
+_VC_TOPIC_LINE_RE = re.compile(
+    r"^(?:会议主题|主题|标题|topic|title)\s*[:：]\s*(.+)$", re.IGNORECASE
+)
+_VC_TIME_LINE_RE = re.compile(
+    r"^(?:开始时间|会议时间|时间|start[_\s-]?time|time)\s*[:：]\s*(.+)$", re.IGNORECASE
+)
+_VC_DATETIME_RE = re.compile(
+    r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})"
+    r"(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:?\d{2})?)?"
+)
+_VC_MEETING_NO_LABELED_RE = re.compile(
+    r"(?:会议号|meeting[_\s-]?no|meeting[_\s-]?id|\bID)\s*[:：]?\s*(\d{3}[\s-]?\d{3}[\s-]?\d{3})\b",
+    re.IGNORECASE,
+)
+_VC_MEETING_NO_GROUPED_RE = re.compile(r"(?<!\d)(\d{3}[\s-]\d{3}[\s-]\d{3})(?!\d)")
+_VC_APP_LINK_NO_RE = re.compile(r"/meeting/(\d{9})(?:[/?#]|$)")
+_VC_META_PREFIX_RE = re.compile(
+    r"^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|组织者|主持人|参会人|会议室|会议号|时间|开始时间|链接|"
+    r"organizer|host|participant|room|meeting\s*(?:no|id)|id\s*[:：]|https?://)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_meeting_no(raw: Any) -> str:
+    digits = re.sub(r"[\s-]+", "", str(raw or "").strip())
+    return digits if digits.isdigit() and len(digits) == 9 else str(raw or "").strip()
+
+
+def _extract_iso_datetime(text: str) -> str:
+    m = _VC_DATETIME_RE.search(text or "")
+    if not m:
+        return ""
+    year, month, day, hour, minute, second, tz_part = m.groups()
+    base = f"{int(year):04d}-{int(month):02d}-{int(day):02d}"
+    if hour is None or minute is None:
+        return base
+    sec = f"{int(second):02d}" if second is not None else "00"
+    tz_suffix = tz_part or ""
+    return f"{base}T{int(hour):02d}:{int(minute):02d}:{sec}{tz_suffix}"
+
+
+def _parse_vc_display_info(raw_di: Any) -> dict[str, str]:
+    """Parse ``vc +search`` ``display_info`` (multiline string in lark-cli 1.0.97, or dict)."""
+    if isinstance(raw_di, Mapping):
+        out: dict[str, str] = {}
+        topic = str(raw_di.get("topic") or raw_di.get("title") or "").strip()
+        if topic:
+            out["topic"] = _HIGHLIGHT_TAG_RE.sub("", topic).strip()
+        st = str(raw_di.get("start_time") or raw_di.get("create_time") or "").strip()
+        if st:
+            out["start_time"] = st
+        mno = _normalize_meeting_no(raw_di.get("meeting_no"))
+        if mno:
+            out["meeting_no"] = mno
+        return out
+    if not isinstance(raw_di, str):
+        return {}
+    text = raw_di.strip()
+    if not text:
+        return {}
+    if text.startswith("{"):
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, Mapping):
+                return _parse_vc_display_info(obj)
+        except json.JSONDecodeError:
+            pass
+    cleaned_text = _HIGHLIGHT_TAG_RE.sub("", text)
+    out = {}
+    fallback_topic = ""
+    for raw_line in cleaned_text.splitlines():
+        line = " ".join(raw_line.split()).strip()
+        if not line:
+            continue
+        if "topic" not in out:
+            tm = _VC_TOPIC_LINE_RE.match(line)
+            if tm and tm.group(1).strip():
+                out["topic"] = tm.group(1).strip()
+                continue
+        if "start_time" not in out:
+            time_m = _VC_TIME_LINE_RE.match(line)
+            candidate_time = time_m.group(1) if time_m else line
+            parsed_dt = _extract_iso_datetime(candidate_time)
+            if parsed_dt:
+                out["start_time"] = parsed_dt
+        if "meeting_no" not in out:
+            nm = _VC_MEETING_NO_LABELED_RE.search(line) or _VC_MEETING_NO_GROUPED_RE.search(line)
+            if nm:
+                out["meeting_no"] = _normalize_meeting_no(nm.group(1))
+        if not fallback_topic and not _VC_META_PREFIX_RE.match(line):
+            fallback_topic = line
+    if "topic" not in out and fallback_topic:
+        out["topic"] = fallback_topic
+    return out
+
+
 def _is_vc_search_record(record: Mapping[str, Any]) -> bool:
     """Detect real ``lark-cli vc +search`` items (``id`` + ``display_info``/``meta_data``)."""
-    return isinstance(record.get("display_info"), Mapping) or isinstance(
-        record.get("meta_data"), Mapping
-    )
+    di = record.get("display_info")
+    md = record.get("meta_data")
+    has_di = (isinstance(di, str) and bool(di.strip())) or isinstance(di, Mapping)
+    has_md = isinstance(md, Mapping)
+    return has_di or has_md
 
 
 def verify_attended_meetings(
@@ -1007,18 +1106,23 @@ class PersonalFeishuCollector:
         token_by_meeting: dict[str, str] = {}
         note_by_meeting: dict[str, str] = {}
         for rec in verified:
-            raw_di = rec.get("display_info")
-            display_info: Mapping[str, Any] = raw_di if isinstance(raw_di, Mapping) else {}
+            parsed_di = _parse_vc_display_info(rec.get("display_info"))
             raw_md = rec.get("meta_data")
             meta_data: Mapping[str, Any] = raw_md if isinstance(raw_md, Mapping) else {}
             mid = str(rec.get("meeting_id") or rec.get("id") or "").strip()
             verified_by_id[mid] = rec
-            mno = str(
+            app_link_no = ""
+            app_link = str(meta_data.get("app_link") or "").strip()
+            if app_link:
+                lm = _VC_APP_LINK_NO_RE.search(app_link)
+                if lm:
+                    app_link_no = lm.group(1)
+            mno = _normalize_meeting_no(
                 rec.get("meeting_no")
                 or meta_data.get("meeting_no")
-                or display_info.get("meeting_no")
-                or ""
-            ).strip()
+                or parsed_di.get("meeting_no")
+                or app_link_no
+            )
             if mno:
                 verified_by_no[mno] = mid
             tok = str(
@@ -1059,7 +1163,7 @@ class PersonalFeishuCollector:
                     if not tok:
                         continue
                     linked_mid = str(mrec.get("meeting_id") or "").strip()
-                    linked_no = str(mrec.get("meeting_no") or "").strip()
+                    linked_no = _normalize_meeting_no(mrec.get("meeting_no"))
                     matched_mid = ""
                     if linked_mid and linked_mid in verified_by_id:
                         matched_mid = linked_mid
@@ -1103,16 +1207,14 @@ class PersonalFeishuCollector:
         digests: list[MeetingDigestItem] = []
         skipped_minutes = 0
         for mid, rec in verified_by_id.items():
-            raw_di = rec.get("display_info")
-            display_info = raw_di if isinstance(raw_di, Mapping) else {}
+            parsed_di = _parse_vc_display_info(rec.get("display_info"))
             raw_md = rec.get("meta_data")
             meta_data = raw_md if isinstance(raw_md, Mapping) else {}
             title = sanitize_personal_text(
                 str(
                     rec.get("topic")
                     or rec.get("title")
-                    or display_info.get("topic")
-                    or display_info.get("title")
+                    or parsed_di.get("topic")
                     or meta_data.get("topic")
                     or meta_data.get("title")
                     or f"会议 {mid[-6:]}"
@@ -1122,7 +1224,7 @@ class PersonalFeishuCollector:
             st_dt = _parse_timestamp(
                 rec.get("start_time")
                 or rec.get("create_time")
-                or display_info.get("start_time")
+                or parsed_di.get("start_time")
                 or meta_data.get("start_time")
                 or meta_data.get("create_time"),
                 tz,
