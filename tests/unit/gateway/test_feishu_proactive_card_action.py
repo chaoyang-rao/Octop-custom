@@ -68,7 +68,7 @@ def _proactive_event(
 
 
 @pytest.mark.parametrize("action", sorted(PROACTIVE_CARD_ACTIONS))
-def test_all_five_proactive_actions_ack_immediately_and_patch_async(action: str) -> None:
+def test_all_seven_proactive_actions_ack_immediately_and_patch_async(action: str) -> None:
     channel = _channel()
     release = threading.Event()
     captured: dict[str, Any] = {}
@@ -78,6 +78,7 @@ def test_all_five_proactive_actions_ack_immediately_and_patch_async(action: str)
         captured.update(payload)
         release.wait(5)
         return {
+            "status": "applied",
             "toast": {"type": "success", "content": "已处理"},
             "card": {
                 "type": "raw",
@@ -793,3 +794,71 @@ def test_async_handler_supported_and_legacy_routes_remain_isolated() -> None:
     )
     channel._card_action_response(meeting_evt)
     channel._shared_meeting_card_response.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "action,terminal_status,template",
+    [
+        ("proactive_memory_keep", "memory_kept", "green"),
+        ("proactive_memory_disable", "memory_disabled", "grey"),
+    ],
+)
+def test_memory_keep_and_disable_actions_are_whitelisted_and_terminal(
+    action: str, terminal_status: str, template: str
+) -> None:
+    assert "proactive_memory_keep" in PROACTIVE_CARD_ACTIONS
+    assert "proactive_memory_disable" in PROACTIVE_CARD_ACTIONS
+
+    channel = _channel()
+    expand_started = threading.Event()
+    release_expand = threading.Event()
+    expand_finished = threading.Event()
+    patched_templates: list[str] = []
+
+    def handler(payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["action"] == "proactive_expand":
+            expand_started.set()
+            release_expand.wait(5)
+            expand_finished.set()
+            return {
+                "status": "expanded",
+                "card": {"header": {"template": "indigo"}, "elements": []},
+            }
+        return {
+            "status": terminal_status,
+            "card": {"header": {"template": template}, "elements": []},
+        }
+
+    channel.bind_proactive_card_handler(handler)
+    channel._schedule_interactive_card_patch = (  # type: ignore[method-assign]
+        lambda _mid, card, generation=None: patched_templates.append(card["header"]["template"])
+    )
+
+    r_exp = channel._card_action_response(
+        _proactive_event(
+            action="proactive_expand",
+            action_id="tok_e5_exp",
+            event_id=f"evt_e5_exp_{action}",
+        )
+    )
+    assert r_exp["toast"]["type"] == "info"
+    assert expand_started.wait(2)
+
+    r_mem = channel._card_action_response(
+        _proactive_event(
+            action=action,
+            action_id=f"tok_{action}",
+            event_id=f"evt_e5_{action}",
+        )
+    )
+    assert r_mem["toast"]["type"] == "info"
+    deadline = time.time() + 2
+    while not patched_templates and time.time() < deadline:
+        time.sleep(0.01)
+    assert patched_templates == [template]
+
+    release_expand.set()
+    assert expand_finished.wait(2)
+    time.sleep(0.05)
+    assert patched_templates == [template]
+    channel._stop_proactive_card_workers()

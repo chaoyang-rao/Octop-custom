@@ -2607,6 +2607,57 @@ def _ensure_proactive_schema(db: DatabasePool) -> None:
                 conn.execute(statement)
 
 
+def _ensure_proactive_p3b_schema(db: DatabasePool) -> None:
+    """Apply 038 once, including when an imported watermark skipped its DDL."""
+    _ensure_proactive_schema(db)
+    suffix = ".pg.sql" if db.dialect == "postgresql" else ".sql"
+    sql = (_MIGRATIONS_DIR / ("038_proactive_p3b" + suffix)).read_text(encoding="utf-8")
+    with db.transaction() as conn:
+        empty_legacy_copies: tuple[str, ...] = ()
+        if db.dialect == "postgresql":
+            conn.execute("LOCK TABLE proactive_action_tokens IN ACCESS EXCLUSIVE MODE")
+            installed = (
+                conn.execute(
+                    """SELECT 1 FROM information_schema.columns
+                   WHERE table_schema=current_schema() AND table_name='proactive_action_tokens'
+                   AND column_name='memory_ids_json'"""
+                ).fetchone()
+                is not None
+            )
+        else:
+            weekly_installed = any(
+                row[1] == "weekly_category"
+                for row in conn.execute("PRAGMA table_info(proactive_deliveries)").fetchall()
+            )
+            installed = any(
+                row[1] == "memory_ids_json"
+                for row in conn.execute("PRAGMA table_info(proactive_action_tokens)").fetchall()
+            )
+            if not installed and any(not _table_exists(db, table) for table in ("users", "agents")):
+                # A users-only legacy store has empty proactive tables. SQLite
+                # resolves foreign keys even when INSERT ... SELECT has no rows.
+                empty_legacy_copies = tuple(
+                    f"INSERT INTO {table}"
+                    for table in ("proactive_findings", "proactive_action_tokens")
+                    if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None
+                )
+        if not installed:
+            for statement in _split_pg_sql(sql):
+                if statement.upper() in ("BEGIN", "COMMIT") or statement.startswith(
+                    empty_legacy_copies
+                ):
+                    continue
+                if (
+                    db.dialect == "sqlite"
+                    and statement.startswith("ALTER TABLE proactive_deliveries")
+                    and weekly_installed
+                ):
+                    continue
+                conn.execute(statement)
+        else:
+            conn.execute("UPDATE _schema_version SET version = 38 WHERE version < 38")
+
+
 def run_migrations(db: DatabasePool) -> None:
     if db.dialect == "sqlite":
         _repair_legacy_schema(db)
@@ -2632,6 +2683,9 @@ def run_migrations(db: DatabasePool) -> None:
             with db.connect() as conn:
                 placeholder = "%s" if db.dialect == "postgresql" else "?"
                 conn.execute(f"UPDATE _schema_version SET version = {placeholder}", (version,))
+            continue
+        if version == 38:
+            _ensure_proactive_p3b_schema(db)
             continue
         if db.dialect == "postgresql":
             sql = path.read_text(encoding="utf-8")
@@ -2693,8 +2747,8 @@ def run_migrations(db: DatabasePool) -> None:
     _ensure_instance_lease_schema(db)
     _ensure_control_blobs_schema(db)
     _ensure_user_brief_schema(db)
-    if _current_version(db) >= 37:
-        _ensure_proactive_schema(db)
+    if _current_version(db) >= 38:
+        _ensure_proactive_p3b_schema(db)
     _grant_default_nav_permissions(db)
     _grant_personalization_tab_permissions(db)
     _grant_bridge_permission(db)

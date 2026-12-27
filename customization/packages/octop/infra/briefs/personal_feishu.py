@@ -114,6 +114,7 @@ class CalendarEventItem:
     location: str = ""
     start_ts: int = 0
     end_ts: int | None = None
+    event_id: str = ""
 
     def compact_line(self) -> str:
         prefix = "明早 " if self.is_tomorrow else ""
@@ -130,6 +131,8 @@ class MeetingDigestItem:
     summary: str = ""
     action_items: tuple[str, ...] = ()
     minutes_status: str = "ok"  # ok | unavailable | note_fallback
+    start_ts: int | None = None
+    ended_ts: int | None = None
 
 
 @dataclass(frozen=True)
@@ -141,6 +144,7 @@ class ImportantMessageItem:
     time_label: str = ""
     priority: int = 0
     ts: int = 0
+    replied: bool | None = None
 
     def compact_line(self) -> str:
         who = f"{self.sender}：" if self.sender else ""
@@ -1187,6 +1191,7 @@ class PersonalFeishuCollector:
                 location=location,
                 start_ts=int(start_dt.timestamp()),
                 end_ts=int(end_dt.timestamp()) if end_dt is not None else None,
+                event_id=str(event.get("event_id") or event.get("id") or "").strip(),
             )
             if is_tomorrow:
                 tomorrow_events.append(item)
@@ -1435,6 +1440,9 @@ class PersonalFeishuCollector:
                 or meta_data.get("create_time"),
                 tz,
             )
+            end_dt = _parse_timestamp(
+                rec.get("end_time") or parsed_di.get("end_time") or meta_data.get("end_time"), tz
+            )
             time_label = st_dt.strftime("%m-%d %H:%M") if st_dt else ""
             tok = token_by_meeting.get(mid, "")
             detail = detail_by_token.get(tok, {}) if tok else {}
@@ -1464,6 +1472,8 @@ class PersonalFeishuCollector:
                     summary=summary,
                     action_items=tuple(todos[:4]),
                     minutes_status=status,
+                    start_ts=int(st_dt.timestamp()) if st_dt else None,
+                    ended_ts=int(end_dt.timestamp()) if end_dt else None,
                 )
             )
 
@@ -1927,6 +1937,7 @@ def _parse_flag_messages(
                 time_label=dt.strftime("%H:%M") if dt else "",
                 priority=4,
                 ts=int(dt.timestamp()) if dt else 0,
+                replied=flag_msg["replied"] if isinstance(flag_msg.get("replied"), bool) else None,
             )
         )
     return items
@@ -1954,6 +1965,7 @@ def _parse_search_messages(
                 time_label=dt.strftime("%H:%M") if dt else "",
                 priority=priority,
                 ts=int(dt.timestamp()) if dt else 0,
+                replied=msg["replied"] if isinstance(msg.get("replied"), bool) else None,
             )
         )
     return items
@@ -1998,6 +2010,8 @@ def _deduplicate_meeting_todos_and_tasks(
                 summary=meeting.summary,
                 action_items=tuple(kept_todos),
                 minutes_status=meeting.minutes_status,
+                start_ts=meeting.start_ts,
+                ended_ts=meeting.ended_ts,
             )
         )
 

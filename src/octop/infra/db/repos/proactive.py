@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -21,10 +21,21 @@ _ACTION_RULES = {
     "proactive_accept_source": ("accept_source", "fingerprint"),
 }
 _ACTIONS = ("proactive_expand", "proactive_done", *_ACTION_RULES)
+_MEMORY_ACTIONS = ("proactive_memory_keep", "proactive_memory_disable")
+_WEEKLY_SCENARIOS = frozenset({"O1", "O2", "O4", "O5", "E4"})
 
 
 def _row(row: Any) -> DbRow | None:
     return dict(row) if row is not None else None
+
+
+def public_evidence(raw: str) -> dict[str, Any]:
+    parsed = json.loads(raw)
+    return {
+        key: value
+        for key, value in parsed.items()
+        if key not in ("memory_ids", "confirmable_memory_ids", "send_until")
+    }
 
 
 def _is_allowed(finding: DbRow, rules: Mapping[tuple[str, str], object]) -> bool:
@@ -147,7 +158,7 @@ class ProactiveRepo:
         findings: list[DbRow] = []
         for row in rows:
             finding = dict(row)
-            finding["evidence_meta"] = json.loads(finding["evidence_meta"])
+            finding["evidence_meta"] = public_evidence(finding["evidence_meta"])
             findings.append(finding)
         return findings
 
@@ -349,6 +360,13 @@ class ProactiveRepo:
                     return None
             elif any(row["scenario_code"] == "C7" for row in findings):
                 return None
+            weekly_category = None
+            if any(row["scenario_code"] in _WEEKLY_SCENARIOS for row in findings):
+                if kind != "weekly" or len(findings) != 1:
+                    return None
+                weekly_category = findings[0]["category"]
+                if any(row["weekly_category"] == weekly_category for row in today):
+                    return None
             fingerprints = {row["fingerprint"]: row["priority"] for row in findings}
             if standalone_fingerprint:
                 if standalone_fingerprint in delivered:
@@ -358,12 +376,12 @@ class ProactiveRepo:
             inserted = conn.execute(
                 """INSERT INTO proactive_deliveries
                    (delivery_id,user_id,hub_agent_id,delivery_key,biz_date,kind,priority,
-                    fingerprints_json,status,created_at)
-                   VALUES (?,?,?,?,?,?,?,?,'reserved',?)
+                    fingerprints_json,status,created_at,weekly_category)
+                   VALUES (?,?,?,?,?,?,?,?,'reserved',?,?)
                    ON CONFLICT(user_id,hub_agent_id,delivery_key) DO UPDATE SET
                      delivery_id=excluded.delivery_id, priority=excluded.priority,
                      fingerprints_json=excluded.fingerprints_json,status='reserved',
-                     created_at=excluded.created_at
+                     created_at=excluded.created_at,weekly_category=excluded.weekly_category
                    WHERE proactive_deliveries.status='failed' RETURNING delivery_id""",
                 (
                     delivery_id,
@@ -374,6 +392,7 @@ class ProactiveRepo:
                     priority,
                     json.dumps(fingerprints),
                     now,
+                    weekly_category,
                 ),
             ).fetchone()
             if inserted is None:
@@ -567,8 +586,21 @@ class ProactiveRepo:
                 or not _is_allowed(finding, self._rules(conn, scope))
             ):
                 return {}
+            evidence = json.loads(finding["evidence_meta"])
+            memory_check = finding["scenario_code"] == "E5"
+            actions = ("proactive_expand", *_MEMORY_ACTIONS) if memory_check else _ACTIONS
             tokens = {}
-            for action in _ACTIONS:
+            for action in actions:
+                memory_ids = []
+                if memory_check:
+                    key = (
+                        "confirmable_memory_ids"
+                        if action == "proactive_memory_keep"
+                        else "memory_ids"
+                    )
+                    memory_ids = evidence.get(key, [])
+                    if not memory_ids:
+                        continue
                 if action == "proactive_accept_source" and finding["scenario_code"] != "E3":
                     continue
                 action_id = secrets.token_urlsafe(32)
@@ -579,7 +611,7 @@ class ProactiveRepo:
                 conn.execute(
                     """INSERT INTO proactive_action_tokens
                        (action_id,user_id,hub_agent_id,finding_id,loop_id,action,channel_id,message_id,
-                        expires_at,finding_revision,rule_revision) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                        expires_at,finding_revision,rule_revision,memory_ids_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         action_id,
                         *scope,
@@ -591,6 +623,7 @@ class ProactiveRepo:
                         min(expires_at, finding["valid_until"]),
                         finding["revision"],
                         rule_revision,
+                        json.dumps(memory_ids),
                     ),
                 )
                 tokens[action] = action_id
@@ -625,6 +658,59 @@ class ProactiveRepo:
             )
             return True
 
+    def pending_memory_card_actions(
+        self,
+        user_id: int,
+        hub_agent_id: str,
+        finding_id: str,
+        channel_id: str,
+        message_id: str,
+        *,
+        now: int,
+    ) -> dict[str, str]:
+        with self._db.connect() as conn:
+            return {
+                row["action"]: row["action_id"]
+                for row in conn.execute(
+                    """SELECT action,action_id FROM proactive_action_tokens
+                       WHERE user_id=? AND hub_agent_id=? AND finding_id=? AND channel_id=?
+                       AND message_id=? AND status='pending' AND expires_at>?
+                       AND action IN ('proactive_memory_keep','proactive_memory_disable')""",
+                    (user_id, hub_agent_id, finding_id, channel_id, message_id, now),
+                ).fetchall()
+            }
+
+    def list_delivered_findings(
+        self, user_id: int, hub_agent_id: str, *, since: int, now: int
+    ) -> list[DbRow]:
+        scope = (user_id, hub_agent_id)
+        deliveries: dict[str, tuple[int, str]] = {}
+        with self._db.connect() as conn:
+            for row in conn.execute(
+                """SELECT created_at,fingerprints_json FROM proactive_deliveries
+                   WHERE user_id=? AND hub_agent_id=? AND status='sent'
+                   AND created_at>=? AND created_at<=? ORDER BY created_at""",
+                (*scope, since, now),
+            ).fetchall():
+                for fingerprint, priority in json.loads(row["fingerprints_json"]).items():
+                    if priority in ("P0", "P1"):
+                        deliveries[fingerprint] = (row["created_at"], priority)
+            if not deliveries:
+                return []
+            placeholders = ", ".join("?" for _ in deliveries)
+            return [
+                {
+                    **dict(row),
+                    "delivered_at": deliveries[row["fingerprint"]][0],
+                    "delivered_priority": deliveries[row["fingerprint"]][1],
+                }
+                for row in conn.execute(
+                    f"""SELECT * FROM proactive_findings WHERE user_id=? AND hub_agent_id=?
+                        AND fingerprint IN ({placeholders})""",
+                    (*scope, *deliveries),
+                ).fetchall()
+            ]
+
     def apply_card_action(
         self,
         action_id: str,
@@ -634,6 +720,9 @@ class ProactiveRepo:
         *,
         now: int,
         hub_agent_id: str | None = None,
+        expected_action: str | None = None,
+        expected_finding: str | None = None,
+        apply_memory: Callable[[str, str, list[str]], bool] | None = None,
     ) -> tuple[str, str | None, DbRow | None, bool]:
         invalid = ("invalid", None, None, False)
         if not (action_id and message_id and channel_id):
@@ -644,8 +733,10 @@ class ProactiveRepo:
                    AND message_id=? AND channel_id=? AND expires_at>?""",
                 (action_id, actor_user_id, message_id, channel_id, now),
             ).fetchone()
-            if token is None or (
-                hub_agent_id is not None and token["hub_agent_id"] != hub_agent_id
+            if (
+                token is None
+                or (hub_agent_id is not None and token["hub_agent_id"] != hub_agent_id)
+                or (expected_finding is not None and token["finding_id"] != expected_finding)
             ):
                 return invalid
             scope = (actor_user_id, token["hub_agent_id"])
@@ -656,7 +747,14 @@ class ProactiveRepo:
             if finding is None or finding["valid_until"] <= now:
                 return invalid
             action = str(token["action"])
+            memory_check = finding["scenario_code"] == "E5"
+            if (memory_check or expected_action in _MEMORY_ACTIONS) and (
+                hub_agent_id is None or (expected_action is not None and action != expected_action)
+            ):
+                return invalid
             if token["status"] == "applied":
+                if memory_check:
+                    return "stale", action, None, True
                 return "applied", action, dict(finding), True
             if token["status"] == "stale":
                 return "stale", action, None, True
@@ -678,11 +776,19 @@ class ProactiveRepo:
                     (*scope, action_id),
                 )
                 return "stale", action, None, False
+            if action in _MEMORY_ACTIONS and (
+                not memory_check
+                or apply_memory is None
+                or not apply_memory(action, scope[1], json.loads(token["memory_ids_json"]))
+            ):
+                return "stale", action, None, False
             if kind:
                 self._set_rule(conn, scope, kind, target, True, now)
             status = {
                 "proactive_expand": "expanded",
                 "proactive_done": "done",
+                "proactive_memory_keep": "done",
+                "proactive_memory_disable": "done",
                 "proactive_mute_category": "muted_category",
                 "proactive_mute_source": "muted_source",
             }.get(action, finding["status"])

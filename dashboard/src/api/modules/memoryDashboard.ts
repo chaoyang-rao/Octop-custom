@@ -38,6 +38,12 @@ export type AtomKind =
 
 export type Importance = "low" | "medium" | "high";
 export type Confidence = "low" | "medium" | "high";
+export type MemoryFactType =
+  | "preference"
+  | "in_progress"
+  | "closed"
+  | "business_snapshot";
+export type MemoryStalenessStatus = "valid" | "needs_verification" | "expired";
 
 export interface AtomItem {
   id: string;
@@ -59,6 +65,10 @@ export interface AtomItem {
   created_at: string;
   /** Filled by the dashboard handler from the linked Candidate. */
   kind: AtomKind | null;
+  /** G10 proactive memory classification fields. */
+  fact_type?: MemoryFactType;
+  last_verified_at?: string | null;
+  staleness_status?: MemoryStalenessStatus;
 }
 
 /** Whether an atom is deprecated. Active atoms have deprecated_at = null. */

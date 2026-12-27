@@ -118,6 +118,10 @@ def select_open_loop_refs(rows: Iterable[DbRow], domain: str, *, biz_date: str) 
     return selected
 
 
+class _MemoryTargetUnavailable(Exception):
+    """A target changed after the health-check card was issued."""
+
+
 class ProactiveMemory:
     """Persistence and recall for facts from the caller's authorized hub namespace."""
 
@@ -304,6 +308,20 @@ class ProactiveMemory:
         return bool(
             self._memory.update(memory_id, metadata={**node.metadata, "proactive_fact": metadata})
         )
+
+    def apply_health_check(self, action: str, memory_ids: Sequence[str], *, now: int) -> bool:
+        """Apply a verified card's batch atomically in the authorized memory namespace."""
+        if not memory_ids or action not in ("proactive_memory_keep", "proactive_memory_disable"):
+            return False
+        change = self.confirm if action == "proactive_memory_keep" else self.disable
+        try:
+            with self._memory.backend.transaction():
+                for memory_id in memory_ids:
+                    if not change(memory_id, now=now):
+                        raise _MemoryTargetUnavailable
+        except _MemoryTargetUnavailable:
+            return False
+        return True
 
     def correct(
         self, memory_id: str, *, text: str, source_session_id: str, now: int

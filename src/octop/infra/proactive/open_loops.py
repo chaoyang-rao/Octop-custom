@@ -80,6 +80,7 @@ class LoopDelivery:
     finding: ProactiveFinding
     session_id: str
     message_id: str
+    domain: str
 
 
 class OpenLoopTracker:
@@ -292,7 +293,12 @@ class OpenLoopTracker:
             if delivery_id is not None:
                 results.append(
                     LoopDelivery(
-                        delivery_id, row["loop_id"], finding, row["session_id"], row["message_id"]
+                        delivery_id,
+                        row["loop_id"],
+                        finding,
+                        row["session_id"],
+                        row["message_id"],
+                        row["domain"],
                     )
                 )
         return results

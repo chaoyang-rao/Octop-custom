@@ -57,6 +57,7 @@ class World:
     alice: Person
     bob: Person
     mcp_requests: list[tuple[str, str]]
+    mcp_snapshot: dict[str, Any]
 
 
 @pytest.fixture(autouse=True)
@@ -82,6 +83,7 @@ async def world(
     monkeypatch.setattr(advisor.engine, "clock", lambda: NOW)
 
     mcp_requests: list[tuple[str, str]] = []
+    mcp_snapshot: dict[str, Any] = {}
     original = streamable_http.streamablehttp_client
 
     def mcp_handler(request: httpx.Request) -> httpx.Response:
@@ -116,6 +118,7 @@ async def world(
             result = {
                 "content": [],
                 "structuredContent": {
+                    "proactive_snapshot": mcp_snapshot,
                     "_time_meta": {
                         "watermark": datetime.now(UTC).isoformat(),
                         "completeness": "verified",
@@ -229,7 +232,7 @@ async def world(
 
     alice = await add_person("p3_alice")
     bob = await add_person("p3_bob")
-    yield World(client, server, advisor, alice, bob, mcp_requests)
+    yield World(client, server, advisor, alice, bob, mcp_requests, mcp_snapshot)
 
 
 def buttons(value: Any) -> Iterator[dict[str, Any]]:
@@ -597,9 +600,9 @@ async def test_repairs_imported_037_watermark(world: World) -> None:
     db = world.advisor._repos.db
     with db.transaction() as conn:
         conn.execute("DROP TABLE proactive_action_tokens")
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 37
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 38
     run_migrations(db)
     run_migrations(db)
     with db.connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM proactive_action_tokens").fetchone()[0] == 0
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 37
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 38

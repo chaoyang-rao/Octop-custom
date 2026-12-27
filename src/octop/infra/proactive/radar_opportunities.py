@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 from statistics import mean
-from typing import Literal, cast
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from octop.infra.briefs.personal_feishu import sanitize_personal_text
@@ -23,7 +23,6 @@ from octop.infra.proactive.contracts import (
     UNKNOWN_EXTERNAL_MCP,
     Priority,
     ProactiveFinding,
-    Scenario,
 )
 
 type RadarScenario = Literal["R2", "R3", "R5", "O1", "O2", "O3", "O4", "O5"]
@@ -358,12 +357,11 @@ def _finding(
     )
     fingerprint = _fingerprint(code, *key)
     timestamp = int(now.timestamp())
-    # The integration slice extends the shared P3-A Scenario literal and category map.
     return {
         "finding_id": _fingerprint(user_id, hub_agent_id, fingerprint)[:26],
         "user_id": user_id,
         "hub_agent_id": hub_agent_id,
-        "scenario_code": cast(Scenario, code),
+        "scenario_code": code,
         "category": "risk" if code.startswith("R") else "opportunity",
         "priority": priority,
         "source_id": lead.source.source_id,
@@ -558,7 +556,7 @@ def evaluate_r5(
     overdue = []
     for plan in inputs.inspection_plans:
         if not (
-            plan.source.source_id == "dianjian"
+            plan.source.source_id.rsplit("#", 1)[-1] == "dianjian"
             and plan.device_id.strip()
             and _label(plan.device_name)
             and plan.device_status == "normal"

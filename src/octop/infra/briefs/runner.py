@@ -440,6 +440,7 @@ class DailyBriefService:
         self._per_source_timeout_seconds = float(per_source_timeout_seconds)
         self._personal_feishu_collector = personal_feishu_collector
         self.proactive_engine = proactive_engine
+        self.proactive_morning_gate: Callable[[int, str, int], Awaitable[bool]] | None = None
 
     def replace_repos(self, repos: RepoBundle) -> None:
         self._repos = repos
@@ -755,6 +756,7 @@ class DailyBriefService:
         has_anomaly: bool,
         locale: Locale,
         now: int,
+        allow_findings: bool = True,
     ) -> tuple[dict[str, Any], str | None, bool]:
         base = build_brief_card(
             presentation, biz_date=biz_date, has_anomaly=has_anomaly, locale=locale
@@ -764,7 +766,11 @@ class DailyBriefService:
             return base, None, False
         key = f"morning:{biz_date}"
         try:
-            findings = engine.select_morning_brief_findings(user_id, hub_agent_id, limit=3, now=now)
+            findings = (
+                engine.select_morning_brief_findings(user_id, hub_agent_id, limit=3, now=now)
+                if allow_findings
+                else []
+            )
             while findings:
                 candidate = build_brief_card(
                     presentation,
@@ -1283,6 +1289,9 @@ class DailyBriefService:
             if direct_feishu is not None or feishu_recipient:
                 assert presentation is not None
                 if is_hub_run:
+                    gate = self.proactive_morning_gate
+                    observation_at = int(now.timestamp())
+                    allow_findings = gate is None or await gate(user_id, agent_id, observation_at)
                     card, reservation, includes_findings = self._build_morning_card(
                         presentation,
                         user_id=user_id,
@@ -1290,8 +1299,13 @@ class DailyBriefService:
                         biz_date=biz_date,
                         has_anomaly=has_anomaly,
                         locale=locale,
-                        now=int(now.timestamp()),
+                        now=observation_at,
+                        allow_findings=allow_findings,
                     )
+                    if self.proactive_engine is not None and reservation is None:
+                        raise RuntimeError(
+                            "proactive morning delivery could not reserve the shared ledger"
+                        )
                 else:
                     card = build_brief_card(
                         presentation, biz_date=biz_date, has_anomaly=has_anomaly, locale=locale

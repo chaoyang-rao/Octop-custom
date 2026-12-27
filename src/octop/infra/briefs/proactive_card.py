@@ -12,6 +12,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from octop.infra.briefs.card import (
     BRIEF_MARKER,
@@ -20,6 +21,7 @@ from octop.infra.briefs.card import (
     plain_brief_line,
     safe_brief_markdown,
 )
+from octop.infra.briefs.personal_feishu import sanitize_personal_text
 from octop.infra.utils.locale import Locale
 
 PROACTIVE_CARD_ACTION_KIND = "proactive_card_action"
@@ -33,6 +35,8 @@ PROACTIVE_ACTION_DONE = "proactive_done"
 PROACTIVE_ACTION_MUTE_CATEGORY = "proactive_mute_category"
 PROACTIVE_ACTION_MUTE_SOURCE = "proactive_mute_source"
 PROACTIVE_ACTION_ACCEPT_SOURCE = "proactive_accept_source"
+PROACTIVE_ACTION_MEMORY_KEEP = "proactive_memory_keep"
+PROACTIVE_ACTION_MEMORY_DISABLE = "proactive_memory_disable"
 
 PROACTIVE_CARD_ACTIONS = frozenset(
     {
@@ -41,6 +45,8 @@ PROACTIVE_CARD_ACTIONS = frozenset(
         PROACTIVE_ACTION_MUTE_CATEGORY,
         PROACTIVE_ACTION_MUTE_SOURCE,
         PROACTIVE_ACTION_ACCEPT_SOURCE,
+        PROACTIVE_ACTION_MEMORY_KEEP,
+        PROACTIVE_ACTION_MEMORY_DISABLE,
     }
 )
 
@@ -55,10 +61,13 @@ VALID_PROACTIVE_FINDING_STATUSES = frozenset(
     }
 )
 
-_RISK_SCENARIOS = frozenset({"R1", "R4", "R7", "C2"})
+_RISK_SCENARIOS = frozenset({"R1", "R4", "R7", "C2", "C4", "C6"})
 _UNFINISHED_SCENARIOS = frozenset({"C7"})
 _NEW_MCP_SCENARIOS = frozenset({"R6", "E3"})
 _ACCEPT_SOURCE_SCENARIOS = frozenset({"E3"})
+_MEMORY_CHECK_SCENARIOS = frozenset({"E5"})
+_PRE_MEETING_SCENARIOS = frozenset({"C5"})
+_WEEKLY_REVIEW_SCENARIOS = frozenset({"O5", "E4"})
 _MAX_SOURCE_NAME_LEN = 48
 _MAX_TITLE_LEN = 120
 _MAX_SUMMARY_LEN = 800
@@ -68,12 +77,19 @@ _SCENARIO_LABELS: dict[str, str] = {
     "R4": "数据断更预警",
     "R6": "外部新 MCP 首日体检",
     "R7": "业务源授权失效提醒",
+    "C1": "会拍行动项未落地",
     "C2": "数据口径变化提醒",
     "C3": "待跟进闭环提醒",
+    "C4": "项目/需求停滞预警",
+    "C5": "会前智能备忘",
+    "C6": "整改/工单超期未关",
     "C7": "上午这件事停在这里",
     "E1": "效率优化建议",
     "E2": "协作机会发现",
     "E3": "新工具首日体检",
+    "E4": "周五周报素材预写",
+    "E5": "周日记忆体检",
+    "O5": "周度经营复盘",
 }
 
 _CATEGORY_LABELS: dict[str, str] = {
@@ -168,6 +184,9 @@ def _extract_evidence_meta(raw: Any) -> dict[str, Any]:
         "watermark_status",
         "source_refs",
         "memory_refs",
+        "memory_items",
+        "panel_url",
+        "dashboard_url",
         "readonly_ratio",
         "watermark_supported",
         "probe_result",
@@ -371,6 +390,57 @@ def _build_buttons(
     return buttons
 
 
+def _safe_link_url(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned or any(ch in cleaned for ch in ("\r", "\n", "\t", " ")):
+        return None
+    parsed = urlsplit(cleaned)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return cleaned
+    return None
+
+
+def _sanitize_memory_refs(refs: Any) -> list[str]:
+    if not isinstance(refs, Sequence) or isinstance(refs, (str, bytes)):
+        return []
+    out: list[str] = []
+    for item in refs:
+        if isinstance(item, Mapping):
+            label = str(
+                item.get("summary")
+                or item.get("title")
+                or item.get("name")
+                or item.get("label")
+                or ""
+            )
+        else:
+            label = str(item)
+        # Strip tracebacks/hashes/markdown first, then redact plaintext emails/phones/tokens/URLs
+        # so markdown-stripping never removes the redaction masks (e.g. a***@example.com).
+        cleaned = sanitize_personal_text(sanitize_proactive_text(label), max_len=160)
+        if cleaned:
+            out.append(_clip(cleaned, 40))
+    return out
+
+
+def _build_memory_footnote_line(view: _FindingView) -> str | None:
+    refs = _sanitize_memory_refs(view.evidence_meta.get("memory_refs"))
+    if not refs:
+        return None
+    preview = "；".join(refs[:2])
+    return _clip(f"🧠 本条参考了 {len(refs)} 条记忆：{preview}", 90)
+
+
+def _build_footer_notes(view: _FindingView) -> list[dict[str, Any]]:
+    notes = [_note(_build_footnote_line(view))]
+    mem_line = _build_memory_footnote_line(view)
+    if mem_line:
+        notes.append(_note(mem_line))
+    return notes
+
+
 def _build_footnote_line(view: _FindingView) -> str:
     meta = view.evidence_meta
     parts: list[str] = []
@@ -399,6 +469,25 @@ def _header_for_finding(view: _FindingView) -> dict[str, Any]:
         _CATEGORY_LABELS.get(view.category, "主动提醒"),
     )
     source = view.source_name or "业务数据源"
+    if view.scenario_code in _MEMORY_CHECK_SCENARIOS:
+        return {
+            "template": "indigo",
+            "title": _plain_text(_clip(f"🧠 {clean_title}", 64)),
+            "subtitle": _plain_text(_clip(f"{source} · {scenario_label}", 64)),
+        }
+    if view.scenario_code in _PRE_MEETING_SCENARIOS:
+        return {
+            "template": "wathet",
+            "title": _plain_text(_clip(f"🗓️ {clean_title}", 64)),
+            "subtitle": _plain_text(_clip(f"会前 30 分钟智能备忘 · {source}", 64)),
+        }
+    if view.scenario_code in _WEEKLY_REVIEW_SCENARIOS:
+        is_o5 = view.scenario_code == "O5"
+        return {
+            "template": "purple" if is_o5 else "blue",
+            "title": _plain_text(_clip(f"{'📊' if is_o5 else '📋'} {clean_title}", 64)),
+            "subtitle": _plain_text(_clip(f"{source} · {scenario_label}", 64)),
+        }
     if view.scenario_code in _UNFINISHED_SCENARIOS:
         return {
             "template": "blue",
@@ -423,6 +512,52 @@ def _header_for_finding(view: _FindingView) -> dict[str, Any]:
         "title": _plain_text(title),
         "subtitle": _plain_text(_clip(f"{source} · {scenario_label}", 64)),
     }
+
+
+def _memory_check_lines(view: _FindingView) -> list[str]:
+    raw_items = view.evidence_meta.get("memory_items")
+    lines: list[str] = []
+    if isinstance(raw_items, Sequence) and not isinstance(raw_items, (str, bytes)):
+        for idx, item in enumerate(raw_items[:5], start=1):
+            if not isinstance(item, Mapping):
+                continue
+            ftype = (
+                sanitize_personal_text(
+                    sanitize_proactive_text(str(item.get("fact_type") or "记忆")), max_len=32
+                )
+                or "记忆"
+            )
+            summary = _clip(
+                sanitize_personal_text(
+                    sanitize_proactive_text(str(item.get("summary") or "")), max_len=160
+                ),
+                80,
+            )
+            written = sanitize_personal_text(
+                sanitize_proactive_text(str(item.get("written_date") or "")), max_len=32
+            )
+            reason = _clip(
+                sanitize_personal_text(
+                    sanitize_proactive_text(str(item.get("reason") or "")), max_len=80
+                ),
+                48,
+            )
+            if not summary:
+                continue
+            meta_bits = [bit for bit in (f"写入 {written}" if written else "", reason) if bit]
+            suffix = f"（{' · '.join(meta_bits)}）" if meta_bits else ""
+            lines.append(
+                f"{idx}. **【{safe_brief_markdown(ftype)}】**{safe_brief_markdown(summary)}{safe_brief_markdown(suffix)}"
+            )
+    if lines:
+        return lines
+    if view.draft_markdown:
+        return [
+            sanitize_personal_text(sanitize_proactive_text(line), max_len=160)
+            for line in view.draft_markdown.splitlines()[:6]
+            if line.strip()
+        ]
+    return []
 
 
 def _mcp_health_summary_lines(view: _FindingView) -> list[str]:
@@ -451,6 +586,31 @@ def _initial_buttons(
     action_tokens: Mapping[str, str] | None,
     card_version: int,
 ) -> list[dict[str, Any]]:
+    if view.scenario_code in _MEMORY_CHECK_SCENARIOS:
+        specs = [
+            ("✅ 仍有效", PROACTIVE_ACTION_MEMORY_KEEP, "primary"),
+            ("🗑️ 已过时停用", PROACTIVE_ACTION_MEMORY_DISABLE, "default"),
+            ("📄 展开详情", PROACTIVE_ACTION_EXPAND, "default"),
+        ]
+        buttons = _build_buttons(
+            specs,
+            view=view,
+            action_tokens=action_tokens,
+            card_version=card_version,
+        )
+        panel_url = _safe_link_url(
+            view.evidence_meta.get("panel_url") or view.evidence_meta.get("dashboard_url")
+        )
+        if panel_url and len(buttons) < MAX_PROACTIVE_BUTTONS:
+            buttons.append(
+                {
+                    "tag": "button",
+                    "text": _plain_text("🧭 查看记忆面板"),
+                    "type": "default",
+                    "url": panel_url,
+                }
+            )
+        return buttons
     if view.scenario_code in _ACCEPT_SOURCE_SCENARIOS:
         specs = [
             ("✅ 纳入主动发现", PROACTIVE_ACTION_ACCEPT_SOURCE, "primary"),
@@ -460,6 +620,20 @@ def _initial_buttons(
     elif view.scenario_code in _NEW_MCP_SCENARIOS:
         specs = [
             ("📄 展开体检详情", PROACTIVE_ACTION_EXPAND, "primary"),
+            ("✅ 已搞定", PROACTIVE_ACTION_DONE, "default"),
+            ("🔕 不再提醒此类", PROACTIVE_ACTION_MUTE_CATEGORY, "default"),
+            ("🚫 排除此业务源", PROACTIVE_ACTION_MUTE_SOURCE, "default"),
+        ]
+    elif view.scenario_code in _PRE_MEETING_SCENARIOS:
+        specs = [
+            ("📄 展开备忘", PROACTIVE_ACTION_EXPAND, "primary"),
+            ("✅ 已搞定", PROACTIVE_ACTION_DONE, "default"),
+            ("🔕 不再提醒此类", PROACTIVE_ACTION_MUTE_CATEGORY, "default"),
+            ("🚫 排除此业务源", PROACTIVE_ACTION_MUTE_SOURCE, "default"),
+        ]
+    elif view.scenario_code in _WEEKLY_REVIEW_SCENARIOS:
+        specs = [
+            ("📄 展开完整草稿", PROACTIVE_ACTION_EXPAND, "primary"),
             ("✅ 已搞定", PROACTIVE_ACTION_DONE, "default"),
             ("🔕 不再提醒此类", PROACTIVE_ACTION_MUTE_CATEGORY, "default"),
             ("🚫 排除此业务源", PROACTIVE_ACTION_MUTE_SOURCE, "default"),
@@ -492,6 +666,31 @@ def _expanded_buttons(
     action_tokens: Mapping[str, str] | None,
     card_version: int,
 ) -> list[dict[str, Any]]:
+    if view.scenario_code in _MEMORY_CHECK_SCENARIOS:
+        specs = [
+            ("✅ 仍有效", PROACTIVE_ACTION_MEMORY_KEEP, "primary"),
+            ("🗑️ 已过时停用", PROACTIVE_ACTION_MEMORY_DISABLE, "default"),
+            ("✅ 已搞定", PROACTIVE_ACTION_DONE, "default"),
+        ]
+        buttons = _build_buttons(
+            specs,
+            view=view,
+            action_tokens=action_tokens,
+            card_version=card_version,
+        )
+        panel_url = _safe_link_url(
+            view.evidence_meta.get("panel_url") or view.evidence_meta.get("dashboard_url")
+        )
+        if panel_url and len(buttons) < MAX_PROACTIVE_BUTTONS:
+            buttons.append(
+                {
+                    "tag": "button",
+                    "text": _plain_text("🧭 查看记忆面板"),
+                    "type": "default",
+                    "url": panel_url,
+                }
+            )
+        return buttons
     if view.scenario_code in _ACCEPT_SOURCE_SCENARIOS:
         specs = [
             ("✅ 纳入主动发现", PROACTIVE_ACTION_ACCEPT_SOURCE, "primary"),
@@ -589,10 +788,16 @@ def _format_ref_list(refs: Any, *, max_items: int = 3) -> list[str]:
     out: list[str] = []
     for item in refs:
         if isinstance(item, Mapping):
-            label = str(item.get("title") or item.get("name") or item.get("label") or "")
+            label = str(
+                item.get("summary")
+                or item.get("title")
+                or item.get("name")
+                or item.get("label")
+                or ""
+            )
         else:
             label = str(item)
-        cleaned = sanitize_proactive_text(label)
+        cleaned = sanitize_personal_text(sanitize_proactive_text(label), max_len=160)
         if cleaned:
             out.append(_clip(cleaned, 80))
         if len(out) >= max_items:
@@ -614,7 +819,39 @@ def build_proactive_card(
     elements: list[dict[str, Any]] = []
     trimmable_div: dict[str, Any] | None = None
 
-    if view.scenario_code in _UNFINISHED_SCENARIOS:
+    if view.scenario_code in _MEMORY_CHECK_SCENARIOS:
+        if summary:
+            elements.append(
+                _rich_text(safe_brief_markdown(sanitize_personal_text(summary, max_len=280)))
+            )
+        mem_lines = _memory_check_lines(view)
+        body_text = "\n".join(mem_lines) or "当前无可展示的待核实或过期记忆。"
+        trimmable_div = _rich_text(f"**待体检记忆（Top 5）**\n{body_text}")
+        elements.append(trimmable_div)
+    elif view.scenario_code in _PRE_MEETING_SCENARIOS:
+        if summary:
+            elements.append(_rich_text(safe_brief_markdown(_clip(summary, 280))))
+        if view.draft_markdown:
+            preview_lines = view.draft_markdown.splitlines()[:6]
+            clipped = _clip("\n".join(preview_lines), 360)
+            trimmable_div = _rich_text(f"**会前要点速览**\n{clipped}")
+            elements.append(trimmable_div)
+        elif not elements:
+            trimmable_div = _rich_text("已关联历史会议与相关业务指标，请展开查看会前备忘。")
+            elements.append(trimmable_div)
+    elif view.scenario_code in _WEEKLY_REVIEW_SCENARIOS:
+        if summary:
+            elements.append(_rich_text(safe_brief_markdown(_clip(summary, 260))))
+        if view.draft_markdown:
+            preview_lines = view.draft_markdown.splitlines()[:5]
+            clipped = _clip("\n".join(preview_lines), 320)
+            preview_title = "周度复盘预览" if view.scenario_code == "O5" else "周报素材预览"
+            trimmable_div = _rich_text(f"**{preview_title}**\n{clipped}")
+            elements.append(trimmable_div)
+        elif not elements:
+            trimmable_div = _rich_text("已整理本周重点素材，请点击展开查看完整草稿。")
+            elements.append(trimmable_div)
+    elif view.scenario_code in _UNFINISHED_SCENARIOS:
         lead = "**上午这件事停在这里**"
         body = f"{lead}\n{safe_brief_markdown(_clip(summary, 280))}" if summary else lead
         elements.append(_rich_text(body))
@@ -636,7 +873,7 @@ def build_proactive_card(
         elements.append(trimmable_div)
 
     elements.append({"tag": "hr"})
-    elements.append(_note(_build_footnote_line(view)))
+    elements.extend(_build_footer_notes(view))
     buttons = _initial_buttons(
         view,
         action_tokens=resolved_tokens,
@@ -668,13 +905,26 @@ def build_proactive_action_result_card(
     resolved_tokens = action_tokens if action_tokens is not None else action_ids
     clean_title = _clip(view.title or "该提醒", 80)
     source = view.source_name or "该业务源"
-    footnote = _note(_build_footnote_line(view))
+    footer_notes = _build_footer_notes(view)
 
     if action == PROACTIVE_ACTION_EXPAND:
         elements: list[dict[str, Any]] = []
         if view.summary:
-            elements.append(_rich_text(safe_brief_markdown(_clip(view.summary, 400))))
-        draft_div = _rich_text(view.draft_markdown or "暂无补充草稿详情。")
+            summary_text = (
+                sanitize_personal_text(view.summary, max_len=400)
+                if view.scenario_code in _MEMORY_CHECK_SCENARIOS
+                else view.summary
+            )
+            elements.append(_rich_text(safe_brief_markdown(_clip(summary_text, 400))))
+        if view.scenario_code in _MEMORY_CHECK_SCENARIOS and view.draft_markdown:
+            draft_text = "\n".join(
+                sanitize_personal_text(line, max_len=300)
+                for line in view.draft_markdown.splitlines()
+                if line.strip()
+            )
+        else:
+            draft_text = view.draft_markdown
+        draft_div = _rich_text(draft_text or "暂无补充草稿详情。")
         elements.append(draft_div)
 
         source_refs = _format_ref_list(view.evidence_meta.get("source_refs"))
@@ -692,7 +942,7 @@ def build_proactive_action_result_card(
             elements.append(_rich_text("\n".join(ref_lines)))
 
         elements.append({"tag": "hr"})
-        elements.append(footnote)
+        elements.extend(footer_notes)
         buttons = _expanded_buttons(
             view,
             action_tokens=resolved_tokens,
@@ -732,6 +982,24 @@ def build_proactive_action_result_card(
             f"已排除业务源：**{safe_brief_markdown(source)}**\n"
             "如需恢复，可随时在幕僚面板中一键解除排除。"
         )
+    elif action == PROACTIVE_ACTION_MEMORY_KEEP:
+        header = {
+            "template": "green",
+            "title": _plain_text("✅ 已确认记忆仍有效，核验时间已刷新"),
+        }
+        body = (
+            f"**{safe_brief_markdown(clean_title)}**（{safe_brief_markdown(source)}）\n"
+            "已刷新最后核验时间，相关记忆将继续参与正常召回。"
+        )
+    elif action == PROACTIVE_ACTION_MEMORY_DISABLE:
+        header = {
+            "template": "grey",
+            "title": _plain_text("🗑️ 已停用过期记忆，不再参与召回"),
+        }
+        body = (
+            f"**{safe_brief_markdown(clean_title)}**（{safe_brief_markdown(source)}）\n"
+            "相关过期记忆已停用，可在记忆面板随时查看历史记录。"
+        )
     else:  # PROACTIVE_ACTION_ACCEPT_SOURCE
         header = {
             "template": "green",
@@ -746,7 +1014,7 @@ def build_proactive_action_result_card(
         {
             "config": _card_config(),
             "header": header,
-            "elements": [_rich_text(body), footnote],
+            "elements": [_rich_text(body), *footer_notes],
         }
     )
 

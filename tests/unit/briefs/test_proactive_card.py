@@ -27,6 +27,8 @@ from octop.infra.briefs.proactive_card import (
     PROACTIVE_ACTION_ACCEPT_SOURCE,
     PROACTIVE_ACTION_DONE,
     PROACTIVE_ACTION_EXPAND,
+    PROACTIVE_ACTION_MEMORY_DISABLE,
+    PROACTIVE_ACTION_MEMORY_KEEP,
     PROACTIVE_ACTION_MUTE_CATEGORY,
     PROACTIVE_ACTION_MUTE_SOURCE,
     PROACTIVE_CARD_ACTION_KIND,
@@ -47,6 +49,8 @@ _ALL_TOKENS = {
     PROACTIVE_ACTION_MUTE_CATEGORY: "tok_mute_cat_opaque_1",
     PROACTIVE_ACTION_MUTE_SOURCE: "tok_mute_src_opaque_1",
     PROACTIVE_ACTION_ACCEPT_SOURCE: "tok_accept_src_opaque_1",
+    PROACTIVE_ACTION_MEMORY_KEEP: "tok_mem_keep_opaque_1",
+    PROACTIVE_ACTION_MEMORY_DISABLE: "tok_mem_disable_opaque_1",
 }
 
 
@@ -593,3 +597,193 @@ def test_proactive_control_plane_api_validation_and_unavailable_db() -> None:
     assert client.get("/api/briefs/proactive/findings").status_code == 503
     assert client.get("/api/briefs/proactive/rules").status_code == 503
     assert client.delete("/api/briefs/proactive/rules/rule_1").status_code == 503
+
+
+def test_e5_memory_health_card_and_memory_action_result_cards() -> None:
+    finding = {
+        "finding_id": "pf_e5_001",
+        "scenario_code": "E5",
+        "category": "efficiency",
+        "priority": "P3",
+        "source_id": "proactive_memory_guard",
+        "source_name": "记忆体检",
+        "title": "周日记忆体检：待核实/过期 2 条",
+        "summary": "发现 1 条已过期、1 条待核实（展示 Top 2 条）。",
+        "draft_markdown": "1. 【业务快照】华东仓结案量 128 单\n2. 【进行中事项】华南仓方案待确认",
+        "evidence_meta": {
+            "watermark": "2026-12-27 10:00",
+            "panel_url": "https://octop.internal/memory",
+            "memory_refs": [
+                "业务快照：华东仓结案量 128 单 deadbeef1234567890abcd",
+                "进行中事项：华南仓方案待确认",
+            ],
+            "memory_items": [
+                {
+                    "fact_type": "业务快照",
+                    "summary": "华东仓结案量 128 单",
+                    "written_date": "2026-12-25",
+                    "reason": "业务快照已跨日，需重新读取最新业务源",
+                },
+                {
+                    "fact_type": "进行中事项",
+                    "summary": "华南仓方案待确认",
+                    "written_date": "2026-12-15",
+                    "reason": "距上次核验已超 7 天",
+                },
+            ],
+        },
+    }
+
+    card = build_proactive_card(finding, action_tokens=_ALL_TOKENS)
+    _assert_feishu_json10_card(card)
+    assert card["header"]["template"] == "indigo"
+    serialized = json.dumps(card, ensure_ascii=False)
+    assert "华东仓结案量 128 单" in serialized
+    assert "🧠 本条参考了 2 条记忆" in serialized
+    assert "deadbeef1234567890abcd" not in serialized
+
+    buttons = _extract_actions(card)
+    assert len(buttons) == 4
+    assert [b["text"]["content"] for b in buttons] == [
+        "✅ 仍有效",
+        "🗑️ 已过时停用",
+        "📄 展开详情",
+        "🧭 查看记忆面板",
+    ]
+    assert buttons[0]["value"]["action"] == PROACTIVE_ACTION_MEMORY_KEEP
+    assert buttons[1]["value"]["action"] == PROACTIVE_ACTION_MEMORY_DISABLE
+    assert buttons[2]["value"]["action"] == PROACTIVE_ACTION_EXPAND
+    assert buttons[3]["url"] == "https://octop.internal/memory"
+
+    # Unissued action_tokens omits callback buttons; javascript: URL is rejected.
+    no_tok = build_proactive_card(
+        {
+            **finding,
+            "evidence_meta": {**finding["evidence_meta"], "panel_url": "javascript:alert(1)"},
+        }
+    )
+    _assert_feishu_json10_card(no_tok)
+    assert _extract_actions(no_tok) == []
+
+    keep_card = build_proactive_action_result_card(finding, action=PROACTIVE_ACTION_MEMORY_KEEP)
+    _assert_feishu_json10_card(keep_card)
+    assert keep_card["header"]["template"] == "green"
+    assert "仍有效" in keep_card["header"]["title"]["content"]
+    assert _extract_actions(keep_card) == []
+
+    disable_card = build_proactive_action_result_card(
+        finding, action=PROACTIVE_ACTION_MEMORY_DISABLE
+    )
+    _assert_feishu_json10_card(disable_card)
+    assert disable_card["header"]["template"] == "grey"
+    assert "已停用过期记忆" in disable_card["header"]["title"]["content"]
+    assert _extract_actions(disable_card) == []
+
+
+def test_c5_pre_meeting_and_o5_e4_weekly_cards_with_memory_footer() -> None:
+    c5 = {
+        "finding_id": "pf_c5_001",
+        "scenario_code": "C5",
+        "category": "loop",
+        "priority": "P2",
+        "source_id": "feishu_calendar",
+        "source_name": "会前智能备忘",
+        "title": "会前备忘：售后质量周例会",
+        "summary": "将于 10:00 开始，关联 1 场历史妙记与 2 项今日业务指标。",
+        "draft_markdown": "**上次相关会议结论**\n- 华东仓返修率压降至 0.8%\n**今日最新相关业务指标**\n- 返修率：0.92%",
+        "evidence_meta": {
+            "watermark": "2026-12-28 08:00",
+            "memory_refs": ["长期偏好：周会重点盯返修率"],
+        },
+    }
+    c5_card = build_proactive_card(c5, action_tokens=_ALL_TOKENS)
+    _assert_feishu_json10_card(c5_card)
+    assert c5_card["header"]["template"] == "wathet"
+    assert "会前要点速览" in json.dumps(c5_card, ensure_ascii=False)
+    assert "🧠 本条参考了 1 条记忆" in json.dumps(c5_card, ensure_ascii=False)
+    assert _extract_actions(c5_card)[0]["text"]["content"] == "📄 展开备忘"
+
+    for code, expected_template, expected_preview in (
+        ("O5", "purple", "周度复盘预览"),
+        ("E4", "blue", "周报素材预览"),
+    ):
+        weekly = {
+            "finding_id": f"pf_{code.lower()}_1",
+            "scenario_code": code,
+            "category": "opportunity" if code == "O5" else "efficiency",
+            "priority": "P3",
+            "source_id": "weekly_synthesizer",
+            "source_name": "周度复盘" if code == "O5" else "周报素材预写",
+            "title": "本周复盘摘要" if code == "O5" else "周五周报素材预写",
+            "summary": "已汇总本周重点推进与关键数据。",
+            "draft_markdown": "**一、本周重点推进**\n- 完成华东仓复检流程优化\n**二、关键数据**\n- 返修率 0.9%（来源：售后质量 12-24）",
+            "evidence_meta": {"watermark": "2026-12-25 16:00"},
+        }
+        w_card = build_proactive_card(weekly, action_tokens=_ALL_TOKENS)
+        _assert_feishu_json10_card(w_card)
+        assert w_card["header"]["template"] == expected_template
+        assert expected_preview in json.dumps(w_card, ensure_ascii=False)
+        assert _extract_actions(w_card)[0]["text"]["content"] == "📄 展开完整草稿"
+
+
+def test_memory_refs_footer_and_expanded_card_redact_plaintext_pii() -> None:
+    finding = {
+        "finding_id": "pf_pii_mem_1",
+        "scenario_code": "R1",
+        "category": "risk",
+        "priority": "P1",
+        "source_id": "mcp_spms",
+        "source_name": "售后质量",
+        "title": "退货率波动提醒",
+        "summary": "华东仓退货率上升 0.6pp。",
+        "draft_markdown": "建议复核重点 SKU。",
+        "evidence_meta": {
+            "watermark": "2026-12-28 08:00",
+            "memory_refs": [
+                "对接人邮箱 alice@example.com 电话 13812345678",
+                "Bearer sk-secret1234567890abcdef 偏好按区域汇总",
+            ],
+        },
+    }
+    initial = build_proactive_card(finding, action_tokens=_ALL_TOKENS)
+    expanded = build_proactive_action_result_card(
+        finding, action=PROACTIVE_ACTION_EXPAND, action_tokens=_ALL_TOKENS
+    )
+    for card in (initial, expanded):
+        _assert_feishu_json10_card(card)
+        raw = json.dumps(card, ensure_ascii=False)
+        assert "🧠 本条参考了 2 条记忆" in raw
+        assert "alice@example.com" not in raw
+        assert "13812345678" not in raw
+        assert "sk-secret1234567890abcdef" not in raw
+        assert "a***@example.com" in raw
+        assert "138****5678" in raw
+
+
+def test_e5_expanded_card_body_redacts_plaintext_pii() -> None:
+    finding = {
+        "finding_id": "pf_e5_pii_expand",
+        "scenario_code": "E5",
+        "category": "efficiency",
+        "priority": "P3",
+        "source_id": "proactive_memory_guard",
+        "source_name": "记忆体检",
+        "title": "周日记忆体检：待核实/过期 1 条",
+        "summary": "待核实联系 bob@example.com（电话 13900001111）。",
+        "draft_markdown": "1. 【进行中事项】联系 bob@example.com 或 13900001111 核对方案",
+        "evidence_meta": {
+            "watermark": "2026-12-27 10:00",
+            "memory_refs": ["进行中事项：联系 bob@example.com"],
+        },
+    }
+    initial = build_proactive_card(finding, action_tokens=_ALL_TOKENS)
+    expanded = build_proactive_action_result_card(
+        finding, action=PROACTIVE_ACTION_EXPAND, action_tokens=_ALL_TOKENS
+    )
+    for card in (initial, expanded):
+        _assert_feishu_json10_card(card)
+        raw = json.dumps(card, ensure_ascii=False)
+        assert "bob@example.com" not in raw
+        assert "13900001111" not in raw
+        assert "b***@example.com" in raw
+        assert "139****1111" in raw

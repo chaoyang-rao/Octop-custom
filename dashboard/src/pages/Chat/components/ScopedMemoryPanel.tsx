@@ -23,6 +23,10 @@ import {
 } from "../../../api/modules/scopedMemory";
 import { useServerTimezone } from "../../../hooks/useServerTimezone";
 import { formatServerIsoDateTime } from "../../../utils/formatMessageTime";
+import {
+  memoryFactTypeLabel,
+  memoryStalenessMeta,
+} from "../../Agent/Memory/shared/memoryLabels";
 
 interface Props {
   agentId: string;
@@ -107,7 +111,7 @@ export default function ScopedMemoryPanel({
   const selected = data?.scope ?? scope;
   const options = ["auto", ...availableScopes] as MemoryScope[];
   return (
-    <Drawer open onClose={onClose} title={t("scopedMemory.title")} width={520}>
+    <Drawer open onClose={onClose} title={t("scopedMemory.title")} width={600}>
       <Space direction="vertical" size="middle" style={{ width: "100%" }}>
         <Typography.Paragraph type="secondary">
           {t("scopedMemory.description")}
@@ -177,100 +181,146 @@ export default function ScopedMemoryPanel({
               />
             ),
           }}
-          renderItem={(atom) => (
-            <List.Item>
-              <Space
-                direction="vertical"
-                style={{ width: "100%" }}
-                size="small"
-              >
-                <Typography.Text
-                  delete={!!atom.deprecated_at}
-                  style={{ whiteSpace: "pre-wrap" }}
+          renderItem={(atom) => {
+            const factType = atom.fact_type ?? "in_progress";
+            const staleness =
+              atom.staleness_status ??
+              (atom.deprecated_at ? "expired" : "valid");
+            const stalenessMeta = memoryStalenessMeta(staleness, t);
+            const verifiedIso = atom.last_verified_at || atom.created_at;
+            return (
+              <List.Item>
+                <Space
+                  direction="vertical"
+                  style={{ width: "100%" }}
+                  size="small"
                 >
-                  {atom.assertion}
-                </Typography.Text>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  {formatServerIsoDateTime(atom.created_at, timeZone)}
-                  {atom.deprecated_at ? ` · ${t("scopedMemory.retired")}` : ""}
-                </Typography.Text>
-                {atom.sources.map((source, index) => (
-                  <Link
-                    key={`${source.thread_id}-${index}`}
-                    to={`/chat/${encodeURIComponent(
-                      source.agent_id,
-                    )}/${encodeURIComponent(source.thread_id)}`}
-                    onClick={onClose}
+                  <Typography.Text
+                    delete={!!atom.deprecated_at}
+                    style={{ whiteSpace: "pre-wrap" }}
                   >
-                    {t("scopedMemory.source")}: {source.title}
-                  </Link>
-                ))}
-                <Space>
-                  {!atom.deprecated_at && (
-                    <Button
-                      size="small"
-                      type="text"
-                      disabled={busy || loading}
-                      onClick={() => {
-                        setEditing(atom);
-                        setDraft(atom.assertion);
-                        setRevisions(undefined);
-                      }}
+                    {atom.assertion}
+                  </Typography.Text>
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                      gap: 8,
+                      padding: "6px 8px",
+                      borderRadius: 6,
+                      background: "var(--fn-bg-subtle, #fafafa)",
+                      fontSize: 12,
+                    }}
+                  >
+                    <div>
+                      <div style={{ color: "#8c8c8c", marginBottom: 2 }}>
+                        {t("scopedMemory.columns.factType", "事实类型")}
+                      </div>
+                      <Tag color="blue" style={{ margin: 0 }}>
+                        {memoryFactTypeLabel(factType, t)}
+                      </Tag>
+                    </div>
+                    <div>
+                      <div style={{ color: "#8c8c8c", marginBottom: 2 }}>
+                        {t("scopedMemory.columns.lastVerifiedAt", "最后核验日")}
+                      </div>
+                      <Typography.Text style={{ fontSize: 12 }}>
+                        {formatServerIsoDateTime(verifiedIso, timeZone)}
+                      </Typography.Text>
+                    </div>
+                    <div>
+                      <div style={{ color: "#8c8c8c", marginBottom: 2 }}>
+                        {t("scopedMemory.columns.stalenessStatus", "过期状态")}
+                      </div>
+                      <Tag color={stalenessMeta.color} style={{ margin: 0 }}>
+                        {stalenessMeta.label}
+                      </Tag>
+                    </div>
+                  </div>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {formatServerIsoDateTime(atom.created_at, timeZone)}
+                    {atom.deprecated_at
+                      ? ` · ${t("scopedMemory.retired")}`
+                      : ""}
+                  </Typography.Text>
+                  {atom.sources.map((source, index) => (
+                    <Link
+                      key={`${source.thread_id}-${index}`}
+                      to={`/chat/${encodeURIComponent(
+                        source.agent_id,
+                      )}/${encodeURIComponent(source.thread_id)}`}
+                      onClick={onClose}
                     >
-                      {t("scopedMemory.correct")}
-                    </Button>
-                  )}
-                  {!atom.deprecated_at && (
+                      {t("scopedMemory.source")}: {source.title}
+                    </Link>
+                  ))}
+                  <Space>
+                    {!atom.deprecated_at && (
+                      <Button
+                        size="small"
+                        type="text"
+                        disabled={busy || loading}
+                        onClick={() => {
+                          setEditing(atom);
+                          setDraft(atom.assertion);
+                          setRevisions(undefined);
+                        }}
+                      >
+                        {t("scopedMemory.correct")}
+                      </Button>
+                    )}
+                    {!atom.deprecated_at && (
+                      <Button
+                        size="small"
+                        type="text"
+                        disabled={busy || loading}
+                        onClick={() =>
+                          void mutate(() =>
+                            scopedMemoryApi.retire(
+                              agentId,
+                              threadId,
+                              selected,
+                              atom.id,
+                              data!.scope_token,
+                            ),
+                          )
+                        }
+                      >
+                        {t("scopedMemory.retire")}
+                      </Button>
+                    )}
                     <Button
                       size="small"
                       type="text"
                       disabled={busy || loading}
-                      onClick={() =>
-                        void mutate(() =>
-                          scopedMemoryApi.retire(
+                      onClick={async () => {
+                        const version = generation.current;
+                        try {
+                          const result = await scopedMemoryApi.revisions(
                             agentId,
                             threadId,
                             selected,
                             atom.id,
-                            data!.scope_token,
-                          ),
-                        )
-                      }
-                    >
-                      {t("scopedMemory.retire")}
-                    </Button>
-                  )}
-                  <Button
-                    size="small"
-                    type="text"
-                    disabled={busy || loading}
-                    onClick={async () => {
-                      const version = generation.current;
-                      try {
-                        const result = await scopedMemoryApi.revisions(
-                          agentId,
-                          threadId,
-                          selected,
-                          atom.id,
-                        );
-                        if (version === generation.current)
-                          setRevisions(result.items);
-                      } catch (e) {
-                        if (version === generation.current)
-                          setError(
-                            e instanceof Error
-                              ? e.message
-                              : t("scopedMemory.failed"),
                           );
-                      }
-                    }}
-                  >
-                    {t("scopedMemory.revisions")}
-                  </Button>
+                          if (version === generation.current)
+                            setRevisions(result.items);
+                        } catch (e) {
+                          if (version === generation.current)
+                            setError(
+                              e instanceof Error
+                                ? e.message
+                                : t("scopedMemory.failed"),
+                            );
+                        }
+                      }}
+                    >
+                      {t("scopedMemory.revisions")}
+                    </Button>
+                  </Space>
                 </Space>
-              </Space>
-            </List.Item>
-          )}
+              </List.Item>
+            );
+          }}
         />
         {data && (
           <Space>

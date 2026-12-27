@@ -25,13 +25,18 @@ from zoneinfo import ZoneInfo
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from octop.i18n.loader import tr as i18n_tr
-from octop.infra.briefs.personal_feishu import PersonalFeishuCollector
+from octop.infra.briefs.personal_feishu import (
+    PersonalFeishuCollector,
+    PersonalFeishuDigest,
+    hub_personal_feishu_sources,
+)
 from octop.infra.briefs.proactive_card import (
     build_proactive_action_result_card,
     build_proactive_card,
 )
 from octop.infra.connectors.proactive_discovery import (
     ProactiveSource,
+    SourceHealthReport,
     build_http_probe_runtime,
     discover_proactive_sources,
     run_first_day_health_check,
@@ -46,8 +51,9 @@ from octop.infra.gateway.feishu_delivery import (
 )
 from octop.infra.gateway.process.usage_record import record_turn_usage, turn_usage_from_messages
 from octop.infra.history.projection import _wire_text
-from octop.infra.proactive.contracts import ProactiveFinding
+from octop.infra.proactive.contracts import WEEKLY_SCENARIOS, DeliveryKind, ProactiveFinding
 from octop.infra.proactive.engine import ProactiveEngine, ScanInput
+from octop.infra.proactive.loops_weekly import LoopsWeeklyInputs
 from octop.infra.proactive.memory_guard import trim_hot_context
 from octop.infra.proactive.open_loops import (
     LoopDelivery,
@@ -56,6 +62,8 @@ from octop.infra.proactive.open_loops import (
     OpenLoopTracker,
 )
 from octop.infra.proactive.picker import EpisodePicker
+from octop.infra.proactive.radar_opportunities import SourceEvidence, WeeklyReviewRecord
+from octop.infra.proactive.scan_sources import scan_inputs, usage_period
 from octop.infra.utils.llm_text import ainvoke_text, ainvoke_text_with_message
 from octop.infra.utils.locale import normalize_locale
 
@@ -387,10 +395,16 @@ class ProactiveAdvisorService:
 
     def replace_services(self, services: SharedServices) -> None:
         self._repos = services.repos
+        from octop.infra.agents.memory.scopes import MemoryScopePolicy
+
+        self._memory = MemoryScopePolicy(self._repos, self._agents.teams, services.config)
         self.engine = ProactiveEngine(
-            self._repos.proactive_repo, timezone=services.config.default_timezone
+            self._repos.proactive_repo,
+            timezone=services.config.default_timezone,
+            open_memory=self._memory.open_proactive_memory,
         )
         self._briefs.proactive_engine = self.engine
+        self._briefs.proactive_morning_gate = self._morning_gate
         self._loops = OpenLoopTracker(self.engine)
         self._calendar = PersonalFeishuCollector(repos=self._repos)
         self._connectors = ConnectorService(
@@ -399,9 +413,6 @@ class ProactiveAdvisorService:
             settings_repo=services.settings_repo,
             config=services.config,
         )
-        from octop.infra.agents.memory.scopes import MemoryScopePolicy
-
-        self._memory = MemoryScopePolicy(self._repos, self._agents.teams, services.config)
 
     def start(self) -> None:
         if self._worker is None:
@@ -425,7 +436,9 @@ class ProactiveAdvisorService:
     def _in_window(self, hub: UserExpertPreferenceRow, now: int, *, delivery: bool) -> bool:
         local = self.engine.local_datetime(now)
         value = local.time()
-        if local.weekday() >= 5 or not time(8) <= value < time(18, 30):
+        if local.weekday() == 6:
+            return time(9) <= value < time(18, 30)
+        if local.weekday() == 5 or not time(8) <= value < time(20):
             return False
         # Protect both the conventional slot and the user's configured brief.
         minutes = local.hour * 60 + local.minute
@@ -454,7 +467,7 @@ class ProactiveAdvisorService:
     async def tick(self, *, now: int | None = None) -> None:
         current = int(self.engine.clock()) if now is None else now
         local = self.engine.local_datetime(current)
-        if not time(8) <= local.time() < time(18, 30) or local.weekday() >= 5:
+        if not time(8) <= local.time() < time(20) or local.weekday() == 5:
             return
         eligible = [
             hub
@@ -538,6 +551,8 @@ class ProactiveAdvisorService:
             message_id=message_id,
             channel_id=channel_id,
             hub_agent_id=hub_id,
+            expected_action=str(payload["action"]) if payload.get("action") else None,
+            expected_finding=str(payload["finding_id"]) if payload.get("finding_id") else None,
         )
         response: dict[str, Any] = {
             "status": result["status"],
@@ -617,58 +632,54 @@ class ProactiveAdvisorService:
         target: tuple[str, str],
         now: int,
     ) -> None:
-        from octop.infra.briefs.runner import hub_covers_agent
-
         uid, hub_id = hub.user_id, hub.agent_id
-        user = self._repos.user_repo.get(uid)
-        if user is None or user.disabled:
-            return
-        sources = discover_proactive_sources(
-            uid,
-            services=self._repos,
-            connector_service=self._connectors,
-            is_admin=user.role == "admin",
-            enterprise_resources=self.enterprise_resources,
-            enterprise_user=user,
-        )
-        date = self.engine.local_datetime(now).date().isoformat()
+        local = self.engine.local_datetime(now)
+        date = local.date().isoformat()
+        sunday = local.weekday() == 6
         repo = self.engine.repo
         visible_sources: dict[str, ProactiveSource] = {}
-        # Persist completion per source/config per day. A changed binding gets
-        # another health round even when the current day's scan already ran.
-        for source in sources:
-            if source.source_kind in ("enterprise_expert", "local_expert"):
-                continue
-            if source.visible_agent_ids and hub_id not in source.visible_agent_ids:
-                if not any(
-                    hub_covers_agent(hub, agent_id) for agent_id in source.visible_agent_ids
-                ):
-                    continue
-                source.visible_agent_ids.append(hub_id)
-            visible_sources[source.source_id] = source
-            key = f"health:{date}:{source.source_id}:{source.config_fingerprint}"
-            lease_start = int(self.engine.clock())
-            claim = repo.claim_run(uid, hub_id, key, now=lease_start, lease_seconds=540)
-            if claim is None:
-                continue
-            success = False
-            runtime = None
-            try:
-                runtime = await build_http_probe_runtime(
-                    self._connectors,
-                    uid,
-                    concurrency=1,
-                    enterprise_sync=self.enterprise_sync,
-                )
-                report = await run_first_day_health_check(source, runtime=runtime)
-                self.engine.discover(
-                    uid, hub_id, ScanInput(source_health_reports=[report]), now=now
-                )
-                success = True
-            finally:
-                if runtime is not None:
-                    await runtime.aclose()
-                repo.finish_run(uid, hub_id, claim, now=int(self.engine.clock()), succeeded=success)
+        current_memos: set[str] = set()
+        current_memory_checks: set[str] = set()
+        if sunday:
+            with self._memory.open_proactive_memory(uid, hub_id) as memory:
+                current_memory_checks = {
+                    item["finding_id"]
+                    for item in self.engine.discover(
+                        uid,
+                        hub_id,
+                        ScanInput(loops_weekly=LoopsWeeklyInputs(memory_guard=memory)),
+                        now=now,
+                    )
+                }
+            digest = await self._collect_calendar(uid, now)
+        else:
+            digest = await self._collect_calendar(
+                uid,
+                now,
+                extra_sources=hub_personal_feishu_sources(hub),
+                connector_instance_id=str(hub.preferences.get("personal_feishu_connector_id") or "")
+                or None,
+            )
+            visible_sources, reports = await self._scan_business_sources(hub, now)
+            weekly_records, weekly_findings = self._weekly_sources(uid, hub_id, local)
+            findings = self.engine.discover(
+                uid,
+                hub_id,
+                scan_inputs(
+                    digest,
+                    reports,
+                    local=local,
+                    usage=usage_period(self._repos.usage_repo, uid, local)
+                    if local.time() >= time(18, 30)
+                    else None,
+                    weekly_records=weekly_records,
+                    weekly_findings=weekly_findings,
+                ),
+                now=now,
+            )
+            current_memos = {
+                finding["finding_id"] for finding in findings if finding["scenario_code"] == "C5"
+            }
 
         for pending in repo.list_pending_findings(uid, hub_id, biz_date=date, now=now):
             if pending["scenario_code"] not in ("R6", "E3"):
@@ -685,23 +696,54 @@ class ProactiveAdvisorService:
                     now=now,
                 )
 
-        if not self._in_window(hub, now, delivery=True) or self._agents.is_agent_active(hub_id):
+        current = max(now, int(self.engine.clock()))
+        if not self._in_window(hub, current, delivery=True) or self._agents.is_agent_active(hub_id):
             return
-        # Missing calendar scope or an uncertain read postpones unsolicited cards.
-        if not await self._calendar_is_clear(uid, now):
+        # An unavailable personal calendar postpones all unsolicited delivery.
+        if not self._calendar_clear(digest, current):
             return
-        for pending in repo.list_pending_findings(uid, hub_id, biz_date=date, now=now):
-            if pending["scenario_code"] == "C7":
+        if local.time() < time(18, 30):
+            allowed = {"E5"} if sunday else None
+        else:
+            allowed = {"R2", "R3", "R5", "C1", "C4", "C5", "C6", "E2", "O3"}
+            if local.weekday() == 4:
+                allowed.update(WEEKLY_SCENARIOS)
+        pending_rows = repo.list_pending_findings(uid, hub_id, biz_date=date, now=current)
+        for pending in sorted(pending_rows, key=lambda row: row["scenario_code"] != "C5"):
+            code = pending["scenario_code"]
+            if code == "C7" or (allowed is not None and code not in allowed):
+                continue
+            if code == "C5" and pending["finding_id"] not in current_memos:
+                continue
+            if code == "E5" and pending["finding_id"] not in current_memory_checks:
+                continue
+            if code in ("O3", "E5") and allowed is None:
+                continue
+            if code in WEEKLY_SCENARIOS and local.weekday() != 4:
                 continue
             finding = self.engine._public(pending)
-            key = f"intraday:{finding['finding_id']}:{finding['priority']}:{date}"
+            kind: DeliveryKind = (
+                "weekly"
+                if code in WEEKLY_SCENARIOS
+                else "afternoon"
+                if local.time() >= time(18, 30)
+                else "intraday"
+            )
+            key = f"{kind}:{finding['finding_id']}:{finding['priority']}:{date}"
+            source_ids = {
+                ref.split("#", 1)[0]
+                for ref in (finding["source_id"], *finding["evidence_meta"]["source_refs"])
+                if ref.startswith(("corp:", "custom:", "conn:"))
+            }
+            if not source_ids <= visible_sources.keys():
+                continue
             reservation = self.engine.reserve_delivery(
                 uid,
                 hub_id,
-                kind="intraday",
+                kind=kind,
                 delivery_key=key,
                 finding_ids=[finding["finding_id"]],
-                now=now,
+                now=current,
             )
             if reservation:
                 await self._send_finding(
@@ -710,10 +752,15 @@ class ProactiveAdvisorService:
                     finding,
                     key,
                     reservation,
-                    now,
-                    source=visible_sources.get(finding["source_id"]),
+                    current,
+                    sources=tuple(visible_sources[source] for source in sorted(source_ids)),
+                    send_until=pending["valid_until"],
+                    calendar=digest,
                 )
-                break
+                if kind != "weekly" and code != "C5":
+                    break
+        if sunday or local.time() >= time(18, 30):
+            return
         self._observe_private_drafts(uid, hub_id, now)
         for loop in self._loops.collect_due(
             uid,
@@ -739,22 +786,148 @@ class ProactiveAdvisorService:
                 loop.delivery_id,
                 now,
                 loop=loop,
+                calendar=digest,
             )
 
-    async def _calendar_is_clear(self, user_id: int, now: int) -> bool:
-        local = self.engine.local_datetime(now)
-        digest = await self._calendar.collect(
-            user_id=user_id,
-            sources=("calendar",),
-            now_utc=local,
-            timezone_name=str(self.engine.zone),
+    async def _scan_business_sources(
+        self, hub: UserExpertPreferenceRow, now: int
+    ) -> tuple[dict[str, ProactiveSource], list[SourceHealthReport]]:
+        from octop.infra.briefs.runner import hub_covers_agent
+
+        uid, hub_id = hub.user_id, hub.agent_id
+        user = self._repos.user_repo.get(uid)
+        if user is None or user.disabled:
+            return {}, []
+        sources = discover_proactive_sources(
+            uid,
+            services=self._repos,
+            connector_service=self._connectors,
+            is_admin=user.role == "admin",
+            enterprise_resources=self.enterprise_resources,
+            enterprise_user=user,
         )
+        date = self.engine.local_datetime(now).date().isoformat()
+        repo = self.engine.repo
+        visible_sources: dict[str, ProactiveSource] = {}
+        reports: list[SourceHealthReport] = []
+        # Preserve the first-day claim. Refresh verified business snapshots once
+        # in the evening so the delivery uses a fresh watermark.
+        phase = "evening" if self.engine.local_datetime(now).time() >= time(18, 30) else "day"
+        for source in sources:
+            if source.source_kind in ("enterprise_expert", "local_expert"):
+                continue
+            if source.visible_agent_ids and hub_id not in source.visible_agent_ids:
+                if not any(
+                    hub_covers_agent(hub, agent_id) for agent_id in source.visible_agent_ids
+                ):
+                    continue
+                source.visible_agent_ids.append(hub_id)
+            visible_sources[source.source_id] = source
+            key = f"health:{date}:{phase}:{source.source_id}:{source.config_fingerprint}"
+            lease_start = int(self.engine.clock())
+            claim = repo.claim_run(uid, hub_id, key, now=lease_start, lease_seconds=540)
+            if claim is None:
+                continue
+            success = False
+            runtime = None
+            try:
+                runtime = await build_http_probe_runtime(
+                    self._connectors,
+                    uid,
+                    concurrency=1,
+                    enterprise_sync=self.enterprise_sync,
+                )
+                report = await run_first_day_health_check(source, runtime=runtime)
+                if phase == "day":
+                    self.engine.discover(
+                        uid, hub_id, ScanInput(source_health_reports=[report]), now=now
+                    )
+                if report.verified_snapshots and source_still_authorized(
+                    self._connectors, source, user_id=uid
+                ):
+                    reports.append(report)
+                success = True
+            except Exception:
+                logger.warning(
+                    "Proactive read failed for source %s", source.source_id, exc_info=True
+                )
+            finally:
+                if runtime is not None:
+                    await runtime.aclose()
+                repo.finish_run(uid, hub_id, claim, now=int(self.engine.clock()), succeeded=success)
+
+        return visible_sources, reports
+
+    def _weekly_sources(
+        self, uid: int, hub_id: str, local: datetime
+    ) -> tuple[list[WeeklyReviewRecord], list[DbRow]]:
+        if local.weekday() != 4:
+            return [], []
+        monday = datetime.combine(local.date() - timedelta(days=4), time(), self.engine.zone)
+        rows = self.engine.repo.list_delivered_findings(
+            uid, hub_id, since=int(monday.timestamp()), now=int(local.timestamp())
+        )
+        records = []
+        findings: list[DbRow] = []
+        for row in rows:
+            finding = self.engine._public(row)
+            evidence = finding["evidence_meta"]
+            if evidence["watermark_status"] != "verified":
+                continue
+            records.append(
+                WeeklyReviewRecord(
+                    uid,
+                    hub_id,
+                    finding["fingerprint"],
+                    finding["title"],
+                    row["delivered_priority"],
+                    "done" if finding["status"] == "done" else "open",
+                    self.engine.local_datetime(row["delivered_at"]),
+                    SourceEvidence(
+                        finding["source_id"],
+                        finding["source_name"],
+                        {"watermark": evidence["watermark"], "completeness": "verified"},
+                        "verified",
+                        evidence["source_refs"],
+                    ),
+                )
+            )
+            findings.append(
+                {
+                    **finding,
+                    "_time_meta": evidence,
+                    "created_at": row["delivered_at"],
+                }
+            )
+        return records, findings
+
+    async def _collect_calendar(
+        self,
+        user_id: int,
+        now: int,
+        *,
+        extra_sources: list[str] | None = None,
+        connector_instance_id: str | None = None,
+    ) -> PersonalFeishuDigest:
+        return await self._calendar.collect(
+            user_id=user_id,
+            sources=tuple(dict.fromkeys(("calendar", *(extra_sources or [])))),
+            now_utc=self.engine.local_datetime(now),
+            timezone_name=str(self.engine.zone),
+            connector_instance_id=connector_instance_id,
+            meeting_lookback_hours=168,
+        )
+
+    async def _calendar_is_clear(self, user_id: int, now: int) -> bool:
+        return self._calendar_clear(await self._collect_calendar(user_id, now), now)
+
+    def _calendar_clear(self, digest: PersonalFeishuDigest, now: int) -> bool:
         if not digest.auth_ok or not any(
             s.source == "calendar" and s.ok for s in digest.source_statuses
         ):
             return False
         for event in digest.calendar_events:
-            if event.is_tomorrow or event.start_ts > now:
+            if event.is_tomorrow or event.start_ts > now or event.start_label == "全天":
                 continue
             end_ts = event.end_ts
             if end_ts is None and event.end_label:
@@ -768,6 +941,24 @@ class ProactiveAdvisorService:
             if end_ts is None or now < end_ts:
                 return False
         return True
+
+    async def _morning_gate(self, user_id: int, hub_id: str, now: int) -> bool:
+        if self._hub_busy(user_id, hub_id, now):
+            return False
+        try:
+            return await self._calendar_is_clear(user_id, now) and not self._hub_busy(
+                user_id, hub_id, now
+            )
+        except Exception:
+            logger.warning("Unable to verify the morning proactive window", exc_info=True)
+            return False
+
+    def _hub_busy(self, user_id: int, hub_id: str, now: int) -> bool:
+        return self._agents.is_agent_active(hub_id) or any(
+            now - thread.last_active < _RECENT_FEISHU_ACTIVITY_SECONDS
+            for session in self._repos.session_repo.list_feishu_dm_by_agent(hub_id, user_id=user_id)
+            if (thread := self._private_thread(session, user_id, hub_id)) is not None
+        )
 
     def _private_thread(self, session: SessionRow, uid: int, hub_id: str) -> ThreadRow | None:
         if (
@@ -864,12 +1055,16 @@ class ProactiveAdvisorService:
         now: int,
         *,
         source: ProactiveSource | None = None,
+        sources: tuple[ProactiveSource, ...] = (),
         loop: LoopDelivery | None = None,
+        send_until: int | None = None,
+        calendar: PersonalFeishuDigest | None = None,
     ) -> None:
         from octop.infra.briefs.runner import authorized_proactive_hubs
 
         uid, hub_id = hub.user_id, hub.agent_id
         channel_id, recipient = target
+        checked_sources = (*sources, source) if source is not None else sources
         repo = self.engine.repo
         started = [False]
         try:
@@ -890,23 +1085,23 @@ class ProactiveAdvisorService:
                     and channel is not None
                     and channel.user_id == uid
                     and channel.agent_id == hub_id
+                    and (send_until is None or current < send_until)
+                    and (calendar is None or self._calendar_clear(calendar, current))
                     and self._in_window(current_hubs[0], current, delivery=True)
-                    and not self._agents.is_agent_active(hub_id)
+                    and not self._hub_busy(uid, hub_id, current)
                     and self._briefs._channel_held_locally(channel_id)
-                    and not any(
-                        current - thread.last_active < _RECENT_FEISHU_ACTIVITY_SECONDS
-                        for session in self._repos.session_repo.list_feishu_dm_by_agent(
-                            hub_id, user_id=uid
-                        )
-                        if (thread := self._private_thread(session, uid, hub_id)) is not None
-                    )
                 ):
                     return False
                 if loop is None:
-                    return self._private_target(uid, hub_id) == (channel_id, recipient) and (
-                        source is None
-                        or source_still_authorized(self._connectors, source, user_id=uid)
+                    return self._private_target(uid, hub_id) == (channel_id, recipient) and all(
+                        source_still_authorized(self._connectors, source, user_id=uid)
+                        for source in checked_sources
                     )
+                refs = finding["evidence_meta"]["memory_refs"]
+                if refs:
+                    with self._memory.open_proactive_memory(uid, hub_id) as memory:
+                        if memory.filter_memory_refs(refs, domain=loop.domain, now=current) != refs:
+                            return False
                 session = self._repos.session_repo.get(loop.session_id)
                 return (
                     session is not None

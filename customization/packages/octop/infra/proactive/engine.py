@@ -6,7 +6,8 @@ import json
 import math
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from datetime import time as local_time
 from hashlib import sha256
@@ -15,10 +16,11 @@ from zoneinfo import ZoneInfo
 
 from octop.infra.briefs.personal_feishu import sanitize_personal_text
 from octop.infra.db.repos._base import DbRow
-from octop.infra.db.repos.proactive import ProactiveRepo
+from octop.infra.db.repos.proactive import ProactiveRepo, public_evidence
 from octop.infra.proactive.contracts import (
     SCENARIO_CATEGORIES,
     UNKNOWN_EXTERNAL_MCP,
+    WEEKLY_SCENARIOS,
     CardAction,
     CardActionResult,
     DeliveryKind,
@@ -26,6 +28,12 @@ from octop.infra.proactive.contracts import (
     Priority,
     ProactiveFinding,
     Scenario,
+)
+from octop.infra.proactive.loops_weekly import LoopsWeeklyInputs, evaluate_loops_and_weekly
+from octop.infra.proactive.memory_guard import ProactiveMemory
+from octop.infra.proactive.radar_opportunities import (
+    RadarOpportunityInputs,
+    evaluate_radar_and_opportunities,
 )
 from octop.infra.utils.ulid import new_ulid
 
@@ -129,6 +137,8 @@ class ScanInput:
     tasks: Sequence[Observation] = ()
     calendar: Sequence[Observation] = ()
     evening_items: Sequence[Observation] = ()
+    radar: RadarOpportunityInputs = field(default_factory=RadarOpportunityInputs)
+    loops_weekly: LoopsWeeklyInputs = field(default_factory=LoopsWeeklyInputs)
 
 
 class ProactiveEngine:
@@ -138,10 +148,12 @@ class ProactiveEngine:
         *,
         timezone: str = "Asia/Shanghai",
         clock: Callable[[], float] = time.time,
+        open_memory: Callable[[int, str], AbstractContextManager[ProactiveMemory]] | None = None,
     ) -> None:
         self.repo = repo
         self.zone = ZoneInfo(timezone)
         self.clock = clock
+        self.open_memory = open_memory
 
     def local_datetime(self, current: int) -> datetime:
         return datetime.fromtimestamp(current, self.zone)
@@ -555,17 +567,53 @@ class ProactiveEngine:
             finding = self._save(user_id, hub_agent_id, candidate, current)
             if finding["status"] in ("active", "expanded"):
                 findings[finding["finding_id"]] = finding
+        if self.repo.owns_hub(user_id, hub_agent_id):
+            p3b_findings = [
+                *evaluate_radar_and_opportunities(
+                    user_id,
+                    hub_agent_id,
+                    replace(inputs.radar, timezone=str(self.zone)),
+                    now=current,
+                ),
+                *evaluate_loops_and_weekly(
+                    user_id, hub_agent_id, inputs.loops_weekly, now=current, timezone=str(self.zone)
+                ),
+            ]
+            for item in p3b_findings:
+                if rules.get(("mute_category", item["category"])) or rules.get(
+                    ("mute_source", item["source_id"])
+                ):
+                    continue
+                evidence = item["evidence_meta"]
+                valid_until = min(
+                    self._next_day(current), evidence.get("send_until", self._next_day(current))
+                )
+                row = self.repo.upsert_finding(
+                    {
+                        **item,
+                        "loop_id": None,
+                        "evidence_meta": json.dumps(evidence, ensure_ascii=False),
+                        "confidence": 1.0 if evidence["watermark_status"] == "verified" else 0.5,
+                        "impact": {"P0": 1.0, "P1": 0.75, "P2": 0.5, "P3": 0.25}[item["priority"]],
+                        "valid_until": valid_until,
+                    }
+                )
+                if row["status"] in ("active", "expanded"):
+                    findings[row["finding_id"]] = self._public(row)
         return sorted(
             findings.values(), key=lambda finding: (finding["priority"], finding["finding_id"])
         )
+
+    def _next_day(self, now: int) -> int:
+        next_day = self.local_datetime(now).date() + timedelta(days=1)
+        return int(datetime.combine(next_day, local_time.min, self.zone).timestamp())
 
     def _save(
         self, user_id: int, hub_agent_id: str, candidate: _Candidate, now: int
     ) -> ProactiveFinding:
         # Daily observations need a fresh read in the next scan; a priority upgrade
         # can be re-delivered as soon as a newer observation substantiates it.
-        next_day = self.local_datetime(now).date() + timedelta(days=1)
-        valid_until = int(datetime.combine(next_day, local_time.min, self.zone).timestamp())
+        valid_until = self._next_day(now)
         if candidate.valid_until is not None:
             valid_until = min(valid_until, candidate.valid_until)
         return self._public(
@@ -597,7 +645,7 @@ class ProactiveEngine:
     @staticmethod
     def _public(row: DbRow) -> ProactiveFinding:
         fields = {key: row[key] for key in ProactiveFinding.__annotations__}
-        fields["evidence_meta"] = json.loads(row["evidence_meta"])
+        fields["evidence_meta"] = public_evidence(row["evidence_meta"])
         return cast(ProactiveFinding, fields)
 
     def select_morning_brief_findings(
@@ -610,9 +658,11 @@ class ProactiveEngine:
             biz_date=self.local_datetime(current).date().isoformat(),
             now=current,
         )
-        return [self._public(row) for row in rows if row["scenario_code"] != "C7"][
-            : max(0, min(3, limit))
-        ]
+        return [
+            self._public(row)
+            for row in rows
+            if row["scenario_code"] not in WEEKLY_SCENARIOS | {"C5", "C7", "E5", "O3"}
+        ][: max(0, min(3, limit))]
 
     def reserve_delivery(
         self,
@@ -646,8 +696,20 @@ class ProactiveEngine:
         *,
         now: int | None = None,
         hub_agent_id: str | None = None,
+        expected_action: str | None = None,
+        expected_finding: str | None = None,
     ) -> CardActionResult:
         current = int(self.clock()) if now is None else now
+
+        def apply_memory(action: str, hub_id: str, memory_ids: list[str]) -> bool:
+            if self.open_memory is None:
+                return False
+            try:
+                with self.open_memory(actor_user_id, hub_id) as memory:
+                    return memory.apply_health_check(action, memory_ids, now=current)
+            except PermissionError:
+                return False
+
         status, action, row, repeated = self.repo.apply_card_action(
             action_id,
             actor_user_id,
@@ -655,6 +717,9 @@ class ProactiveEngine:
             channel_id,
             now=current,
             hub_agent_id=hub_agent_id,
+            expected_action=expected_action,
+            expected_finding=expected_finding,
+            apply_memory=apply_memory,
         )
         tokens: dict[str, str] = {}
         if (
@@ -663,15 +728,25 @@ class ProactiveEngine:
             and not repeated
             and action == "proactive_expand"
         ):
-            tokens = self.repo.issue_card_actions(
-                actor_user_id,
-                row["hub_agent_id"],
-                row["finding_id"],
-                channel_id,
-                message_id=message_id,
-                expires_at=min(row["valid_until"], current + 86400),
-                expected_revision=row["revision"],
-            )
+            if row["scenario_code"] == "E5":
+                tokens = self.repo.pending_memory_card_actions(
+                    actor_user_id,
+                    row["hub_agent_id"],
+                    row["finding_id"],
+                    channel_id,
+                    message_id,
+                    now=current,
+                )
+            else:
+                tokens = self.repo.issue_card_actions(
+                    actor_user_id,
+                    row["hub_agent_id"],
+                    row["finding_id"],
+                    channel_id,
+                    message_id=message_id,
+                    expires_at=min(row["valid_until"], current + 86400),
+                    expected_revision=row["revision"],
+                )
         return {
             "status": cast(Literal["applied", "stale", "invalid"], status),
             "action": cast(CardAction | None, action),

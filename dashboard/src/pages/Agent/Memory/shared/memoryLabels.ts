@@ -17,6 +17,47 @@ export function memoryKindLabel(kind: string, t: TFunction): string {
   }
 }
 
+export function memoryFactTypeLabel(
+  factType: string | undefined,
+  t: TFunction,
+): string {
+  switch (factType) {
+    case "preference":
+      return t("scopedMemory.factTypes.preference", "长期偏好");
+    case "in_progress":
+      return t("scopedMemory.factTypes.in_progress", "进行中事项");
+    case "closed":
+      return t("scopedMemory.factTypes.closed", "已结案背景");
+    case "business_snapshot":
+      return t("scopedMemory.factTypes.business_snapshot", "业务快照");
+    default:
+      return t("scopedMemory.factTypes.in_progress", "进行中事项");
+  }
+}
+
+export function memoryStalenessMeta(
+  status: string | undefined,
+  t: TFunction,
+): { label: string; color: string } {
+  switch (status) {
+    case "expired":
+      return {
+        label: t("scopedMemory.staleness.expired", "已过期"),
+        color: "red",
+      };
+    case "needs_verification":
+      return {
+        label: t("scopedMemory.staleness.needs_verification", "待核实"),
+        color: "orange",
+      };
+    default:
+      return {
+        label: t("scopedMemory.staleness.valid", "有效"),
+        color: "green",
+      };
+  }
+}
+
 export function formatMemoryRelativeTime(iso: string, t: TFunction): string {
   const timestamp = Date.parse(iso);
   if (!Number.isFinite(timestamp)) return iso;

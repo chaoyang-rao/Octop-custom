@@ -8,7 +8,7 @@ import inspect
 import json
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
@@ -109,6 +109,8 @@ class SourceHealthReport:
     has_valid_time_meta: bool
     recommended_action: RecommendedAction
     summary_line: str
+    # Internal structured business observations are never returned by to_dict().
+    verified_snapshots: list[tuple[ProbeEvidence, dict[str, Any]]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1089,6 +1091,7 @@ async def run_first_day_health_check(
 
     tools_by_name = {str(item.get("name") or ""): item for item in listed}
     evidences: list[ProbeEvidence] = []
+    verified_snapshots: list[tuple[ProbeEvidence, dict[str, Any]]] = []
 
     async def _one(decision: ProbeToolDecision) -> ProbeEvidence:
         try:
@@ -1099,8 +1102,8 @@ async def run_first_day_health_check(
                     decision.tool_name,
                     _probe_args(decision, tools_by_name.get(decision.tool_name)),
                 )
-            _body, is_error, unwrap_error = unwrap_probe_payload(payload)
-            return evidence_from_payload(
+            body, is_error, unwrap_error = unwrap_probe_payload(payload)
+            evidence = evidence_from_payload(
                 source_id=source.source_id,
                 source_name=source.display_name,
                 tool_name=decision.tool_name,
@@ -1108,6 +1111,14 @@ async def run_first_day_health_check(
                 ok=not is_error,
                 error=unwrap_error,
             )
+            snapshot = body.get("proactive_snapshot") if isinstance(body, dict) else None
+            if (
+                evidence.ok
+                and evidence.watermark_status == "verified"
+                and isinstance(snapshot, dict)
+            ):
+                verified_snapshots.append((evidence, snapshot))
+            return evidence
         except ProbeRoundAborted:
             raise
         except PermissionError as exc:
@@ -1176,4 +1187,5 @@ async def run_first_day_health_check(
         has_valid_time_meta=has_meta,
         recommended_action=action,
         summary_line=summary,
+        verified_snapshots=verified_snapshots,
     )

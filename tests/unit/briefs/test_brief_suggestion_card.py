@@ -150,11 +150,11 @@ def test_migration_036_adds_suggestion_card_column(repos: RepoBundle) -> None:
     with repos.db.connect() as conn:
         version = conn.execute("SELECT version FROM _schema_version").fetchone()[0]
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(user_brief_subscriptions)")}
-    assert version == 37
+    assert version == 38
     assert "suggestion_card_sent_at" in cols
     run_migrations(repos.db)
     with repos.db.connect() as conn:
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 37
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 38
         conn.execute("DROP INDEX IF EXISTS idx_user_brief_subscriptions_suggested_card")
     run_migrations(repos.db)
     with repos.db.connect() as conn:

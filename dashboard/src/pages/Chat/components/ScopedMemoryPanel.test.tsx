@@ -158,4 +158,42 @@ describe("ScopedMemoryPanel", () => {
       ),
     );
   });
+
+  it("renders G10 fact_type, last_verified_at, and staleness_status columns", async () => {
+    api.list.mockResolvedValue({
+      ...result(),
+      items: [
+        {
+          id: "atom-stale",
+          assertion: "East warehouse KPI target is 0.8%",
+          created_at: "2026-12-10T01:00:00Z",
+          fact_type: "in_progress",
+          last_verified_at: "2026-12-12T01:00:00Z",
+          staleness_status: "needs_verification",
+          sources: [],
+        },
+        {
+          id: "atom-expired",
+          assertion: "Yesterday closing count was 112",
+          created_at: "2026-12-26T01:00:00Z",
+          fact_type: "business_snapshot",
+          last_verified_at: "2026-12-26T01:00:00Z",
+          staleness_status: "expired",
+          sources: [],
+        },
+      ],
+      total: 2,
+    });
+    render(wrap());
+    expect(
+      await screen.findByText("East warehouse KPI target is 0.8%"),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("事实类型")).toHaveLength(2);
+    expect(screen.getAllByText("最后核验日")).toHaveLength(2);
+    expect(screen.getAllByText("过期状态")).toHaveLength(2);
+    expect(screen.getByText("进行中事项")).toBeInTheDocument();
+    expect(screen.getByText("业务快照")).toBeInTheDocument();
+    expect(screen.getByText("待核实")).toBeInTheDocument();
+    expect(screen.getByText("已过期")).toBeInTheDocument();
+  });
 });

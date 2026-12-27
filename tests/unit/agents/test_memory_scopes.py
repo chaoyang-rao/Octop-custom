@@ -514,3 +514,180 @@ def test_feishu_group_colleague_uses_group_and_team_scopes_without_owner_private
         assert team_res.status_code == 200
         assert team_res.json()["scope"] == "team"
         assert team_res.json()["total"] == 1
+
+
+def test_g10_memory_staleness_enrichment_and_scoped_list_columns(system):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from octop.infra.agents.memory.scoped_dashboard import enrich_memory_staleness
+
+    s = system
+    one = s.bind(s.a, "a1", "Remember release cadence is weekly")
+    one.save("release cadence is weekly", evidence="release cadence is weekly")
+    listed = s.dashboard.execute("b", "b1", 1, "list")
+    assert len(listed["items"]) == 1
+    item = listed["items"][0]
+    assert item["fact_type"] in {"preference", "in_progress", "closed", "business_snapshot"}
+    assert item["last_verified_at"]
+    assert item["staleness_status"] == "valid"
+
+    # Unit check all G10 memory_guard rules on legacy and proactive-annotated items.
+    sh = ZoneInfo("Asia/Shanghai")
+    now_ts = int(datetime(2026, 12, 28, 12, 0, tzinfo=sh).timestamp())
+
+    fresh_pref = enrich_memory_staleness(
+        {"id": "1", "kind": "Preference", "created_at": "2026-12-25T08:00:00+08:00"},
+        now=now_ts,
+    )
+    assert fresh_pref["fact_type"] == "preference"
+    assert fresh_pref["staleness_status"] == "valid"
+
+    stale_task = enrich_memory_staleness(
+        {"id": "2", "kind": "Task", "created_at": "2026-12-10T08:00:00+08:00"},
+        now=now_ts,
+    )
+    assert stale_task["fact_type"] == "in_progress"
+    assert stale_task["staleness_status"] == "needs_verification"
+
+    expired_snap = enrich_memory_staleness(
+        {"id": "3", "created_at": "2026-12-27T08:00:00+08:00"},
+        proactive_meta={
+            "fact_type": "business_snapshot",
+            "written_at": now_ts - 86400,
+            "last_verified_at": now_ts - 86400,
+        },
+        now=now_ts,
+    )
+    assert expired_snap["fact_type"] == "business_snapshot"
+    assert expired_snap["staleness_status"] == "expired"
+
+    deprecated = enrich_memory_staleness(
+        {
+            "id": "4",
+            "kind": "Preference",
+            "created_at": "2026-12-28T09:00:00+08:00",
+            "deprecated_at": "2026-12-28T10:00:00+08:00",
+        },
+        now=now_ts,
+    )
+    assert deprecated["staleness_status"] == "expired"
+
+
+def test_g10_respects_configured_timezone_and_reads_proactive_metadata(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from octop.api.deps import current_user, get_server
+    from octop.api.routers import memory as memory_router
+    from octop.infra.agents.memory.scoped_dashboard import enrich_memory_staleness
+
+    # 2026-12-28 02:00 UTC:
+    # - In Asia/Shanghai (UTC+8): 2026-12-28 10:00 (same day as 2026-12-27 22:00 UTC -> 2026-12-28 06:00 -> valid)
+    # - In UTC: 2026-12-28 vs 2026-12-27 -> crossed midnight -> expired!
+    written_ts = int(datetime(2026, 12, 27, 22, 0, tzinfo=UTC).timestamp())
+    now_ts = int(datetime(2026, 12, 28, 2, 0, tzinfo=UTC).timestamp())
+
+    atom_sh = enrich_memory_staleness(
+        {
+            "id": "tz-1",
+            "created_at": "2026-12-27T22:00:00+00:00",
+            "metadata": {
+                "proactive_fact": {
+                    "fact_type": "business_snapshot",
+                    "written_at": written_ts,
+                    "last_verified_at": written_ts,
+                }
+            },
+        },
+        now=now_ts,
+        config_source=NS(default_timezone="Asia/Shanghai"),
+    )
+    assert atom_sh["fact_type"] == "business_snapshot"
+    assert atom_sh["staleness_status"] == "valid"
+
+    atom_utc = enrich_memory_staleness(
+        {
+            "id": "tz-2",
+            "created_at": "2026-12-27T22:00:00+00:00",
+            "metadata": {
+                "proactive_fact": {
+                    "fact_type": "business_snapshot",
+                    "written_at": written_ts,
+                    "last_verified_at": written_ts,
+                }
+            },
+        },
+        now=now_ts,
+        config_source=NS(default_timezone="UTC"),
+    )
+    assert atom_utc["staleness_status"] == "expired"
+
+    # Verify memory router POST /agents/{id}/memory/atoms/list reads the REAL hashed
+    # MemoryScopePolicy hub proactive store + server OctopConfig timezone end-to-end.
+    from octop.config import OctopConfig
+
+    monkeypatch.setenv("OCTOP_HOME", str(tmp_path / "octop-home"))
+    cfg = OctopConfig(default_timezone="UTC")
+    fake_services = NS(
+        config=cfg,
+        user_repo=NS(get=lambda uid: NS(id=uid, disabled=False)),
+        agent_repo=NS(get=lambda aid: NS(agent_id=aid, user_id=7, is_shared=False)),
+        user_brief_repo=NS(
+            get_preference=lambda uid, aid: NS(preferences={"brief_hub_mode": True})
+        ),
+    )
+    policy = MemoryScopePolicy(fake_services, None, cfg)
+    with policy.open_proactive_memory(7, "hub_agent") as guard:
+        fact = guard.capture(
+            fact_type="business_snapshot",
+            domain="aftersales",
+            text="华东仓结案量 112 单",
+            source_session_id="sess_1",
+            origin="verified_business_summary",
+            now=written_ts,
+        )
+        assert fact is not None
+
+    app = FastAPI()
+    app.include_router(memory_router.router, prefix="/api")
+    app.dependency_overrides[current_user] = lambda: NS(id=7, is_admin=True)
+    app.dependency_overrides[get_server] = lambda: NS(services=fake_services)
+
+    with (
+        patch.object(
+            memory_router,
+            "call_memory_rpc",
+            return_value={
+                "items": [
+                    {
+                        "id": fact.memory_id,
+                        "assertion": "华东仓结案量 112 单",
+                        "created_at": "2026-12-27T22:00:00+00:00",
+                    },
+                    # Different atom with identical assertion text MUST NOT borrow snapshot meta!
+                    {
+                        "id": "atom_unrelated_pref",
+                        "kind": "Preference",
+                        "assertion": "华东仓结案量 112 单",
+                        "created_at": "2026-12-28T01:00:00+00:00",
+                    },
+                ],
+                "total": 2,
+                "has_more": False,
+            },
+        ),
+        patch("octop.infra.agents.memory.scoped_dashboard.time.time", return_value=now_ts),
+        TestClient(app) as client,
+    ):
+        resp = client.post("/api/agents/hub_agent/memory/atoms/list", json={})
+        assert resp.status_code == 200
+        rows = resp.json()["items"]
+        assert rows[0]["fact_type"] == "business_snapshot"
+        assert rows[0]["last_verified_at"] == "2026-12-27T22:00:00+00:00"
+        assert rows[0]["staleness_status"] == "expired"
+        assert rows[1]["fact_type"] == "preference"
+        assert rows[1]["staleness_status"] == "valid"
