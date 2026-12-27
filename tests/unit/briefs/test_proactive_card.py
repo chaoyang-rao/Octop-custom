@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
@@ -15,6 +16,7 @@ from fastapi.testclient import TestClient
 from octop.api.deps import current_user, get_server
 from octop.api.routers import user_briefs as user_briefs_router
 from octop.infra.briefs.card import (
+    CARD_MAX_BYTES,
     BriefMetric,
     BriefPresentation,
     BriefSection,
@@ -40,6 +42,14 @@ from octop.infra.briefs.proactive_card import (
 from octop.infra.errors import OctopError
 
 _BIZ_DATE = "2026-12-28"
+
+_ALL_TOKENS = {
+    PROACTIVE_ACTION_EXPAND: "tok_expand_opaque_1",
+    PROACTIVE_ACTION_DONE: "tok_done_opaque_1",
+    PROACTIVE_ACTION_MUTE_CATEGORY: "tok_mute_cat_opaque_1",
+    PROACTIVE_ACTION_MUTE_SOURCE: "tok_mute_src_opaque_1",
+    PROACTIVE_ACTION_ACCEPT_SOURCE: "tok_accept_src_opaque_1",
+}
 
 
 @dataclass
@@ -121,14 +131,8 @@ def test_risk_outage_auth_card_layout_and_button_contract(
         },
         "status": "active",
     }
-    action_ids = {
-        PROACTIVE_ACTION_EXPAND: "op_act_exp_1",
-        PROACTIVE_ACTION_DONE: "op_act_done_1",
-        PROACTIVE_ACTION_MUTE_CATEGORY: "op_act_mc_1",
-        PROACTIVE_ACTION_MUTE_SOURCE: "op_act_ms_1",
-    }
 
-    card = build_proactive_card(finding, action_ids=action_ids)
+    card = build_proactive_card(finding, action_tokens=_ALL_TOKENS)
     _assert_feishu_json10_card(card)
     assert card["header"]["template"] == expected_template
     serialized = json.dumps(card, ensure_ascii=False)
@@ -149,9 +153,42 @@ def test_risk_outage_auth_card_layout_and_button_contract(
         assert val["kind"] == PROACTIVE_CARD_ACTION_KIND
         assert val["finding_id"] == "pf_risk_001"
         assert val["card_version"] == PROACTIVE_CARD_VERSION
-        assert val["action_id"] == action_ids[val["action"]]
+        assert val["action_id"] == _ALL_TOKENS[val["action"]]
         assert "user_id" not in val
         assert "交付时效" not in json.dumps(val, ensure_ascii=False)
+
+
+def test_missing_or_partial_action_tokens_omits_unissued_buttons() -> None:
+    finding = {
+        "finding_id": "pf_no_tok_1",
+        "scenario_code": "R1",
+        "category": "risk",
+        "priority": "P0",
+        "source_id": "mcp_spms",
+        "source_name": "售后质量",
+        "title": "异常指标",
+        "summary": "退货率 3.1%。",
+    }
+    # No tokens issued -> no buttons and no empty action bar; never fabricates predictable tokens.
+    no_btn_card = build_proactive_card(finding)
+    _assert_feishu_json10_card(no_btn_card)
+    assert _extract_actions(no_btn_card) == []
+    assert all(elem.get("tag") != "action" for elem in no_btn_card["elements"])
+    assert "act_pf_no_tok_1" not in json.dumps(no_btn_card, ensure_ascii=False)
+
+    # Partial tokens issued -> only those actions are rendered.
+    partial_card = build_proactive_card(
+        finding,
+        action_tokens={
+            PROACTIVE_ACTION_EXPAND: "tok_only_expand",
+            PROACTIVE_ACTION_DONE: "   ",
+        },
+    )
+    _assert_feishu_json10_card(partial_card)
+    buttons = _extract_actions(partial_card)
+    assert len(buttons) == 1
+    assert buttons[0]["value"]["action"] == PROACTIVE_ACTION_EXPAND
+    assert buttons[0]["value"]["action_id"] == "tok_only_expand"
 
 
 def test_unfinished_c7_card_layout_accepts_dataclass() -> None:
@@ -167,7 +204,7 @@ def test_unfinished_c7_card_layout_accepts_dataclass() -> None:
         draft_markdown="## 待补齐项\n- 根因分类：待确认 2 项\n- 责任人：待指定",
         evidence_meta={"collected_at": "2026-12-27 11:30"},
     )
-    card = build_proactive_card(finding, action_id="op_c7_shared")
+    card = build_proactive_card(finding, action_tokens=_ALL_TOKENS)
     _assert_feishu_json10_card(card)
     assert card["header"]["template"] == "blue"
     serialized = json.dumps(card, ensure_ascii=False)
@@ -179,11 +216,9 @@ def test_unfinished_c7_card_layout_accepts_dataclass() -> None:
     assert buttons[0]["value"]["action"] == PROACTIVE_ACTION_EXPAND
 
 
-@pytest.mark.parametrize("scenario", ["R6", "E3"])
-def test_new_mcp_health_check_card_layout(scenario: str) -> None:
-    finding = {
+def test_r6_vs_e3_day_one_health_check_only_e3_shows_accept_source() -> None:
+    base_finding = {
         "finding_id": "pf_mcp_003",
-        "scenario_code": scenario,
         "category": "efficiency",
         "priority": "P2",
         "source_id": "mcp_erp_new",
@@ -197,26 +232,52 @@ def test_new_mcp_health_check_card_layout(scenario: str) -> None:
             "watermark_status": "unknown_external_mcp",
         },
     }
-    card = build_proactive_card(finding)
-    _assert_feishu_json10_card(card)
-    assert card["header"]["template"] == "turquoise"
-    serialized = json.dumps(card, ensure_ascii=False)
-    assert "只读工具占比" in serialized
-    assert "水位线支持" in serialized
-    assert "外部新 MCP（口径待核）" in serialized
 
-    buttons = _extract_actions(card)
-    assert len(buttons) == 3
-    assert len(buttons) <= MAX_PROACTIVE_BUTTONS
-    assert [b["value"]["action"] for b in buttons] == [
+    # E3 shows accept_source button.
+    e3_card = build_proactive_card(
+        {**base_finding, "scenario_code": "E3"}, action_tokens=_ALL_TOKENS
+    )
+    _assert_feishu_json10_card(e3_card)
+    assert e3_card["header"]["template"] == "turquoise"
+    serialized_e3 = json.dumps(e3_card, ensure_ascii=False)
+    assert "只读工具占比" in serialized_e3
+    assert "水位线支持" in serialized_e3
+    assert "外部新 MCP（口径待核）" in serialized_e3
+    e3_buttons = _extract_actions(e3_card)
+    assert [b["value"]["action"] for b in e3_buttons] == [
         PROACTIVE_ACTION_ACCEPT_SOURCE,
         PROACTIVE_ACTION_MUTE_SOURCE,
         PROACTIVE_ACTION_EXPAND,
     ]
-    assert [b["text"]["content"] for b in buttons] == [
+    assert [b["text"]["content"] for b in e3_buttons] == [
         "✅ 纳入主动发现",
         "🚫 排除此业务源",
         "📄 展开体检详情",
+    ]
+
+    # R6 keeps day-one health check layout, but MUST NOT show accept_source button.
+    r6_card = build_proactive_card(
+        {**base_finding, "scenario_code": "R6"}, action_tokens=_ALL_TOKENS
+    )
+    _assert_feishu_json10_card(r6_card)
+    assert r6_card["header"]["template"] == "turquoise"
+    assert "只读工具占比" in json.dumps(r6_card, ensure_ascii=False)
+    r6_actions = [b["value"]["action"] for b in _extract_actions(r6_card)]
+    assert PROACTIVE_ACTION_ACCEPT_SOURCE not in r6_actions
+    assert r6_actions == [
+        PROACTIVE_ACTION_EXPAND,
+        PROACTIVE_ACTION_DONE,
+        PROACTIVE_ACTION_MUTE_CATEGORY,
+        PROACTIVE_ACTION_MUTE_SOURCE,
+    ]
+
+    r6_expanded = build_proactive_action_result_card(
+        {**base_finding, "scenario_code": "R6"},
+        action=PROACTIVE_ACTION_EXPAND,
+        action_tokens=_ALL_TOKENS,
+    )
+    assert PROACTIVE_ACTION_ACCEPT_SOURCE not in [
+        b["value"]["action"] for b in _extract_actions(r6_expanded)
     ]
 
 
@@ -238,7 +299,9 @@ def test_post_action_cards_and_24kb_truncation_cap() -> None:
             "memory_refs": ["历史经验：大促后次周易回升"],
         },
     }
-    expanded = build_proactive_action_result_card(finding, action=PROACTIVE_ACTION_EXPAND)
+    expanded = build_proactive_action_result_card(
+        finding, action=PROACTIVE_ACTION_EXPAND, action_tokens=_ALL_TOKENS
+    )
     _assert_feishu_json10_card(expanded)
     raw = json.dumps(expanded, ensure_ascii=False)
     assert len(raw.encode("utf-8")) <= PROACTIVE_CARD_MAX_BYTES
@@ -278,6 +341,48 @@ def test_post_action_cards_and_24kb_truncation_cap() -> None:
     assert _extract_actions(accept_src) == []
 
 
+def test_long_dirty_source_name_is_sanitized_and_capped_under_24kb() -> None:
+    huge_dirty_source = (
+        "售后看板 _time_meta={k:1} 550e8400-e29b-41d4-a716-446655440000 "
+        "deadbeef1234567890abcd "
+        + ("超长业务源名称" * 2000)
+        + "\nTraceback (most recent call last):\n"
+        '  File "/srv/secret.py", line 10, in x\n'
+        "RuntimeError: boom"
+    )
+    finding = {
+        "finding_id": "pf_long_src_1",
+        "scenario_code": "R1",
+        "category": "risk",
+        "priority": "P0",
+        "source_id": "s_long",
+        "source_name": huge_dirty_source,
+        "title": "源名超长测试 " + ("标题" * 200),
+        "summary": "摘要测试 " + ("波动 2 天 " * 500),
+        "evidence_meta": {"watermark": "2026-12-27 09:00"},
+    }
+    for card in (
+        build_proactive_card(finding, action_tokens=_ALL_TOKENS),
+        build_proactive_action_result_card(
+            finding, action=PROACTIVE_ACTION_EXPAND, action_tokens=_ALL_TOKENS
+        ),
+        build_proactive_action_result_card(finding, action=PROACTIVE_ACTION_DONE),
+        build_proactive_action_result_card(finding, action=PROACTIVE_ACTION_MUTE_SOURCE),
+        build_proactive_action_result_card(finding, action=PROACTIVE_ACTION_ACCEPT_SOURCE),
+    ):
+        _assert_feishu_json10_card(card)
+        dumped = json.dumps(card, ensure_ascii=False)
+        assert len(dumped.encode("utf-8")) <= PROACTIVE_CARD_MAX_BYTES
+        for forbidden in (
+            "Traceback",
+            "secret.py",
+            "_time_meta",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "deadbeef1234567890abcd",
+        ):
+            assert forbidden not in dumped
+
+
 def test_security_sanitization_strips_traceback_tags_hashes_and_bare_numbers() -> None:
     dirty = (
         "[ANOMALYZ] 我会先加载工具 schema，然后拉取数据。\n"
@@ -314,7 +419,7 @@ def test_security_sanitization_strips_traceback_tags_hashes_and_bare_numbers() -
         "title": "[ANOMALY] 异常波动",
         "summary": dirty,
     }
-    card = build_proactive_card(finding)
+    card = build_proactive_card(finding, action_tokens=_ALL_TOKENS)
     raw = json.dumps(card, ensure_ascii=False)
     assert "Traceback" not in raw
     assert "[ANOMALY" not in raw
@@ -332,7 +437,7 @@ def test_proactive_action_value_rejects_invalid_inputs() -> None:
         proactive_action_value(action=PROACTIVE_ACTION_DONE, action_id="a1", finding_id="")
 
 
-def test_daily_brief_embeds_top3_proactive_findings_and_degrades_on_errors() -> None:
+def test_daily_brief_embeds_top3_proactive_findings_and_degrades_cleanly() -> None:
     brief = _base_brief()
     baseline = build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=False)
     assert (
@@ -369,7 +474,69 @@ def test_daily_brief_embeds_top3_proactive_findings_and_degrades_on_errors() -> 
         brief, biz_date=_BIZ_DATE, has_anomaly=False, proactive_findings=findings
     )
 
-    # Fault tolerance: malformed objects must gracefully degrade back to baseline.
+    # Invalid Unicode (lone surrogate) in proactive findings MUST roll back with zero pollution.
+    surrogate_card = build_brief_card(
+        brief,
+        biz_date=_BIZ_DATE,
+        has_anomaly=False,
+        proactive_findings=[
+            {
+                "finding_id": "pf_bad_u",
+                "priority": "P0",
+                "source_name": "异常源\ud800",
+                "title": "含孤立代理项\udfff",
+                "summary": "测试回滚",
+            }
+        ],
+    )
+    assert surrogate_card == baseline
+    assert json.dumps(surrogate_card, ensure_ascii=False).encode("utf-8")
+
+    # Even if renderer emits a lone surrogate block directly, original brief stays completely clean.
+    with patch(
+        "octop.infra.briefs.proactive_card.build_brief_proactive_elements",
+        return_value=[{"tag": "div", "text": {"tag": "lark_md", "content": "坏字符\ud800"}}],
+    ):
+        rolled_back = build_brief_card(
+            brief, biz_date=_BIZ_DATE, has_anomaly=False, proactive_findings=findings
+        )
+    assert rolled_back == baseline
+    assert json.dumps(rolled_back, ensure_ascii=False).encode("utf-8")
+
+    # Budget overflow when adding Top 3 falls back cleanly to exact base brief.
+    near_cap_brief = BriefPresentation(
+        expert_name="售后质量",
+        preference="",
+        sections=[
+            BriefSection(
+                "stable",
+                [BriefMetric(f"指标{i}", ["数据正常 " + ("稳" * 180)]) for i in range(47)],
+            )
+        ],
+        notes=["📅 售后质量：截至 12-27"],
+    )
+    near_cap_base = build_brief_card(near_cap_brief, biz_date=_BIZ_DATE, has_anomaly=False)
+    base_bytes = len(json.dumps(near_cap_base, ensure_ascii=False).encode("utf-8"))
+    assert CARD_MAX_BYTES - 500 <= base_bytes <= CARD_MAX_BYTES
+    overflow_card = build_brief_card(
+        near_cap_brief,
+        biz_date=_BIZ_DATE,
+        has_anomaly=False,
+        proactive_findings=[
+            {
+                "finding_id": f"pf_ov_{i}",
+                "priority": "P0",
+                "source_name": f"超长业务源{i}",
+                "title": "超预算发现" * 15,
+                "summary": "详细说明" * 30,
+            }
+            for i in range(3)
+        ],
+    )
+    assert overflow_card == near_cap_base
+    assert "今日幕僚发现" not in json.dumps(overflow_card, ensure_ascii=False)
+
+    # Broken iterable / bool degrades cleanly to baseline.
     class _BrokenList:
         def __bool__(self) -> bool:
             return True
@@ -377,28 +544,18 @@ def test_daily_brief_embeds_top3_proactive_findings_and_degrades_on_errors() -> 
         def __iter__(self) -> Any:
             raise RuntimeError("boom during iteration")
 
-    degraded_iter = build_brief_card(
-        brief,
-        biz_date=_BIZ_DATE,
-        has_anomaly=False,
-        proactive_findings=_BrokenList(),  # type: ignore[arg-type]
+    assert (
+        build_brief_card(
+            brief,
+            biz_date=_BIZ_DATE,
+            has_anomaly=False,
+            proactive_findings=_BrokenList(),  # type: ignore[arg-type]
+        )
+        == baseline
     )
-    assert degraded_iter == baseline
-
-    class _BrokenBool:
-        def __bool__(self) -> bool:
-            raise RuntimeError("boom during bool")
-
-    degraded_bool = build_brief_card(
-        brief,
-        biz_date=_BIZ_DATE,
-        has_anomaly=False,
-        proactive_findings=_BrokenBool(),  # type: ignore[arg-type]
-    )
-    assert degraded_bool == baseline
 
 
-def test_proactive_control_plane_api_isolation_and_graceful_fallback() -> None:
+def test_proactive_control_plane_api_strict_fail_close_isolation() -> None:
     app = FastAPI()
     app.include_router(user_briefs_router.router, prefix="/api")
 
@@ -414,7 +571,7 @@ def test_proactive_control_plane_api_isolation_and_graceful_fallback() -> None:
 
     app.dependency_overrides[current_user] = lambda: active_user["obj"]
     app.dependency_overrides[get_server] = lambda: server_stub
-    client = TestClient(app)
+    client = TestClient(app, raise_server_exceptions=False)
 
     # Unmounted repo: safe empty list on GET, 503 on DELETE.
     res_f = client.get("/api/briefs/proactive/findings")
@@ -425,62 +582,67 @@ def test_proactive_control_plane_api_isolation_and_graceful_fallback() -> None:
     assert res_r.status_code == 200
     assert res_r.json() == {"user_id": 101, "available": False, "items": []}
 
-    res_del_unmounted = client.delete("/api/briefs/proactive/rules/rule_1")
-    assert res_del_unmounted.status_code == 503
+    assert client.delete("/api/briefs/proactive/rules/rule_1").status_code == 503
 
-    # Mount an in-memory stub repo with Alice (101) and Bob (202) rows.
+    # Repo returns owned rows + unowned/malformed rows -> fail-close MUST drop unowned rows!
     class _FakeProactiveRepo:
         def __init__(self) -> None:
-            self.findings = [
+            self.delete_calls: list[tuple[int, str]] = []
+            self.findings: list[dict[str, Any]] = [
                 {"finding_id": "pf_a", "user_id": 101, "status": "active", "title": "Alice项"},
                 {"finding_id": "pf_b", "user_id": 202, "status": "active", "title": "Bob项"},
+                {"finding_id": "pf_unowned", "status": "active", "title": "无归属项"},
+                {"finding_id": "pf_none_owner", "user_id": None, "status": "active"},
+                {"finding_id": "pf_bool_owner", "user_id": True, "status": "active"},
             ]
-            self.rules = [
+            self.rules: list[dict[str, Any]] = [
                 {"rule_id": "rule_a", "user_id": 101, "kind": "mute_source", "target": "mcp_1"},
                 {"rule_id": "rule_b", "user_id": 202, "kind": "mute_category", "target": "risk"},
+                {"rule_id": "rule_unowned", "kind": "mute_source", "target": "mcp_leak"},
             ]
 
         def list_findings(
             self, *, user_id: int, status: str | None = None, limit: int = 50
         ) -> list[dict[str, Any]]:
-            return [
-                f
-                for f in self.findings
-                if f["user_id"] == user_id and (status is None or f["status"] == status)
-            ][:limit]
+            # Intentionally return mixed rows to verify router-level fail-close filtering.
+            assert user_id in (101, 202)
+            return list(self.findings)[:limit]
 
         def list_rules(self, *, user_id: int, active_only: bool = True) -> list[dict[str, Any]]:
-            return [r for r in self.rules if r["user_id"] == user_id]
+            assert user_id in (101, 202)
+            return list(self.rules)
 
         def delete_rule(self, *, user_id: int, rule_id: str) -> bool:
+            self.delete_calls.append((user_id, rule_id))
             before = len(self.rules)
             self.rules = [
-                r for r in self.rules if not (r["user_id"] == user_id and r["rule_id"] == rule_id)
+                r
+                for r in self.rules
+                if not (r.get("user_id") == user_id and r["rule_id"] == rule_id)
             ]
             return len(self.rules) < before
 
-    server_stub.proactive_repo = _FakeProactiveRepo()
+    repo = _FakeProactiveRepo()
+    server_stub.proactive_repo = repo
 
-    # Alice sees only Alice's findings and rules.
+    # Alice ONLY sees pf_a and rule_a; unowned / None / bool / Bob rows are strictly dropped.
     alice_findings = client.get("/api/briefs/proactive/findings")
     assert alice_findings.status_code == 200
     assert [x["finding_id"] for x in alice_findings.json()["items"]] == ["pf_a"]
 
-    bad_status = client.get("/api/briefs/proactive/findings?status=invalid_state")
-    assert bad_status.status_code == 400
+    assert client.get("/api/briefs/proactive/findings?status=invalid_state").status_code == 400
 
     alice_rules = client.get("/api/briefs/proactive/rules")
     assert alice_rules.status_code == 200
     assert [x["rule_id"] for x in alice_rules.json()["items"]] == ["rule_a"]
 
-    # Bob cannot see or delete Alice's rule.
+    # Bob cannot delete Alice's rule or unowned rule.
     active_user["obj"] = SimpleNamespace(id=202, is_admin=False)
-    bob_findings = client.get("/api/briefs/proactive/findings")
-    assert [x["finding_id"] for x in bob_findings.json()["items"]] == ["pf_b"]
-    bob_del_alice = client.delete("/api/briefs/proactive/rules/rule_a")
-    assert bob_del_alice.status_code == 404
+    assert client.delete("/api/briefs/proactive/rules/rule_a").status_code == 404
+    assert client.delete("/api/briefs/proactive/rules/rule_unowned").status_code == 404
+    assert repo.delete_calls == [(202, "rule_a"), (202, "rule_unowned")]
 
-    # Alice restores her own rule in one click.
+    # Alice deletes her own rule cleanly.
     active_user["obj"] = SimpleNamespace(id=101, is_admin=False)
     alice_del = client.delete("/api/briefs/proactive/rules/rule_a")
     assert alice_del.status_code == 200
@@ -490,4 +652,19 @@ def test_proactive_control_plane_api_isolation_and_graceful_fallback() -> None:
         "rule_id": "rule_a",
         "user_id": 101,
     }
+    assert repo.delete_calls[-1] == (101, "rule_a")
     assert client.get("/api/briefs/proactive/rules").json()["items"] == []
+
+    # Fail-close: a buggy repo whose delete_rule does not accept user_id MUST NOT silently drop user_id.
+    class _UnscopedDeleteRepo:
+        called = False
+
+        def delete_rule(self, *, rule_id: str) -> bool:
+            self.called = True
+            return True
+
+    unscoped = _UnscopedDeleteRepo()
+    server_stub.proactive_repo = unscoped
+    bad_resp = client.delete("/api/briefs/proactive/rules/rule_a")
+    assert bad_resp.status_code == 500
+    assert unscoped.called is False

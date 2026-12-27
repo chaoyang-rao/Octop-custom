@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from types import SimpleNamespace
@@ -124,6 +125,161 @@ def test_all_five_proactive_actions_ack_immediately_and_patch_async(action: str)
     assert patched["card"]["config"]["enable_forward"] is False
 
 
+def test_out_of_order_expand_then_done_never_overwrites_done_card() -> None:
+    channel = _channel()
+    expand_started = threading.Event()
+    release_expand = threading.Event()
+    expand_finished = threading.Event()
+    patched_templates: list[str] = []
+
+    def handler(payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["action"] == "proactive_expand":
+            expand_started.set()
+            release_expand.wait(5)
+            expand_finished.set()
+            return {
+                "toast": {"type": "success", "content": "已展开"},
+                "status": "expanded",
+                "card": {"header": {"template": "orange"}, "elements": []},
+            }
+        return {
+            "toast": {"type": "success", "content": "已搞定"},
+            "status": "done",
+            "card": {"header": {"template": "green"}, "elements": []},
+        }
+
+    channel.bind_proactive_card_handler(handler)
+    channel._schedule_interactive_card_patch = (  # type: ignore[method-assign]
+        lambda _mid, card: patched_templates.append(card["header"]["template"])
+    )
+
+    # Click 1: expand (slow)
+    r1 = channel._card_action_response(
+        _proactive_event(action="proactive_expand", action_id="tok_exp", event_id="evt_exp_1")
+    )
+    assert r1["toast"]["type"] == "info"
+    assert expand_started.wait(2)
+
+    # Click 2: done (fast) on the SAME open_message_id
+    r2 = channel._card_action_response(
+        _proactive_event(action="proactive_done", action_id="tok_done", event_id="evt_done_2")
+    )
+    assert r2["toast"]["type"] == "info"
+    deadline = time.time() + 2
+    while not patched_templates and time.time() < deadline:
+        time.sleep(0.01)
+    assert patched_templates == ["green"]
+
+    # Now let slow expand finish -> stale expand MUST NOT overwrite green done card!
+    release_expand.set()
+    assert expand_finished.wait(2)
+    time.sleep(0.05)
+    assert patched_templates == ["green"]
+
+
+def test_server_revision_and_stale_repeated_outcomes_never_overwrite_newer_state() -> None:
+    channel = _channel()
+    rev1_started = threading.Event()
+    release_rev1 = threading.Event()
+    rev1_done = threading.Event()
+    patched: list[str] = []
+
+    def handler(payload: dict[str, Any]) -> dict[str, Any]:
+        aid = payload["action_id"]
+        if aid == "tok_rev1":
+            rev1_started.set()
+            release_rev1.wait(5)
+            rev1_done.set()
+            return {
+                "revision": 1,
+                "status": "expanded",
+                "card": {"header": {"template": "blue"}, "elements": []},
+            }
+        if aid == "tok_rev2":
+            return {
+                "revision": 2,
+                "status": "done",
+                "card": {"header": {"template": "green"}, "elements": []},
+            }
+        if aid == "tok_rev2_repeat":
+            return {
+                "revision": 2,
+                "status": "done",
+                "card": {"header": {"template": "grey"}, "elements": []},
+            }
+        return {
+            "outcome": "stale",
+            "revision": 99,
+            "card": {"header": {"template": "red"}, "elements": []},
+        }
+
+    channel.bind_proactive_card_handler(handler)
+    channel._schedule_interactive_card_patch = (  # type: ignore[method-assign]
+        lambda _mid, card: patched.append(card["header"]["template"])
+    )
+
+    channel._card_action_response(
+        _proactive_event(action="proactive_expand", action_id="tok_rev1", event_id="evt_r1")
+    )
+    assert rev1_started.wait(2)
+    channel._card_action_response(
+        _proactive_event(action="proactive_done", action_id="tok_rev2", event_id="evt_r2")
+    )
+    deadline = time.time() + 2
+    while len(patched) < 1 and time.time() < deadline:
+        time.sleep(0.01)
+    assert patched == ["green"]
+
+    # Late revision=1 is dropped.
+    release_rev1.set()
+    assert rev1_done.wait(2)
+    # Repeated revision=2 is dropped.
+    channel._card_action_response(
+        _proactive_event(action="proactive_done", action_id="tok_rev2_repeat", event_id="evt_r2b")
+    )
+    # Explicit stale outcome is dropped even with high revision.
+    channel._card_action_response(
+        _proactive_event(action="proactive_done", action_id="tok_stale", event_id="evt_stale")
+    )
+    time.sleep(0.08)
+    assert patched == ["green"]
+
+
+@pytest.mark.asyncio
+async def test_async_card_patch_serializes_and_coalesces_per_message() -> None:
+    channel = _channel()
+    channel._main_loop = asyncio.get_running_loop()
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+    in_flight = 0
+    max_in_flight = 0
+    patched_ids: list[str] = []
+
+    async def fake_patch_http(message_id: str, card: dict[str, Any]) -> None:
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        tag = card["tag"]
+        patched_ids.append(tag)
+        if tag == "v1":
+            first_entered.set()
+            await release_first.wait()
+        in_flight -= 1
+
+    channel._patch_interactive_card = fake_patch_http  # type: ignore[method-assign]
+    channel._queue_async_card_patch("om_coalesce", {"tag": "v1"})
+    await asyncio.wait_for(first_entered.wait(), timeout=2)
+    # v2 and v3 arrive while v1 is in flight -> v2 is coalesced away and only v3 runs next.
+    channel._queue_async_card_patch("om_coalesce", {"tag": "v2"})
+    channel._queue_async_card_patch("om_coalesce", {"tag": "v3"})
+    release_first.set()
+    task = channel._async_patch_tasks.get("om_coalesce")
+    if task is not None:
+        await asyncio.wait_for(task, timeout=2)
+    assert max_in_flight == 1
+    assert patched_ids == ["v1", "v3"]
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -168,14 +324,12 @@ def test_cross_person_and_cross_message_clicks_are_rejected_without_patching() -
         owner_ids=["on_alice", "ou_alice"],
     )
 
-    # Non-owner Bob clicks Alice's card -> rejected immediately, no patch.
     wrong_person = channel._card_action_response(
         _proactive_event(union_id="on_bob", open_id="ou_bob", event_id="evt_bob")
     )
     assert wrong_person["toast"]["type"] == "error"
     assert "本人" in wrong_person["toast"]["content"]
 
-    # Cross-message replay using another open_message_id -> rejected immediately, no patch.
     wrong_msg = channel._card_action_response(
         _proactive_event(open_message_id="om_other_msg", event_id="evt_cross_msg")
     )
@@ -195,7 +349,6 @@ def test_handler_error_rejection_never_patches_original_card() -> None:
         done.set()
         return {
             "toast": {"type": "error", "content": "只能由本人操作这张卡片"},
-            # Even if a buggy caller included a card alongside an error toast, channel must not patch.
             "card": {"header": {"template": "green"}, "elements": []},
         }
 
@@ -262,7 +415,6 @@ def test_async_handler_supported_and_legacy_routes_remain_isolated() -> None:
     assert patched == ["om_proactive_1"]
     brief_handler.assert_not_called()
 
-    # Legacy brief suggestion card still goes to brief handler.
     legacy_brief_evt = SimpleNamespace(
         header=SimpleNamespace(app_id="cli_test_app", event_id="evt_brief_1"),
         event=SimpleNamespace(
@@ -285,7 +437,6 @@ def test_async_handler_supported_and_legacy_routes_remain_isolated() -> None:
         time.sleep(0.01)
     brief_handler.assert_called_once()
 
-    # Shared meeting card still routes to meeting handler.
     meeting_evt = SimpleNamespace(
         header=SimpleNamespace(app_id="cli_test_app", event_id="evt_mtg_1"),
         event=SimpleNamespace(

@@ -58,6 +58,10 @@ VALID_PROACTIVE_FINDING_STATUSES = frozenset(
 _RISK_SCENARIOS = frozenset({"R1", "R4", "R7", "C2"})
 _UNFINISHED_SCENARIOS = frozenset({"C7"})
 _NEW_MCP_SCENARIOS = frozenset({"R6", "E3"})
+_ACCEPT_SOURCE_SCENARIOS = frozenset({"E3"})
+_MAX_SOURCE_NAME_LEN = 48
+_MAX_TITLE_LEN = 120
+_MAX_SUMMARY_LEN = 800
 
 _SCENARIO_LABELS: dict[str, str] = {
     "R1": "核心指标异动预警",
@@ -135,8 +139,7 @@ class _FindingView:
     draft_markdown: str
     evidence_meta: dict[str, Any]
     status: str
-    raw_action_ids: dict[str, str]
-    raw_action_id: str
+    raw_action_tokens: dict[str, str]
 
 
 def _read_attr(obj: Any, key: str, default: Any = None) -> Any:
@@ -181,19 +184,26 @@ def _normalize_finding(finding: Mapping[str, Any] | Any) -> _FindingView:
     category = _str_field(finding, "category").lower() or "risk"
     priority = _str_field(finding, "priority").upper() or "P1"
     source_id = _str_field(finding, "source_id")
-    source_name = clean_expert_display_name(_str_field(finding, "source_name"))
-    title = _str_field(finding, "title")
-    summary = _str_field(finding, "summary")
-    draft_markdown = _str_field(finding, "draft_markdown")
+    raw_source = _str_field(finding, "source_name")
+    source_name = _clip(
+        clean_expert_display_name(sanitize_proactive_text(raw_source)),
+        _MAX_SOURCE_NAME_LEN,
+    )
+    title = _clip(sanitize_proactive_text(_str_field(finding, "title")), _MAX_TITLE_LEN)
+    summary = _clip(sanitize_proactive_text(_str_field(finding, "summary")), _MAX_SUMMARY_LEN)
+    draft_markdown = sanitize_proactive_text(
+        _str_field(finding, "draft_markdown"), preserve_markdown=True
+    )
     evidence_meta = _extract_evidence_meta(_read_attr(finding, "evidence_meta"))
     status = _str_field(finding, "status").lower() or "active"
-    raw_ids = _read_attr(finding, "action_ids")
-    action_ids = (
-        {str(k): str(v).strip() for k, v in raw_ids.items() if str(v).strip()}
-        if isinstance(raw_ids, Mapping)
+    raw_tokens = _read_attr(finding, "action_tokens")
+    if not isinstance(raw_tokens, Mapping):
+        raw_tokens = _read_attr(finding, "action_ids")
+    action_tokens = (
+        {str(k): str(v).strip() for k, v in raw_tokens.items() if isinstance(v, str) and v.strip()}
+        if isinstance(raw_tokens, Mapping)
         else {}
     )
-    raw_action_id = _str_field(finding, "action_id")
     return _FindingView(
         finding_id=finding_id,
         scenario_code=scenario_code,
@@ -206,8 +216,7 @@ def _normalize_finding(finding: Mapping[str, Any] | Any) -> _FindingView:
         draft_markdown=draft_markdown,
         evidence_meta=evidence_meta,
         status=status,
-        raw_action_ids=action_ids,
-        raw_action_id=raw_action_id,
+        raw_action_tokens=action_tokens,
     )
 
 
@@ -294,46 +303,48 @@ def proactive_action_value(
     }
 
 
-def _resolve_action_id(
+def _resolve_action_token(
     view: _FindingView,
     action: str,
-    action_ids: Mapping[str, str] | None,
-    action_id: str,
-) -> str:
-    if action_ids and str(action_ids.get(action) or "").strip():
-        return str(action_ids[action]).strip()
-    if str(action_id or "").strip():
-        return str(action_id).strip()
-    if view.raw_action_ids.get(action):
-        return view.raw_action_ids[action]
-    if view.raw_action_id:
-        return view.raw_action_id
-    fid = view.finding_id or "finding"
-    return f"act_{fid}_{action}"
+    action_tokens: Mapping[str, str] | None,
+) -> str | None:
+    """Return an explicitly issued server action token, or None when unissued."""
+    source = action_tokens if action_tokens is not None else view.raw_action_tokens
+    raw = source.get(action)
+    if not isinstance(raw, str):
+        return None
+    token = raw.strip()
+    return token or None
 
 
-def _button(
+def _build_buttons(
+    specs: Sequence[tuple[str, str, str]],
     *,
-    label: str,
-    action: str,
-    button_type: str,
     view: _FindingView,
-    action_ids: Mapping[str, str] | None,
-    action_id: str,
+    action_tokens: Mapping[str, str] | None,
     card_version: int,
-) -> dict[str, Any]:
-    fid = view.finding_id or "unknown_finding"
-    return {
-        "tag": "button",
-        "text": _plain_text(label),
-        "type": button_type,
-        "value": proactive_action_value(
-            action=action,
-            action_id=_resolve_action_id(view, action, action_ids, action_id),
-            finding_id=fid,
-            card_version=card_version,
-        ),
-    }
+) -> list[dict[str, Any]]:
+    if not view.finding_id:
+        return []
+    buttons: list[dict[str, Any]] = []
+    for label, act, btype in specs[:MAX_PROACTIVE_BUTTONS]:
+        token = _resolve_action_token(view, act, action_tokens)
+        if token is None:
+            continue
+        buttons.append(
+            {
+                "tag": "button",
+                "text": _plain_text(label),
+                "type": btype,
+                "value": proactive_action_value(
+                    action=act,
+                    action_id=token,
+                    finding_id=view.finding_id,
+                    card_version=card_version,
+                ),
+            }
+        )
+    return buttons
 
 
 def _build_footnote_line(view: _FindingView) -> str:
@@ -413,15 +424,21 @@ def _mcp_health_summary_lines(view: _FindingView) -> list[str]:
 def _initial_buttons(
     view: _FindingView,
     *,
-    action_ids: Mapping[str, str] | None,
-    action_id: str,
+    action_tokens: Mapping[str, str] | None,
     card_version: int,
 ) -> list[dict[str, Any]]:
-    if view.scenario_code in _NEW_MCP_SCENARIOS:
+    if view.scenario_code in _ACCEPT_SOURCE_SCENARIOS:
         specs = [
             ("✅ 纳入主动发现", PROACTIVE_ACTION_ACCEPT_SOURCE, "primary"),
             ("🚫 排除此业务源", PROACTIVE_ACTION_MUTE_SOURCE, "default"),
             ("📄 展开体检详情", PROACTIVE_ACTION_EXPAND, "default"),
+        ]
+    elif view.scenario_code in _NEW_MCP_SCENARIOS:
+        specs = [
+            ("📄 展开体检详情", PROACTIVE_ACTION_EXPAND, "primary"),
+            ("✅ 已搞定", PROACTIVE_ACTION_DONE, "default"),
+            ("🔕 不再提醒此类", PROACTIVE_ACTION_MUTE_CATEGORY, "default"),
+            ("🚫 排除此业务源", PROACTIVE_ACTION_MUTE_SOURCE, "default"),
         ]
     elif view.scenario_code in _UNFINISHED_SCENARIOS:
         specs = [
@@ -437,28 +454,21 @@ def _initial_buttons(
             ("🔕 不再提醒此类", PROACTIVE_ACTION_MUTE_CATEGORY, "default"),
             ("🚫 排除此业务源", PROACTIVE_ACTION_MUTE_SOURCE, "default"),
         ]
-    return [
-        _button(
-            label=label,
-            action=act,
-            button_type=btype,
-            view=view,
-            action_ids=action_ids,
-            action_id=action_id,
-            card_version=card_version,
-        )
-        for label, act, btype in specs[:MAX_PROACTIVE_BUTTONS]
-    ]
+    return _build_buttons(
+        specs,
+        view=view,
+        action_tokens=action_tokens,
+        card_version=card_version,
+    )
 
 
 def _expanded_buttons(
     view: _FindingView,
     *,
-    action_ids: Mapping[str, str] | None,
-    action_id: str,
+    action_tokens: Mapping[str, str] | None,
     card_version: int,
 ) -> list[dict[str, Any]]:
-    if view.scenario_code in _NEW_MCP_SCENARIOS:
+    if view.scenario_code in _ACCEPT_SOURCE_SCENARIOS:
         specs = [
             ("✅ 纳入主动发现", PROACTIVE_ACTION_ACCEPT_SOURCE, "primary"),
             ("🚫 排除此业务源", PROACTIVE_ACTION_MUTE_SOURCE, "default"),
@@ -470,22 +480,34 @@ def _expanded_buttons(
             ("🔕 不再提醒此类", PROACTIVE_ACTION_MUTE_CATEGORY, "default"),
             ("🚫 排除此业务源", PROACTIVE_ACTION_MUTE_SOURCE, "default"),
         ]
-    return [
-        _button(
-            label=label,
-            action=act,
-            button_type=btype,
-            view=view,
-            action_ids=action_ids,
-            action_id=action_id,
-            card_version=card_version,
-        )
-        for label, act, btype in specs[:MAX_PROACTIVE_BUTTONS]
-    ]
+    return _build_buttons(
+        specs,
+        view=view,
+        action_tokens=action_tokens,
+        card_version=card_version,
+    )
 
 
 def _card_byte_len(card: dict[str, Any]) -> int:
     return len(json.dumps(card, ensure_ascii=False).encode("utf-8"))
+
+
+def _trim_div_to_fit(card: dict[str, Any], div: dict[str, Any], *, max_bytes: int) -> None:
+    if not isinstance(div.get("text"), dict):
+        return
+    original = str(div["text"].get("content") or "")
+    lo, hi = 0, len(original)
+    best = ""
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        candidate = original[:mid].rstrip() + _TRUNCATION_NOTICE
+        div["text"]["content"] = candidate
+        if _card_byte_len(card) <= max_bytes:
+            best = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    div["text"]["content"] = best or _TRUNCATION_NOTICE.strip()
 
 
 def _enforce_card_byte_limit(
@@ -497,22 +519,20 @@ def _enforce_card_byte_limit(
     """Ensure the serialized UTF-8 Feishu card strictly stays within ``max_bytes``."""
     if _card_byte_len(card) <= max_bytes:
         return card
-    if trimmable_div is not None and isinstance(trimmable_div.get("text"), dict):
-        original = str(trimmable_div["text"].get("content") or "")
-        lo, hi = 0, len(original)
-        best = ""
-        while lo <= hi:
-            mid = (lo + hi) // 2
-            candidate = original[:mid].rstrip() + _TRUNCATION_NOTICE
-            trimmable_div["text"]["content"] = candidate
+    if trimmable_div is not None:
+        _trim_div_to_fit(card, trimmable_div, max_bytes=max_bytes)
+    if _card_byte_len(card) > max_bytes:
+        divs = [
+            elem
+            for elem in card.get("elements", [])
+            if elem.get("tag") == "div" and elem is not trimmable_div
+        ]
+        divs.sort(key=lambda d: len(str(d.get("text", {}).get("content") or "")), reverse=True)
+        for div in divs:
             if _card_byte_len(card) <= max_bytes:
-                best = candidate
-                lo = mid + 1
-            else:
-                hi = mid - 1
-        trimmable_div["text"]["content"] = best or _TRUNCATION_NOTICE.strip()
+                break
+            _trim_div_to_fit(card, div, max_bytes=max_bytes)
     while _card_byte_len(card) > max_bytes and len(card.get("elements", [])) > 2:
-        # Remove secondary non-action middle elements before touching header/actions.
         removed = False
         elements = card["elements"]
         for idx in range(len(elements) - 2, 0, -1):
@@ -522,6 +542,20 @@ def _enforce_card_byte_limit(
                 break
         if not removed:
             break
+    if _card_byte_len(card) > max_bytes:
+        for elem in card.get("elements", []):
+            if elem.get("tag") == "note":
+                for part in elem.get("elements", []):
+                    if isinstance(part, dict) and isinstance(part.get("content"), str):
+                        part["content"] = _clip(part["content"], 48)
+        header = card.get("header")
+        if isinstance(header, dict):
+            for field_name in ("title", "subtitle"):
+                obj = header.get(field_name)
+                if isinstance(obj, dict) and isinstance(obj.get("content"), str):
+                    obj["content"] = _clip(obj["content"], 32)
+    if _card_byte_len(card) > max_bytes:
+        raise ValueError(f"proactive card exceeds {max_bytes} UTF-8 bytes after truncation")
     return card
 
 
@@ -545,13 +579,14 @@ def _format_ref_list(refs: Any, *, max_items: int = 3) -> list[str]:
 def build_proactive_card(
     finding: Mapping[str, Any] | Any,
     *,
+    action_tokens: Mapping[str, str] | None = None,
     action_ids: Mapping[str, str] | None = None,
-    action_id: str = "",
     card_version: int = PROACTIVE_CARD_VERSION,
 ) -> dict[str, Any]:
     """Build an initial Feishu JSON 1.0 proactive advisor card."""
     view = _normalize_finding(finding)
-    summary = sanitize_proactive_text(view.summary)
+    resolved_tokens = action_tokens if action_tokens is not None else action_ids
+    summary = view.summary
     elements: list[dict[str, Any]] = []
     trimmable_div: dict[str, Any] | None = None
 
@@ -559,9 +594,8 @@ def build_proactive_card(
         lead = "**上午这件事停在这里**"
         body = f"{lead}\n{safe_brief_markdown(_clip(summary, 280))}" if summary else lead
         elements.append(_rich_text(body))
-        draft_preview = sanitize_proactive_text(view.draft_markdown, preserve_markdown=True)
-        if draft_preview:
-            preview_lines = draft_preview.splitlines()[:4]
+        if view.draft_markdown:
+            preview_lines = view.draft_markdown.splitlines()[:4]
             clipped = _clip("\n".join(preview_lines), 260)
             trimmable_div = _rich_text(f"**草稿预览**\n{clipped}")
             elements.append(trimmable_div)
@@ -579,17 +613,13 @@ def build_proactive_card(
 
     elements.append({"tag": "hr"})
     elements.append(_note(_build_footnote_line(view)))
-    elements.append(
-        {
-            "tag": "action",
-            "actions": _initial_buttons(
-                view,
-                action_ids=action_ids,
-                action_id=action_id,
-                card_version=card_version,
-            ),
-        }
+    buttons = _initial_buttons(
+        view,
+        action_tokens=resolved_tokens,
+        card_version=card_version,
     )
+    if buttons:
+        elements.append({"tag": "action", "actions": buttons})
 
     card: dict[str, Any] = {
         "config": _card_config(),
@@ -603,25 +633,24 @@ def build_proactive_action_result_card(
     finding: Mapping[str, Any] | Any,
     *,
     action: str,
+    action_tokens: Mapping[str, str] | None = None,
     action_ids: Mapping[str, str] | None = None,
-    action_id: str = "",
     card_version: int = PROACTIVE_CARD_VERSION,
 ) -> dict[str, Any]:
     """Build the in-place updated Feishu card after a user clicks a proactive button."""
     if action not in PROACTIVE_CARD_ACTIONS:
         raise ValueError(f"unsupported proactive action: {action!r}")
     view = _normalize_finding(finding)
-    clean_title = _clip(sanitize_proactive_text(view.title) or "该提醒", 80)
+    resolved_tokens = action_tokens if action_tokens is not None else action_ids
+    clean_title = _clip(view.title or "该提醒", 80)
     source = view.source_name or "该业务源"
     footnote = _note(_build_footnote_line(view))
 
     if action == PROACTIVE_ACTION_EXPAND:
         elements: list[dict[str, Any]] = []
-        summary = sanitize_proactive_text(view.summary)
-        if summary:
-            elements.append(_rich_text(safe_brief_markdown(_clip(summary, 400))))
-        draft = sanitize_proactive_text(view.draft_markdown, preserve_markdown=True)
-        draft_div = _rich_text(draft or "暂无补充草稿详情。")
+        if view.summary:
+            elements.append(_rich_text(safe_brief_markdown(_clip(view.summary, 400))))
+        draft_div = _rich_text(view.draft_markdown or "暂无补充草稿详情。")
         elements.append(draft_div)
 
         source_refs = _format_ref_list(view.evidence_meta.get("source_refs"))
@@ -640,17 +669,13 @@ def build_proactive_action_result_card(
 
         elements.append({"tag": "hr"})
         elements.append(footnote)
-        elements.append(
-            {
-                "tag": "action",
-                "actions": _expanded_buttons(
-                    view,
-                    action_ids=action_ids,
-                    action_id=action_id,
-                    card_version=card_version,
-                ),
-            }
+        buttons = _expanded_buttons(
+            view,
+            action_tokens=resolved_tokens,
+            card_version=card_version,
         )
+        if buttons:
+            elements.append({"tag": "action", "actions": buttons})
         card: dict[str, Any] = {
             "config": _card_config(),
             "header": _header_for_finding(view),
@@ -714,8 +739,8 @@ def build_brief_proactive_elements(
         if not isinstance(item, Mapping) and not hasattr(item, "title"):
             continue
         view = _normalize_finding(item)
-        title = sanitize_proactive_text(view.title)
-        summary = sanitize_proactive_text(view.summary)
+        title = view.title
+        summary = view.summary
         if not title and not summary:
             continue
         valid_count += 1

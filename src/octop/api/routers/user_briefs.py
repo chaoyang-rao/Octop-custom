@@ -501,22 +501,18 @@ def _serialize_proactive_record(item: Any) -> dict[str, Any]:
     return {k: v for k, v in vars(item).items() if not k.startswith("_")}
 
 
-async def _invoke_repo_method(
-    repo: Any, method_names: tuple[str, ...], **kwargs: Any
-) -> tuple[bool, Any]:
-    for name in method_names:
-        fn = getattr(repo, name, None)
-        if not callable(fn):
-            continue
-        sig = inspect.signature(fn)
-        params = sig.parameters
-        accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-        call_kwargs = kwargs if accepts_varkw else {k: v for k, v in kwargs.items() if k in params}
-        res = fn(**call_kwargs)
-        if inspect.isawaitable(res):
-            res = await res
-        return True, res
-    return False, None
+def _owned_proactive_record(item: Any, *, user_id: int) -> dict[str, Any] | None:
+    """Serialize a proactive record and fail-close if ownership is missing or mismatched."""
+    rec = _serialize_proactive_record(item)
+    owner = rec.get("user_id")
+    if owner is None or isinstance(owner, bool):
+        return None
+    try:
+        if int(owner) != user_id:
+            return None
+    except (TypeError, ValueError):
+        return None
+    return rec
 
 
 @router.get(
@@ -533,23 +529,17 @@ async def list_proactive_findings(
     if status is not None and status not in VALID_PROACTIVE_FINDING_STATUSES:
         raise HTTPException(status_code=400, detail=f"invalid status: {status!r}")
     repo = _proactive_repo_for(server)
-    if repo is None:
+    list_findings = getattr(repo, "list_findings", None) if repo is not None else None
+    if not callable(list_findings):
         return {"user_id": uid, "available": False, "items": []}
-    found, raw_items = await _invoke_repo_method(
-        repo,
-        ("list_findings", "list_user_findings"),
-        user_id=uid,
-        status=status,
-        limit=limit,
-    )
-    if not found or not raw_items:
-        return {"user_id": uid, "available": found, "items": []}
+    raw_items = list_findings(user_id=uid, status=status, limit=limit)
+    if inspect.isawaitable(raw_items):
+        raw_items = await raw_items
     items: list[dict[str, Any]] = []
-    for raw in raw_items:
-        rec = _serialize_proactive_record(raw)
-        if "user_id" in rec and rec["user_id"] is not None and int(rec["user_id"]) != uid:
-            continue
-        items.append(rec)
+    for raw in raw_items or ():
+        rec = _owned_proactive_record(raw, user_id=uid)
+        if rec is not None:
+            items.append(rec)
     return {"user_id": uid, "available": True, "items": items[:limit]}
 
 
@@ -564,22 +554,19 @@ async def list_proactive_rules(
 ) -> dict[str, Any]:
     uid = int(user.id)
     repo = _proactive_repo_for(server)
-    if repo is None:
+    list_rules = getattr(repo, "list_rules", None) if repo is not None else None
+    if not callable(list_rules) and repo is not None:
+        list_rules = getattr(repo, "list_mute_rules", None)
+    if not callable(list_rules):
         return {"user_id": uid, "available": False, "items": []}
-    found, raw_items = await _invoke_repo_method(
-        repo,
-        ("list_rules", "list_mute_rules"),
-        user_id=uid,
-        active_only=active_only,
-    )
-    if not found or not raw_items:
-        return {"user_id": uid, "available": found, "items": []}
+    raw_items = list_rules(user_id=uid, active_only=active_only)
+    if inspect.isawaitable(raw_items):
+        raw_items = await raw_items
     items: list[dict[str, Any]] = []
-    for raw in raw_items:
-        rec = _serialize_proactive_record(raw)
-        if "user_id" in rec and rec["user_id"] is not None and int(rec["user_id"]) != uid:
-            continue
-        items.append(rec)
+    for raw in raw_items or ():
+        rec = _owned_proactive_record(raw, user_id=uid)
+        if rec is not None:
+            items.append(rec)
     return {"user_id": uid, "available": True, "items": items}
 
 
@@ -594,16 +581,14 @@ async def delete_proactive_rule(
 ) -> dict[str, Any]:
     uid = int(user.id)
     repo = _proactive_repo_for(server)
-    if repo is None:
+    delete_rule = getattr(repo, "delete_rule", None) if repo is not None else None
+    if not callable(delete_rule) and repo is not None:
+        delete_rule = getattr(repo, "delete_mute_rule", None)
+    if not callable(delete_rule):
         raise HTTPException(status_code=503, detail="proactive advisor service unavailable")
-    found, deleted = await _invoke_repo_method(
-        repo,
-        ("delete_rule", "restore_rule", "delete_mute_rule"),
-        user_id=uid,
-        rule_id=rule_id,
-    )
-    if not found:
-        raise HTTPException(status_code=503, detail="proactive advisor service unavailable")
+    deleted = delete_rule(user_id=uid, rule_id=rule_id)
+    if inspect.isawaitable(deleted):
+        deleted = await deleted
     if not deleted:
         raise OctopError(ErrorCode.NOT_FOUND, "proactive rule not found")
     return {"restored": True, "deleted": True, "rule_id": rule_id, "user_id": uid}
