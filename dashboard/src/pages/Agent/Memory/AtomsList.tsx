@@ -34,9 +34,13 @@ import { confirmDeprecateAtom } from "./shared/deprecateAtom";
 import { confirmEditAtom } from "./shared/editAtom";
 import {
   formatMemoryRelativeTime,
+  memoryFactTypeLabel,
   memoryKindLabel,
+  memoryStalenessMeta,
 } from "./shared/memoryLabels";
 import CreateAtomModal from "./shared/createAtom";
+import { useServerTimezone } from "../../../hooks/useServerTimezone";
+import { formatServerIsoDateTime } from "../../../utils/formatMessageTime";
 
 const PAGE_SIZE = 20;
 
@@ -46,6 +50,7 @@ interface Props {
 
 export default function AtomsList({ agentId }: Props) {
   const { t } = useTranslation();
+  const timeZone = useServerTimezone();
   // Type filter: map backend enum values to user-facing labels.
   const KIND_OPTIONS: { value: AtomKind | ""; label: string }[] = [
     { value: "", label: t("memory.raw.typeAll", "全部类型") },
@@ -186,152 +191,183 @@ export default function AtomsList({ agentId }: Props) {
         onCloseDrawer={() => setSelected(null)}
         drawerTitle={t("memory.atomDetail", "记忆详情")}
         drawerWidth={560}
-        renderItem={(a) => (
-          <div
-            style={{
-              position: "relative",
-              paddingRight: isAtomDeprecated(a) ? 0 : 56,
-            }}
-            onMouseEnter={() => setHoveredId(a.id)}
-            onMouseLeave={() => setHoveredId(null)}
-          >
-            <Space size={4}>
-              <ImportanceStars importance={a.importance} />
-              {isAtomDeprecated(a) ? (
-                <Tag color="red">{t("memory.detail.forgotten", "已忘记")}</Tag>
-              ) : null}
-            </Space>
-            <div style={{ marginTop: 4, fontSize: 13 }}>{a.assertion}</div>
-            <div style={{ marginTop: 2, fontSize: 12, color: "#8c8c8c" }}>
-              {formatMemoryRelativeTime(a.created_at, t)}
-              {a.kind ? ` · ${memoryKindLabel(a.kind, t)}` : ""}
-            </div>
-            {!isAtomDeprecated(a) && hoveredId === a.id ? (
-              <span
-                style={{
-                  position: "absolute",
-                  right: 0,
-                  top: "50%",
-                  transform: "translateY(-50%)",
-                  display: "inline-flex",
-                  gap: 4,
-                }}
-              >
-                <Tooltip title={t("memory.edit.tooltip", "编辑这条记忆")}>
-                  <span
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleEdit(a);
-                    }}
-                    style={{
-                      color: "#1677ff",
-                      cursor: "pointer",
-                      padding: "2px 4px",
-                      borderRadius: 4,
-                      lineHeight: 1,
-                    }}
-                  >
-                    <Pencil size={14} />
-                  </span>
-                </Tooltip>
-                <Tooltip
-                  title={t("memory.tree.deprecateTooltip", "弃用这条记忆")}
-                >
-                  <span
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDeprecate(a);
-                    }}
-                    style={{
-                      color: "#ff4d4f",
-                      cursor: "pointer",
-                      padding: "2px 4px",
-                      borderRadius: 4,
-                      lineHeight: 1,
-                    }}
-                  >
-                    <Trash2 size={14} />
-                  </span>
-                </Tooltip>
-              </span>
-            ) : null}
-          </div>
-        )}
-        renderDrawer={(atom) => (
-          <div>
-            <Space size={8} wrap style={{ marginBottom: 12 }}>
-              {atom.kind ? <Tag>{memoryKindLabel(atom.kind, t)}</Tag> : null}
-              <ImportanceStars importance={atom.importance} />
-              <Tag color={isAtomDeprecated(atom) ? "red" : "green"}>
-                {isAtomDeprecated(atom)
-                  ? t("memory.detail.forgotten", "已忘记")
-                  : t("memory.detail.active", "在用")}
-              </Tag>
-            </Space>
-
-            <LineageStrip agentId={agentId} atom={atom} />
-
-            <Typography.Title level={5}>
-              {t("memory.create.assertion", "记忆内容")}
-            </Typography.Title>
-            <Typography.Paragraph>{atom.assertion}</Typography.Paragraph>
-
-            <Typography.Title level={5}>
-              {t("memory.detail.evidence", "原话依据")}
-            </Typography.Title>
-            <Typography.Paragraph type="secondary">
-              {atom.verbatim_quote}
-            </Typography.Paragraph>
-
-            <Typography.Title level={5}>
-              {t("memory.detail.confidence", "可信度")}
-            </Typography.Title>
-            <ConfidenceBar confidence={atom.confidence} />
-
-            {(atom.search_terms ?? []).length > 0 ? (
-              <>
-                <Typography.Title level={5} style={{ marginTop: 12 }}>
-                  {t("memory.detail.keywords", "关联关键词")}
-                </Typography.Title>
-                <Space size={4} wrap>
-                  {(atom.search_terms ?? []).map((s) => (
-                    <Tag key={s}>{s}</Tag>
-                  ))}
-                </Space>
-              </>
-            ) : null}
-
-            <Typography.Paragraph
-              type="secondary"
-              style={{ fontSize: 12, marginTop: 16 }}
+        renderItem={(a) => {
+          const staleness =
+            a.staleness_status ?? (isAtomDeprecated(a) ? "expired" : "valid");
+          const stalenessMeta = memoryStalenessMeta(staleness, t);
+          const verifiedIso = a.last_verified_at || a.created_at;
+          return (
+            <div
+              style={{
+                position: "relative",
+                paddingRight: isAtomDeprecated(a) ? 0 : 56,
+              }}
+              onMouseEnter={() => setHoveredId(a.id)}
+              onMouseLeave={() => setHoveredId(null)}
             >
-              {t("memory.detail.recordedAt", "首次记录于 {{time}}", {
-                time: formatMemoryRelativeTime(atom.created_at, t),
-              })}
-              {atom.occurred_at
-                ? t("memory.detail.occurredAt", " · 发生于 {{time}}", {
-                    time: formatMemoryRelativeTime(atom.occurred_at, t),
-                  })
-                : ""}
-            </Typography.Paragraph>
+              <Space size={4} wrap>
+                <ImportanceStars importance={a.importance} />
+                <Tag color="blue" style={{ margin: 0 }}>
+                  {memoryFactTypeLabel(a.fact_type, t)}
+                </Tag>
+                <Tag color={stalenessMeta.color} style={{ margin: 0 }}>
+                  {stalenessMeta.label}
+                </Tag>
+                {isAtomDeprecated(a) ? (
+                  <Tag color="red">
+                    {t("memory.detail.forgotten", "已忘记")}
+                  </Tag>
+                ) : null}
+              </Space>
+              <div style={{ marginTop: 4, fontSize: 13 }}>{a.assertion}</div>
+              <div style={{ marginTop: 2, fontSize: 12, color: "#8c8c8c" }}>
+                {formatMemoryRelativeTime(a.created_at, t)}
+                {a.kind ? ` · ${memoryKindLabel(a.kind, t)}` : ""}
+                {` · ${t(
+                  "scopedMemory.columns.lastVerifiedAt",
+                  "最后核验日",
+                )}：${formatServerIsoDateTime(verifiedIso, timeZone)}`}
+              </div>
+              {!isAtomDeprecated(a) && hoveredId === a.id ? (
+                <span
+                  style={{
+                    position: "absolute",
+                    right: 0,
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    display: "inline-flex",
+                    gap: 4,
+                  }}
+                >
+                  <Tooltip title={t("memory.edit.tooltip", "编辑这条记忆")}>
+                    <span
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleEdit(a);
+                      }}
+                      style={{
+                        color: "#1677ff",
+                        cursor: "pointer",
+                        padding: "2px 4px",
+                        borderRadius: 4,
+                        lineHeight: 1,
+                      }}
+                    >
+                      <Pencil size={14} />
+                    </span>
+                  </Tooltip>
+                  <Tooltip
+                    title={t("memory.tree.deprecateTooltip", "弃用这条记忆")}
+                  >
+                    <span
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeprecate(a);
+                      }}
+                      style={{
+                        color: "#ff4d4f",
+                        cursor: "pointer",
+                        padding: "2px 4px",
+                        borderRadius: 4,
+                        lineHeight: 1,
+                      }}
+                    >
+                      <Trash2 size={14} />
+                    </span>
+                  </Tooltip>
+                </span>
+              ) : null}
+            </div>
+          );
+        }}
+        renderDrawer={(atom) => {
+          const staleness =
+            atom.staleness_status ??
+            (isAtomDeprecated(atom) ? "expired" : "valid");
+          const stalenessMeta = memoryStalenessMeta(staleness, t);
+          const verifiedIso = atom.last_verified_at || atom.created_at;
+          return (
+            <div>
+              <Space size={8} wrap style={{ marginBottom: 12 }}>
+                {atom.kind ? <Tag>{memoryKindLabel(atom.kind, t)}</Tag> : null}
+                <Tag color="blue">{memoryFactTypeLabel(atom.fact_type, t)}</Tag>
+                <Tag color={stalenessMeta.color}>{stalenessMeta.label}</Tag>
+                <ImportanceStars importance={atom.importance} />
+                <Tag color={isAtomDeprecated(atom) ? "red" : "green"}>
+                  {isAtomDeprecated(atom)
+                    ? t("memory.detail.forgotten", "已忘记")
+                    : t("memory.detail.active", "在用")}
+                </Tag>
+              </Space>
 
-            {!isAtomDeprecated(atom) ? (
-              <>
-                <Typography.Title level={5} style={{ marginTop: 12 }}>
-                  {t("memory.tree.actions", "操作")}
-                </Typography.Title>
-                <Space>
-                  <Button onClick={() => handleEdit(atom)}>
-                    {t("memory.edit.action", "编辑这条记忆")}
-                  </Button>
-                  <Button danger onClick={() => handleDeprecate(atom)}>
-                    {t("memory.tree.deprecate", "弃用这条记忆")}
-                  </Button>
-                </Space>
-              </>
-            ) : null}
-          </div>
-        )}
+              <LineageStrip agentId={agentId} atom={atom} />
+
+              <Typography.Title level={5}>
+                {t("memory.create.assertion", "记忆内容")}
+              </Typography.Title>
+              <Typography.Paragraph>{atom.assertion}</Typography.Paragraph>
+
+              <Typography.Title level={5}>
+                {t("memory.detail.evidence", "原话依据")}
+              </Typography.Title>
+              <Typography.Paragraph type="secondary">
+                {atom.verbatim_quote}
+              </Typography.Paragraph>
+
+              <Typography.Title level={5}>
+                {t("memory.detail.confidence", "可信度")}
+              </Typography.Title>
+              <ConfidenceBar confidence={atom.confidence} />
+
+              {(atom.search_terms ?? []).length > 0 ? (
+                <>
+                  <Typography.Title level={5} style={{ marginTop: 12 }}>
+                    {t("memory.detail.keywords", "关联关键词")}
+                  </Typography.Title>
+                  <Space size={4} wrap>
+                    {(atom.search_terms ?? []).map((s) => (
+                      <Tag key={s}>{s}</Tag>
+                    ))}
+                  </Space>
+                </>
+              ) : null}
+
+              <Typography.Paragraph
+                type="secondary"
+                style={{ fontSize: 12, marginTop: 16 }}
+              >
+                {t("memory.detail.recordedAt", "首次记录于 {{time}}", {
+                  time: formatMemoryRelativeTime(atom.created_at, t),
+                })}
+                {` · ${t(
+                  "scopedMemory.columns.lastVerifiedAt",
+                  "最后核验日",
+                )}：${formatServerIsoDateTime(verifiedIso, timeZone)}`}
+                {atom.occurred_at
+                  ? t("memory.detail.occurredAt", " · 发生于 {{time}}", {
+                      time: formatMemoryRelativeTime(atom.occurred_at, t),
+                    })
+                  : ""}
+              </Typography.Paragraph>
+
+              {!isAtomDeprecated(atom) ? (
+                <>
+                  <Typography.Title level={5} style={{ marginTop: 12 }}>
+                    {t("memory.tree.actions", "操作")}
+                  </Typography.Title>
+                  <Space>
+                    <Button onClick={() => handleEdit(atom)}>
+                      {t("memory.edit.action", "编辑这条记忆")}
+                    </Button>
+                    <Button danger onClick={() => handleDeprecate(atom)}>
+                      {t("memory.tree.deprecate", "弃用这条记忆")}
+                    </Button>
+                  </Space>
+                </>
+              ) : null}
+            </div>
+          );
+        }}
       />
       <CreateAtomModal
         open={createOpen}

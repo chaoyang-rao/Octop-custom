@@ -1,0 +1,524 @@
+"""Unit tests for P3-B Slice 2 deterministic evaluators (C1/C4/C5/C6/E4/E5)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from octop_memory import Memory
+
+from octop.infra.agents.memory.thread_cleanup import close_memory
+from octop.infra.proactive.loops_weekly import (
+    LoopsWeeklyInputs,
+    evaluate_c1_unlanded_meeting_actions,
+    evaluate_c4_stagnant_projects,
+    evaluate_c5_pre_meeting_memo,
+    evaluate_c6_overdue_tickets,
+    evaluate_e4_weekly_report_draft,
+    evaluate_e5_memory_health_check,
+    evaluate_loops_and_weekly,
+)
+from octop.infra.proactive.memory_guard import ProactiveMemory
+
+_SH = ZoneInfo("Asia/Shanghai")
+# 2026-12-25 is Friday; 2026-12-27 is Sunday; 2026-12-28 is Monday
+_FRIDAY_NOW = int(datetime(2026, 12, 25, 16, 0, tzinfo=_SH).timestamp())
+_SUNDAY_NOW = int(datetime(2026, 12, 27, 10, 0, tzinfo=_SH).timestamp())
+_MONDAY_NOW = int(datetime(2026, 12, 28, 9, 30, tzinfo=_SH).timestamp())
+
+
+def test_c1_detects_unlanded_meeting_actions_after_24h_and_dedups_fuzzy_tasks() -> None:
+    actions = [
+        # Unlanded > 24h, verified attendance -> MUST report
+        {
+            "action_id": "act_unlanded_1",
+            "title": "输出华东仓质退复盘根因方案",
+            "owner": "张三",
+            "meeting_title": "售后质量周例会",
+            "published_at": _MONDAY_NOW - 30 * 3600,
+            "verified_attendance": True,
+        },
+        # Synonym/fuzzy matched in existing_tasks -> MUST be cleared (销账)
+        {
+            "action_id": "act_landed_fuzzy",
+            "title": "待办：推进供应商交付时效看板上线",
+            "owner": "李四",
+            "meeting_title": "供应链复盘会",
+            "published_at": _MONDAY_NOW - 36 * 3600,
+            "verified_attendance": True,
+        },
+        # Published < 24h -> MUST NOT trigger yet
+        {
+            "action_id": "act_too_fresh",
+            "title": "整理门店巡检清单",
+            "owner": "王五",
+            "meeting_title": "晨会",
+            "published_at": _MONDAY_NOW - 10 * 3600,
+            "verified_attendance": True,
+        },
+        # Unverified attendance -> MUST skip
+        {
+            "action_id": "act_unverified",
+            "title": "未参会会议行动项",
+            "owner": "赵六",
+            "meeting_title": "别人开的会",
+            "published_at": _MONDAY_NOW - 48 * 3600,
+            "verified_attendance": False,
+        },
+    ]
+    existing_tasks = [
+        {
+            "task_id": "t_101",
+            "title": "供应商交付时效看板上线推进",
+            "owner": "李四",
+            "source_id": "promanage",
+        }
+    ]
+
+    findings = evaluate_c1_unlanded_meeting_actions(
+        101, "hub_1", actions, existing_tasks, now=_MONDAY_NOW
+    )
+    assert len(findings) == 1
+    f = findings[0]
+    assert f["scenario_code"] == "C1"
+    assert f["category"] == "loop"
+    assert f["priority"] == "P2"
+    assert "输出华东仓质退复盘根因方案" in f["draft_markdown"]
+    assert "张三" in f["draft_markdown"]
+    assert "售后质量周例会" in f["draft_markdown"]
+    assert "待确认的任务创建草稿" in f["draft_markdown"]
+    assert "不会自动创建任务" in f["draft_markdown"]
+    assert "供应商交付时效看板" not in f["draft_markdown"]
+    assert "整理门店巡检清单" not in f["draft_markdown"]
+    assert "未参会会议行动项" not in f["draft_markdown"]
+
+    # When all items are landed, return empty list
+    all_landed = evaluate_c1_unlanded_meeting_actions(
+        101,
+        "hub_1",
+        [actions[1]],
+        existing_tasks,
+        now=_MONDAY_NOW,
+    )
+    assert all_landed == []
+
+
+def test_c4_detects_stagnant_and_empty_weekly_progress_projects() -> None:
+    items = [
+        {
+            "item_id": "proj_1",
+            "source_id": "promanage",
+            "source_name": "项目管理系统",
+            "name": "退货质检自动化二期",
+            "status": "in_progress",
+            "owner": "陈工",
+            "last_updated_at": _MONDAY_NOW - 10 * 86400,
+            "last_progress": "已完成接口联调，联系人 13812345678 待验收",
+            "_time_meta": {"watermark": "2026-12-28 08:00"},
+        },
+        {
+            "item_id": "dem_2",
+            "source_id": "demand",
+            "source_name": "需求管理系统",
+            "name": "门店点检表单升级",
+            "status": "active",
+            "owner": "林同学",
+            "last_updated_at": _MONDAY_NOW - 3 * 86400,
+            "weekly_progress": "  ",
+            "_time_meta": {"watermark": "2026-12-28 08:30"},
+        },
+        # Closed project -> skip
+        {
+            "item_id": "proj_closed",
+            "source_id": "promanage",
+            "name": "已结项历史项目",
+            "status": "closed",
+            "last_updated_at": _MONDAY_NOW - 30 * 86400,
+        },
+        # Healthy active project -> skip
+        {
+            "item_id": "proj_healthy",
+            "source_id": "promanage",
+            "name": "正常推进项目",
+            "status": "in_progress",
+            "last_updated_at": _MONDAY_NOW - 2 * 86400,
+            "weekly_progress": "本周完成联调并通过冒烟测试",
+        },
+    ]
+
+    findings = evaluate_c4_stagnant_projects(101, "hub_1", items, now=_MONDAY_NOW)
+    assert len(findings) == 2
+    assert findings[0]["scenario_code"] == "C4"
+    assert findings[0]["category"] == "loop"
+    assert findings[0]["priority"] == "P1"
+    assert "退货质检自动化二期" in findings[0]["title"]
+    assert "10 天" in findings[0]["title"]
+    assert "13812345678" not in findings[0]["draft_markdown"]
+    assert "2026-12-28 08:00" in findings[0]["draft_markdown"]
+
+    assert "门店点检表单升级" in findings[1]["title"]
+    assert "本周进展为空" in findings[1]["title"]
+
+
+def test_c5_pre_meeting_memo_requires_real_context_and_caps_metrics_to_two() -> None:
+    upcoming = [
+        # 25 min away, links to historical meeting + 3 metrics -> keep top 2 valid metrics
+        {
+            "event_id": "evt_aftersales",
+            "title": "售后质量周例会",
+            "domain": "aftersales",
+            "start_at": _MONDAY_NOW + 25 * 60,
+            "status": "confirmed",
+        },
+        # 30 min away, NO linked history or metrics -> MUST NOT emit empty shell!
+        {
+            "event_id": "evt_empty",
+            "title": "临时咖啡闲聊",
+            "domain": "random_chat",
+            "start_at": _MONDAY_NOW + 30 * 60,
+            "status": "confirmed",
+        },
+        # 5 min away (outside 15-40 min window) -> skip
+        {
+            "event_id": "evt_too_soon",
+            "title": "售后质量周例会",
+            "domain": "aftersales",
+            "start_at": _MONDAY_NOW + 5 * 60,
+            "status": "confirmed",
+        },
+    ]
+    history = [
+        {
+            "title": "售后质量周例会",
+            "domain": "aftersales",
+            "verified_attendance": True,
+            "ended_at": _MONDAY_NOW - 7 * 86400,
+            "conclusions": ["华东仓返修率目标压降至 0.8% 以下"],
+            "open_action_items": ["确认电池件供应商复检方案"],
+        }
+    ]
+    metrics = [
+        # Valid metric 1
+        {
+            "domain": "aftersales",
+            "metric_name": "返修率",
+            "value": 0.92,
+            "unit": "%",
+            "source_name": "售后质量看板",
+            "_time_meta": {"watermark": "2026-12-28 08:00"},
+        },
+        # Missing value -> MUST NOT fabricate, skip!
+        {
+            "domain": "aftersales",
+            "metric_name": "缺数指标",
+            "value": None,
+            "unit": "%",
+            "source_name": "售后质量看板",
+            "_time_meta": {"watermark": "2026-12-28 08:00"},
+        },
+        # Valid metric 2
+        {
+            "domain": "aftersales",
+            "metric_name": "质退时长",
+            "value": 2.4,
+            "unit": "天",
+            "source_name": "售后质量看板",
+            "_time_meta": {"watermark": "2026-12-28 08:00"},
+        },
+        # Valid metric 3 -> capped at <= 2
+        {
+            "domain": "aftersales",
+            "metric_name": "超额第三项指标",
+            "value": 99,
+            "unit": "单",
+            "source_name": "售后质量看板",
+            "_time_meta": {"watermark": "2026-12-28 08:00"},
+        },
+    ]
+
+    findings = evaluate_c5_pre_meeting_memo(
+        101, "hub_1", upcoming, history, metrics, now=_MONDAY_NOW
+    )
+    assert len(findings) == 1
+    f = findings[0]
+    assert f["scenario_code"] == "C5"
+    assert f["category"] == "loop"
+    assert f["priority"] == "P2"
+    assert "华东仓返修率目标压降至 0.8% 以下" in f["draft_markdown"]
+    assert "确认电池件供应商复检方案" in f["draft_markdown"]
+    assert "返修率" in f["draft_markdown"] and "0.92%" in f["draft_markdown"]
+    assert "质退时长" in f["draft_markdown"] and "2.4天" in f["draft_markdown"]
+    assert "缺数指标" not in f["draft_markdown"]
+    assert "超额第三项指标" not in f["draft_markdown"]
+    assert "临时咖啡闲聊" not in f["title"]
+
+
+def test_c6_overdue_tickets_summarizes_total_max_age_and_top3() -> None:
+    tickets = [
+        {
+            "ticket_id": f"dj_{i}",
+            "source_id": "dianjian",
+            "source_name": "门店点检",
+            "title": f"门店陈列整改工单 #{i}",
+            "status": "open",
+            "owner": f"店长{i}",
+            "store_name": f"上海{i}店",
+            "due_at": _MONDAY_NOW - (i * 2) * 86400,
+            "_time_meta": {"watermark": "2026-12-28 07:30"},
+        }
+        for i in range(1, 5)
+    ]
+    # Add a closed ticket and a non-overdue ticket -> ignored
+    tickets.append(
+        {
+            "ticket_id": "dj_closed",
+            "source_id": "dianjian",
+            "title": "已闭环工单",
+            "status": "closed",
+            "due_at": _MONDAY_NOW - 20 * 86400,
+        }
+    )
+    tickets.append(
+        {
+            "ticket_id": "dj_future",
+            "source_id": "dianjian",
+            "title": "未到期工单",
+            "status": "open",
+            "due_at": _MONDAY_NOW + 3 * 86400,
+        }
+    )
+
+    findings = evaluate_c6_overdue_tickets(101, "hub_1", tickets, now=_MONDAY_NOW)
+    assert len(findings) == 1
+    f = findings[0]
+    assert f["scenario_code"] == "C6"
+    assert f["category"] == "loop"
+    assert f["priority"] == "P1"
+    assert "4 条" in f["draft_markdown"]
+    assert "8 天" in f["draft_markdown"]
+    assert "门店陈列整改工单 #4" in f["draft_markdown"]
+    assert "门店陈列整改工单 #3" in f["draft_markdown"]
+    assert "门店陈列整改工单 #2" in f["draft_markdown"]
+    assert "门店陈列整改工单 #1" not in f["draft_markdown"]
+    assert "已闭环工单" not in f["draft_markdown"]
+
+
+def test_e4_friday_weekly_report_attributes_every_number_and_blocks_private_raw() -> None:
+    meetings = [
+        {
+            "title": "售后质量评审",
+            "verified_attendance": True,
+            "ended_at": _FRIDAY_NOW - 2 * 86400,
+            "conclusions": ["完成华东仓复检流程优化，退货率下降 0.3pp"],
+            "open_action_items": ["下周三复核华南仓试点数据"],
+        },
+        {
+            "title": "私聊敏感记录",
+            "origin": "feishu_private_raw",
+            "ended_at": _FRIDAY_NOW - 3600,
+            "conclusions": ["私聊原文绝不能进入周报 999"],
+        },
+    ]
+    tasks = [
+        {
+            "title": "完成自动化点检规则上线",
+            "status": "completed",
+            "source_name": "项目管理",
+            "completed_at": _FRIDAY_NOW - 86400,
+        }
+    ]
+    weekly_findings = [
+        {
+            "summary": "返修率 0.9%，环比下降 0.2pp",
+            "source_name": "售后质量",
+            "_time_meta": {"watermark": "2026-12-24 23:00"},
+            "created_at": _FRIDAY_NOW - 86400,
+        },
+        # Numeric finding WITHOUT source_name -> MUST be skipped (no unattributed numbers)
+        {
+            "summary": "无出处数字 88.8%",
+            "source_name": "",
+            "created_at": _FRIDAY_NOW - 3600,
+        },
+    ]
+
+    # Non-Friday without force -> returns []
+    assert (
+        evaluate_e4_weekly_report_draft(
+            101,
+            "hub_1",
+            historical_meetings=meetings,
+            tasks=tasks,
+            weekly_findings=weekly_findings,
+            now=_MONDAY_NOW,
+        )
+        == []
+    )
+
+    # Friday with valid material -> returns copy-ready 3-part draft
+    findings = evaluate_e4_weekly_report_draft(
+        101,
+        "hub_1",
+        historical_meetings=meetings,
+        tasks=tasks,
+        weekly_findings=weekly_findings,
+        now=_FRIDAY_NOW,
+    )
+    assert len(findings) == 1
+    f = findings[0]
+    assert f["scenario_code"] == "E4"
+    assert f["category"] == "efficiency"
+    assert f["priority"] == "P3"
+    draft = f["draft_markdown"]
+    assert "一、本周重点推进" in draft
+    assert "二、关键数据与风险处理" in draft
+    assert "三、下周重点计划" in draft
+    assert "（来源：售后质量 12-24）" in draft
+    assert "私聊原文绝不能进入周报" not in draft
+    assert "无出处数字 88.8%" not in draft
+
+    # Friday with NO valid material -> returns [] (never forces an empty report)
+    assert evaluate_e4_weekly_report_draft(101, "hub_1", now=_FRIDAY_NOW) == []
+
+
+def test_e5_sunday_memory_health_check_uses_memory_guard_and_skips_when_clean(
+    tmp_path: Path,
+) -> None:
+    memory = Memory(
+        namespace="test-e5-guard",
+        backend_config={"db_path": str(tmp_path / "memory.sqlite")},
+    )
+    try:
+        guard = ProactiveMemory(memory)
+        # Clean memory -> no E5 card even on Sunday
+        guard.capture(
+            fact_type="preference",
+            domain="售后",
+            text="周报优先按区域拆分",
+            source_session_id="sess_1",
+            origin="confirmed_summary",
+            now=_SUNDAY_NOW - 2 * 86400,
+        )
+        assert (
+            evaluate_e5_memory_health_check(101, "hub_1", memory_guard=guard, now=_SUNDAY_NOW) == []
+        )
+
+        # Add an expired business_snapshot and an unverified (>7d) in_progress memory
+        snap = guard.capture(
+            fact_type="business_snapshot",
+            domain="售后",
+            text="华东仓结案量 128 单",
+            source_session_id="sess_2",
+            origin="verified_business_summary",
+            now=_SUNDAY_NOW - 2 * 86400,
+        )
+        stale_item = guard.capture(
+            fact_type="in_progress",
+            domain="售后",
+            text="华南仓质检流程切换方案待确认",
+            source_session_id="sess_3",
+            origin="confirmed_summary",
+            now=_SUNDAY_NOW - 10 * 86400,
+        )
+        assert snap is not None and stale_item is not None
+
+        # Non-Sunday without recall_hit_stale -> silent
+        assert (
+            evaluate_e5_memory_health_check(101, "hub_1", memory_guard=guard, now=_MONDAY_NOW) == []
+        )
+
+        # Sunday -> emits E5 with both items & panel_url
+        findings = evaluate_e5_memory_health_check(
+            101,
+            "hub_1",
+            memory_guard=guard,
+            panel_url="https://octop.internal/memory",
+            now=_SUNDAY_NOW,
+        )
+        assert len(findings) == 1
+        f = findings[0]
+        assert f["scenario_code"] == "E5"
+        assert f["category"] == "efficiency"
+        assert f["priority"] == "P3"
+        assert "业务快照" in f["draft_markdown"]
+        assert "进行中事项" in f["draft_markdown"]
+        assert "华东仓结案量 128 单" in f["draft_markdown"]
+        assert "华南仓质检流程切换方案待确认" in f["draft_markdown"]
+        meta = dict(f["evidence_meta"])
+        assert meta.get("panel_url") == "https://octop.internal/memory"
+        assert len(meta.get("memory_items", [])) == 2
+
+        # Non-Sunday WITH recall_hit_stale=True -> also emits E5
+        hit_findings = evaluate_e5_memory_health_check(
+            101,
+            "hub_1",
+            memory_guard=guard,
+            recall_hit_stale=True,
+            now=_MONDAY_NOW,
+        )
+        assert len(hit_findings) == 1
+        assert hit_findings[0]["scenario_code"] == "E5"
+    finally:
+        close_memory(memory)
+
+
+def test_unified_evaluate_loops_and_weekly_sorts_by_priority_and_scenario() -> None:
+    friday_ts = int((datetime(2026, 12, 25, 16, 0, tzinfo=_SH)).timestamp())
+    inputs = LoopsWeeklyInputs(
+        meeting_action_items=[
+            {
+                "action_id": "a1",
+                "title": "梳理大促售后预案",
+                "owner": "张三",
+                "meeting_title": "复盘会",
+                "published_at": friday_ts - 48 * 3600,
+                "verified_attendance": True,
+            }
+        ],
+        projects_and_demands=[
+            {
+                "item_id": "p1",
+                "source_id": "promanage",
+                "name": "质检自动化",
+                "status": "in_progress",
+                "owner": "李四",
+                "last_updated_at": friday_ts - 9 * 86400,
+            }
+        ],
+        overdue_tickets=[
+            {
+                "ticket_id": "t1",
+                "source_id": "weekly-dashboard",
+                "title": "门店冷链异常整改",
+                "status": "open",
+                "due_at": friday_ts - 5 * 86400,
+            }
+        ],
+        historical_meetings=[
+            {
+                "title": "售后周会",
+                "verified_attendance": True,
+                "ended_at": friday_ts - 86400,
+                "conclusions": ["明确质退标准"],
+            }
+        ],
+        stale_memories=[
+            {
+                "memory_id": "m1",
+                "fact_type": "in_progress",
+                "text": "旧项目状态待核实",
+                "written_at": int(
+                    (datetime(2026, 12, 10, tzinfo=_SH) + timedelta(hours=9)).timestamp()
+                ),
+                "last_verified_at": int(
+                    (datetime(2026, 12, 10, tzinfo=_SH) + timedelta(hours=9)).timestamp()
+                ),
+                "state": "needs_verification",
+            }
+        ],
+        recall_hit_stale=True,
+    )
+    findings = evaluate_loops_and_weekly(101, "hub_1", inputs, now=friday_ts)
+    codes = [f["scenario_code"] for f in findings]
+    assert codes == ["C4", "C6", "C1", "E4", "E5"]

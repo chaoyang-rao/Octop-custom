@@ -45,6 +45,7 @@ from octop.api.common.agent import assert_agent_owner, require_agent_owner_row
 from octop.api.common.memory_client import call_memory_rpc
 from octop.api.deps import current_user, get_server, require_permission
 from octop.infra.agents.manager import memory_extract_supported_options
+from octop.infra.agents.memory.scoped_dashboard import enrich_memory_staleness
 from octop.infra.errors import ErrorCode, OctopError
 
 logger = logging.getLogger(__name__)
@@ -322,7 +323,7 @@ async def list_atoms(
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
-    return cast(
+    result = cast(
         dict[str, Any],
         call_memory_rpc(
             agent_id=agent_id,
@@ -333,6 +334,12 @@ async def list_atoms(
             server=server,
         ),
     )
+    items = result.get("items")
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict):
+                enrich_memory_staleness(item)
+    return result
 
 
 @router.post("/agents/{agent_id}/memory/raw_events/list")

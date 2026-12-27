@@ -3,9 +3,141 @@
 from __future__ import annotations
 
 import json
-from typing import Any, cast
+import time
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import Any, Literal, cast
+from zoneinfo import ZoneInfo
 
 from octop.infra.errors import ErrorCode, OctopError
+
+MemoryFactType = Literal["preference", "in_progress", "closed", "business_snapshot"]
+MemoryStalenessStatus = Literal["valid", "needs_verification", "expired"]
+
+_VALID_FACT_TYPES = frozenset({"preference", "in_progress", "closed", "business_snapshot"})
+_STALE_VERIFY_SECONDS = 7 * 86400
+_SNAPSHOT_EXPIRE_SECONDS = 86400
+
+
+def _parse_iso_or_ts(value: Any, zone: ZoneInfo) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return int(value) if value > 0 else None
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(raw)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=zone)
+        return int(parsed.timestamp())
+    return None
+
+
+def _infer_fact_type(
+    atom: Mapping[str, Any], proactive_meta: Mapping[str, Any] | None
+) -> MemoryFactType:
+    if proactive_meta:
+        raw_type = str(proactive_meta.get("fact_type") or "").strip().casefold()
+        if raw_type in _VALID_FACT_TYPES:
+            return cast(MemoryFactType, raw_type)
+    existing = str(atom.get("fact_type") or "").strip().casefold()
+    if existing in _VALID_FACT_TYPES:
+        return cast(MemoryFactType, existing)
+    kind = str(atom.get("kind") or "").strip().casefold()
+    if kind == "preference":
+        return "preference"
+    return "in_progress"
+
+
+def enrich_memory_staleness(
+    atom: dict[str, Any],
+    *,
+    proactive_meta: Mapping[str, Any] | None = None,
+    now: int | None = None,
+    timezone: str = "Asia/Shanghai",
+) -> dict[str, Any]:
+    """Attach G10 fact_type, last_verified_at, and staleness_status using memory_guard rules."""
+    zone = ZoneInfo(timezone)
+    current = int(time.time()) if now is None else now
+    fact_type = _infer_fact_type(atom, proactive_meta)
+
+    verified_ts: int | None = None
+    verified_iso: str | None = None
+    if proactive_meta:
+        meta_verified = _parse_iso_or_ts(proactive_meta.get("last_verified_at"), zone)
+        if meta_verified is not None:
+            verified_ts = meta_verified
+            verified_iso = datetime.fromtimestamp(meta_verified, UTC).isoformat()
+    if verified_ts is None:
+        raw_verified = atom.get("last_verified_at") or atom.get("created_at")
+        verified_ts = _parse_iso_or_ts(raw_verified, zone)
+        if isinstance(raw_verified, str) and raw_verified.strip():
+            verified_iso = raw_verified.strip()
+        elif verified_ts is not None:
+            verified_iso = datetime.fromtimestamp(verified_ts, UTC).isoformat()
+
+    written_ts = (
+        (_parse_iso_or_ts(proactive_meta.get("written_at"), zone) if proactive_meta else None)
+        or _parse_iso_or_ts(atom.get("created_at"), zone)
+        or verified_ts
+    )
+
+    disabled = bool(atom.get("deprecated_at")) or bool(
+        proactive_meta and proactive_meta.get("disabled") is True
+    )
+    staleness: MemoryStalenessStatus
+    if disabled:
+        staleness = "expired"
+    elif fact_type == "business_snapshot":
+        ref_ts = written_ts or verified_ts
+        if ref_ts is None:
+            staleness = "expired"
+        else:
+            today = datetime.fromtimestamp(current, zone).date()
+            ref_date = datetime.fromtimestamp(ref_ts, zone).date()
+            staleness = (
+                "expired"
+                if (today != ref_date or current - ref_ts >= _SNAPSHOT_EXPIRE_SECONDS)
+                else "valid"
+            )
+    elif fact_type == "closed":
+        staleness = "valid"
+    elif verified_ts is not None and current - verified_ts >= _STALE_VERIFY_SECONDS:
+        staleness = "needs_verification"
+    else:
+        staleness = "valid"
+
+    atom["fact_type"] = fact_type
+    atom["last_verified_at"] = verified_iso
+    atom["staleness_status"] = staleness
+    return atom
+
+
+def _proactive_meta_by_atom(memory: Any) -> dict[str, dict[str, Any]]:
+    get_tree = getattr(memory, "get_tree", None)
+    if not callable(get_tree):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    try:
+        nodes = get_tree()
+    except Exception:
+        return {}
+    for node in nodes:
+        atom_id = getattr(node, "atom_id", None)
+        meta = getattr(node, "metadata", None)
+        if not atom_id or not isinstance(meta, Mapping):
+            continue
+        raw_fact = meta.get("proactive_fact")
+        if isinstance(raw_fact, Mapping):
+            out[str(atom_id)] = dict(raw_fact)
+    return out
 
 
 class ScopedMemoryDashboard:
@@ -99,8 +231,13 @@ class ScopedMemoryDashboard:
         memory = service.memory
         if operation == "list":
             result = self._rpc(memory, "list_atoms", limit=20, **params)
+            proactive_meta = _proactive_meta_by_atom(memory)
             for atom in result["items"]:
                 atom["sources"] = self._sources(memory, atom["id"], user_id)
+                enrich_memory_staleness(
+                    atom,
+                    proactive_meta=proactive_meta.get(str(atom.get("id") or "")),
+                )
             return {
                 **result,
                 "scope": scope,

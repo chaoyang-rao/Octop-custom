@@ -9063,7 +9063,23 @@
     "add": "添加已确认的信息",
     "content": "输入需要记住的事实或纠正后的内容",
     "historyHint": "纠正会生成新版本；旧结论及其来源会保留。已有未分类记忆仍可在专家原有记忆页查看，不会自动并入项目。",
-    "failed": "记忆读取失败，请重试。"
+    "failed": "记忆读取失败，请重试。",
+    "columns": {
+      "factType": "事实类型",
+      "lastVerifiedAt": "最后核验日",
+      "stalenessStatus": "过期状态"
+    },
+    "factTypes": {
+      "preference": "长期偏好",
+      "in_progress": "进行中事项",
+      "closed": "已结案背景",
+      "business_snapshot": "业务快照"
+    },
+    "staleness": {
+      "valid": "有效",
+      "needs_verification": "待核实",
+      "expired": "已过期"
+    }
   },
   "customUpdate": {
     "badge": "定制",

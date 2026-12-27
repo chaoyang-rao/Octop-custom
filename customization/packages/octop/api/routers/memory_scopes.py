@@ -31,6 +31,18 @@ class ScopedAtom(BaseModel):
     created_at: str
     deprecated_at: str | None = None
     superseded_by: str | None = None
+    fact_type: Literal["preference", "in_progress", "closed", "business_snapshot"] = Field(
+        default="in_progress",
+        description="G10 memory fact category aligned with proactive memory_guard rules.",
+    )
+    last_verified_at: str | None = Field(
+        default=None,
+        description="ISO-8601 timestamp when this memory was last verified or recorded.",
+    )
+    staleness_status: Literal["valid", "needs_verification", "expired"] = Field(
+        default="valid",
+        description="G10 freshness classification: valid, needs_verification, or expired.",
+    )
     sources: list[MemorySource] = Field(default_factory=list)
 
 

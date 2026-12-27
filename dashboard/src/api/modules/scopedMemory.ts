@@ -15,12 +15,22 @@ export interface ScopedMemorySource {
   created_at: string;
   origin: string;
 }
+export type MemoryFactType =
+  | "preference"
+  | "in_progress"
+  | "closed"
+  | "business_snapshot";
+export type MemoryStalenessStatus = "valid" | "needs_verification" | "expired";
+
 export interface ScopedMemoryAtom {
   id: string;
   assertion: string;
   created_at: string;
   deprecated_at?: string | null;
   superseded_by?: string | null;
+  fact_type?: MemoryFactType;
+  last_verified_at?: string | null;
+  staleness_status?: MemoryStalenessStatus;
   sources: ScopedMemorySource[];
 }
 export interface ScopedMemoryList {

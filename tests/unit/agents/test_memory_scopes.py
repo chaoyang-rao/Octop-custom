@@ -514,3 +514,61 @@ def test_feishu_group_colleague_uses_group_and_team_scopes_without_owner_private
         assert team_res.status_code == 200
         assert team_res.json()["scope"] == "team"
         assert team_res.json()["total"] == 1
+
+
+def test_g10_memory_staleness_enrichment_and_scoped_list_columns(system):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from octop.infra.agents.memory.scoped_dashboard import enrich_memory_staleness
+
+    s = system
+    one = s.bind(s.a, "a1", "Remember release cadence is weekly")
+    one.save("release cadence is weekly", evidence="release cadence is weekly")
+    listed = s.dashboard.execute("b", "b1", 1, "list")
+    assert len(listed["items"]) == 1
+    item = listed["items"][0]
+    assert item["fact_type"] in {"preference", "in_progress", "closed", "business_snapshot"}
+    assert item["last_verified_at"]
+    assert item["staleness_status"] == "valid"
+
+    # Unit check all G10 memory_guard rules on legacy and proactive-annotated items.
+    sh = ZoneInfo("Asia/Shanghai")
+    now_ts = int(datetime(2026, 12, 28, 12, 0, tzinfo=sh).timestamp())
+
+    fresh_pref = enrich_memory_staleness(
+        {"id": "1", "kind": "Preference", "created_at": "2026-12-25T08:00:00+08:00"},
+        now=now_ts,
+    )
+    assert fresh_pref["fact_type"] == "preference"
+    assert fresh_pref["staleness_status"] == "valid"
+
+    stale_task = enrich_memory_staleness(
+        {"id": "2", "kind": "Task", "created_at": "2026-12-10T08:00:00+08:00"},
+        now=now_ts,
+    )
+    assert stale_task["fact_type"] == "in_progress"
+    assert stale_task["staleness_status"] == "needs_verification"
+
+    expired_snap = enrich_memory_staleness(
+        {"id": "3", "created_at": "2026-12-27T08:00:00+08:00"},
+        proactive_meta={
+            "fact_type": "business_snapshot",
+            "written_at": now_ts - 86400,
+            "last_verified_at": now_ts - 86400,
+        },
+        now=now_ts,
+    )
+    assert expired_snap["fact_type"] == "business_snapshot"
+    assert expired_snap["staleness_status"] == "expired"
+
+    deprecated = enrich_memory_staleness(
+        {
+            "id": "4",
+            "kind": "Preference",
+            "created_at": "2026-12-28T09:00:00+08:00",
+            "deprecated_at": "2026-12-28T10:00:00+08:00",
+        },
+        now=now_ts,
+    )
+    assert deprecated["staleness_status"] == "expired"

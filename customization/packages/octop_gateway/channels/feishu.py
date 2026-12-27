@@ -66,10 +66,21 @@ PROACTIVE_CARD_ACTIONS = frozenset(
         "proactive_mute_category",
         "proactive_mute_source",
         "proactive_accept_source",
+        "proactive_memory_keep",
+        "proactive_memory_disable",
     }
 )
 _PROACTIVE_TERMINAL_STATUSES = frozenset(
-    {"done", "muted_category", "muted_source", "dismissed", "accepted", "accepted_source"}
+    {
+        "done",
+        "muted_category",
+        "muted_source",
+        "dismissed",
+        "accepted",
+        "accepted_source",
+        "memory_kept",
+        "memory_disabled",
+    }
 )
 _PROACTIVE_SKIP_STATES = frozenset({"invalid", "stale", "repeated", "rejected"})
 _PROACTIVE_CARD_MAX_WORKERS = 4

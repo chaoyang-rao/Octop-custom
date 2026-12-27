@@ -9063,7 +9063,23 @@
     "add": "Add confirmed information",
     "content": "Enter a fact or corrected assertion",
     "historyHint": "Corrections create a successor. Previous assertions and sources remain available. Existing unclassified memories stay on the original expert memory page and are not automatically merged into projects.",
-    "failed": "Could not load memories. Please retry."
+    "failed": "Could not load memories. Please retry.",
+    "columns": {
+      "factType": "Fact type",
+      "lastVerifiedAt": "Last verified",
+      "stalenessStatus": "Freshness"
+    },
+    "factTypes": {
+      "preference": "Preference",
+      "in_progress": "In progress",
+      "closed": "Closed",
+      "business_snapshot": "Business snapshot"
+    },
+    "staleness": {
+      "valid": "Valid",
+      "needs_verification": "Needs verification",
+      "expired": "Expired"
+    }
   },
   "customUpdate": {
     "badge": "Custom",
