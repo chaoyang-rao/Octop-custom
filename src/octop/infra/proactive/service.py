@@ -66,6 +66,7 @@ if TYPE_CHECKING:
     from octop.infra.db.repos._base import DbRow
     from octop.infra.db.repos.care_push import CarePushRepo
     from octop.infra.db.repos.sessions import SessionRow
+    from octop.infra.db.repos.threads import ThreadRow
     from octop.infra.db.repos.user_briefs import UserExpertPreferenceRow
     from octop.infra.db.services import SharedServices
     from octop.infra.enterprise_resources.node import ResourceSync
@@ -359,6 +360,7 @@ class ProactiveCareService:
         )
 
 
+_RECENT_FEISHU_ACTIVITY_SECONDS = 120
 _PENDING_DRAFT = re.compile(
     r"(?:草稿|初稿|备选方案)[：:]\s*([\s\S]+?)\s*(?:待你确认|请你确认|等你确认)[。！]?\s*$"
 )
@@ -752,36 +754,49 @@ class ProactiveAdvisorService:
         ):
             return False
         for event in digest.calendar_events:
-            if event.is_tomorrow:
+            if event.is_tomorrow or event.start_ts > now:
                 continue
-            if not event.end_label:
-                if event.start_ts <= now:
-                    return False
-                continue
-            end = datetime.combine(
-                local.date(), time.fromisoformat(event.end_label), self.engine.zone
-            )
-            if event.start_ts <= now < int(end.timestamp()):
+            end_ts = event.end_ts
+            if end_ts is None and event.end_label:
+                start = self.engine.local_datetime(event.start_ts)
+                end = datetime.combine(
+                    start.date(), time.fromisoformat(event.end_label), self.engine.zone
+                )
+                if end < start:
+                    end += timedelta(days=1)
+                end_ts = int(end.timestamp())
+            if end_ts is None or now < end_ts:
                 return False
         return True
 
-    def _verified_private_session(self, session: SessionRow | None, uid: int, hub_id: str) -> bool:
-        if session is None or session.user_id != uid or session.agent_id != hub_id:
-            return False
+    def _private_thread(self, session: SessionRow, uid: int, hub_id: str) -> ThreadRow | None:
+        if (
+            session.user_id != uid
+            or session.agent_id != hub_id
+            or not is_feishu_personal_dm(session)
+        ):
+            return None
         thread = self._repos.thread_repo.get(session.thread_id)
-        return bool(
+        if thread is None or thread.archived or thread.user_id != uid or thread.agent_id != hub_id:
+            return None
+        return thread
+
+    def _verified_private_thread(
+        self, session: SessionRow, uid: int, hub_id: str
+    ) -> ThreadRow | None:
+        thread = self._private_thread(session, uid, hub_id)
+        if (
             thread is not None
-            and not thread.archived
-            and thread.user_id == uid
-            and thread.agent_id == hub_id
             and thread.channel_type == "feishu"
             and thread.session_key == session.session_key
             and self._briefs._verified_feishu_session_recipient(session, uid)
-        )
+        ):
+            return thread
+        return None
 
     def _observe_private_drafts(self, uid: int, hub_id: str, now: int) -> None:
         for session in self._repos.session_repo.list_feishu_dm_by_agent(hub_id, user_id=uid):
-            if not self._verified_private_session(session, uid, hub_id):
+            if self._verified_private_thread(session, uid, hub_id) is None:
                 continue
             turns = self._repos.thread_message_repo.latest_turn_messages(session.thread_id)
             user_message = next((m for m in turns if m.role in ("human", "user")), None)
@@ -814,9 +829,10 @@ class ProactiveAdvisorService:
 
     def _loop_state(self, row: DbRow, now: int) -> LoopState | None:
         session = self._repos.session_repo.get(row["session_id"])
-        if session is None or not self._verified_private_session(
-            session, row["user_id"], row["hub_agent_id"]
-        ):
+        if session is None:
+            return None
+        thread = self._verified_private_thread(session, row["user_id"], row["hub_agent_id"])
+        if thread is None:
             return None
         turns = self._repos.thread_message_repo.latest_turn_messages(session.thread_id)
         latest = next((m for m in turns if m.role in ("human", "user")), None)
@@ -835,7 +851,7 @@ class ProactiveAdvisorService:
             latest_user_at=latest.created_at,
             running_turn=self._agents.is_agent_active(session.agent_id),
             waiting_hitl=pending is not None,
-            typing=now - session.updated_at < 120,
+            typing=now - thread.last_active < _RECENT_FEISHU_ACTIVITY_SECONDS,
         )
 
     async def _send_finding(
@@ -878,17 +894,16 @@ class ProactiveAdvisorService:
                     and not self._agents.is_agent_active(hub_id)
                     and self._briefs._channel_held_locally(channel_id)
                     and not any(
-                        current - session.updated_at < 120
+                        current - thread.last_active < _RECENT_FEISHU_ACTIVITY_SECONDS
                         for session in self._repos.session_repo.list_feishu_dm_by_agent(
                             hub_id, user_id=uid
                         )
+                        if (thread := self._private_thread(session, uid, hub_id)) is not None
                     )
                 ):
                     return False
                 if loop is None:
-                    return self._briefs._resolve_feishu_direct_target(
-                        user_id=uid, agent_id=hub_id
-                    ) == (channel_id, recipient, True) and (
+                    return self._private_target(uid, hub_id) == (channel_id, recipient) and (
                         source is None
                         or source_still_authorized(self._connectors, source, user_id=uid)
                     )
@@ -896,7 +911,7 @@ class ProactiveAdvisorService:
                 return (
                     session is not None
                     and session.channel_id == channel_id
-                    and self._verified_private_session(session, uid, hub_id)
+                    and self._verified_private_thread(session, uid, hub_id) is not None
                     and recipient == self._briefs._verified_feishu_session_recipient(session, uid)
                     and self._repos.thread_message_repo.latest_user_message_id(session.thread_id)
                     == loop.message_id

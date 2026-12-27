@@ -1022,6 +1022,8 @@ class GlobalProcessor:
                 thread_id=_inbound_thread_id(msg),
             )
             if ask_record is not None:
+                if channel_type == "feishu":
+                    self._thread_registry.touch_last_active(ask_record.thread_id)
                 usage_tracker = UsageTracker()
                 history_tracker = await self._begin_history(
                     agent_id, ask_record.thread_id, {}, resume=True
@@ -1110,6 +1112,10 @@ class GlobalProcessor:
             channel_channel_id=msg.channel_id or None,
             channel_metadata=im_meta,
         )
+        if channel_type == "feishu":
+            # A reused IM session may not write its routing row. Mark the inbound
+            # turn before media and model preparation or a paused response.
+            self._thread_registry.touch_last_active(thread_id)
         self._schedule_auto_thread_title(thread_id, msg.text, user_id=user_id)
 
         media_backend = media_backend_for_agent(self._agent_manager, agent_id)

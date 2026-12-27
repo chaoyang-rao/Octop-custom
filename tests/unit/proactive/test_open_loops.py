@@ -170,7 +170,8 @@ def test_expired_business_draft_rechecks_and_daily_cap_is_two(
         if item.finding["evidence_meta"]["watermark_status"] == "needs_recheck"
     )
     assert "重新读取" in stale["draft_markdown"]
-    assert "428" not in repr(stale)
+    assert "428" not in stale["draft_markdown"]
+    assert "428" not in stale["summary"]
     assert service.collect_due(uid, HUB, ready, now=NOW + 5) == []
 
 

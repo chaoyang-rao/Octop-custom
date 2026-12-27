@@ -113,6 +113,7 @@ class CalendarEventItem:
     is_tomorrow: bool = False
     location: str = ""
     start_ts: int = 0
+    end_ts: int | None = None
 
     def compact_line(self) -> str:
         prefix = "明早 " if self.is_tomorrow else ""
@@ -1185,6 +1186,7 @@ class PersonalFeishuCollector:
                 is_tomorrow=is_tomorrow,
                 location=location,
                 start_ts=int(start_dt.timestamp()),
+                end_ts=int(end_dt.timestamp()) if end_dt is not None else None,
             )
             if is_tomorrow:
                 tomorrow_events.append(item)
