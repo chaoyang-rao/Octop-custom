@@ -192,7 +192,6 @@ def extract_proactive_meta_from_memory(memory: Any) -> dict[str, dict[str, Any]]
     except Exception:
         return {}
     for node in nodes:
-        atom_id = getattr(node, "atom_id", None)
         meta = getattr(node, "metadata", None)
         if not isinstance(meta, Mapping):
             continue
@@ -200,11 +199,15 @@ def extract_proactive_meta_from_memory(memory: Any) -> dict[str, dict[str, Any]]
         if not isinstance(raw_fact, Mapping):
             continue
         copied = dict(raw_fact)
-        if atom_id:
-            out[str(atom_id)] = copied
-        content = getattr(node, "content", None)
-        if isinstance(content, str) and content.strip():
-            out.setdefault(f"content:{content.strip()}", copied)
+        for key_val in (
+            getattr(node, "atom_id", None),
+            getattr(node, "id", None),
+            raw_fact.get("source_atom_id"),
+            raw_fact.get("memory_id"),
+        ):
+            clean_key = str(key_val or "").strip()
+            if clean_key:
+                out[clean_key] = copied
     return out
 
 
@@ -267,14 +270,19 @@ def lookup_proactive_meta(
     atom: Mapping[str, Any],
     meta_index: Mapping[str, Mapping[str, Any]],
 ) -> Mapping[str, Any] | None:
-    atom_id = str(atom.get("id") or "").strip()
-    if atom_id and atom_id in meta_index:
-        return meta_index[atom_id]
-    assertion = str(atom.get("assertion") or "").strip()
-    if assertion:
-        content_key = f"content:{assertion}"
-        if content_key in meta_index:
-            return meta_index[content_key]
+    """Match proactive metadata strictly by exact atom_id or explicit linked ID (never by text)."""
+    raw_meta = atom.get("metadata")
+    meta: Mapping[str, Any] = raw_meta if isinstance(raw_meta, Mapping) else {}
+    for candidate in (
+        atom.get("id"),
+        atom.get("source_atom_id"),
+        atom.get("memory_id"),
+        meta.get("source_atom_id"),
+        meta.get("memory_id"),
+    ):
+        key = str(candidate or "").strip()
+        if key and key in meta_index:
+            return meta_index[key]
     return None
 
 

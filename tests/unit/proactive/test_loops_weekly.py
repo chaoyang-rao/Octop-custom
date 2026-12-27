@@ -839,9 +839,24 @@ def test_c5_rejects_placeholder_conclusions_and_unknown_watermark_metrics() -> N
             "domain": "aftersales",
             "verified_attendance": True,
             "ended_at": _MONDAY_NOW - 7 * 86400,
-            "conclusions": ["暂无", "N/A", "-"],
-            "open_action_items": ["无"],
-        }
+            "conclusions": ["暂无。", "N/A.", "—", "无！"],
+            "open_action_items": ["无。"],
+        },
+        # Substantive conclusion but MISSING meeting timestamp -> MUST reject
+        {
+            "title": "售后质量周例会",
+            "domain": "aftersales",
+            "verified_attendance": True,
+            "conclusions": ["缺失会议时间的历史记录"],
+        },
+        # Substantive conclusion but FUTURE meeting timestamp -> MUST reject
+        {
+            "title": "售后质量周例会",
+            "domain": "aftersales",
+            "verified_attendance": True,
+            "ended_at": _MONDAY_NOW + 3600,
+            "conclusions": ["未来时间会议结论"],
+        },
     ]
     unknown_wm_metrics = [
         {
@@ -857,7 +872,14 @@ def test_c5_rejects_placeholder_conclusions_and_unknown_watermark_metrics() -> N
             "metric_name": "质退率",
             "value": 1.1,
             "unit": "%",
-            "_time_meta": {"watermark": "暂无"},
+            "_time_meta": {"watermark": "—"},
+        },
+        {
+            "domain": "aftersales",
+            "metric_name": "超时率",
+            "value": 1.4,
+            "unit": "%",
+            "_time_meta": {"watermark": "暂无。"},
         },
     ]
     assert (

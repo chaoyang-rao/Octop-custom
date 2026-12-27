@@ -234,8 +234,27 @@ def _status_lower(record: Observation) -> str:
     return str(raw).strip().casefold() if isinstance(raw, str) else ""
 
 
+_EDGE_PUNCT_CHARS = " \t\r\n.,;:!?()[]{}<>\"'`~-–—。，；：！？（）【】《》「」『』、…·"
+
+
 def _is_placeholder_text(text: str) -> bool:
-    return text.strip().casefold() in _PLACEHOLDER_TOKENS
+    stripped = text.strip(_EDGE_PUNCT_CHARS).casefold()
+    return not stripped or stripped in _PLACEHOLDER_TOKENS
+
+
+def _has_valid_watermark_date(watermark: str, zone: ZoneInfo) -> bool:
+    if _is_placeholder_text(watermark):
+        return False
+    if _parse_ts(watermark, zone) is not None:
+        return True
+    m = re.search(r"(?<!\d)(\d{4})[-/](\d{2})[-/](\d{2})(?!\d)", watermark)
+    if not m:
+        return False
+    try:
+        datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), tzinfo=zone)
+        return True
+    except ValueError:
+        return False
 
 
 def _is_private_raw(record: Observation) -> bool:
@@ -858,15 +877,14 @@ def evaluate_c5_pre_meeting_memo(
             ]
             if not conclusions and not open_items:
                 continue
-            ts = (
-                _parse_ts(
-                    meeting.get("ended_at")
-                    or meeting.get("occurred_at")
-                    or meeting.get("published_at"),
-                    zone,
-                )
-                or 0
+            ts = _parse_ts(
+                meeting.get("ended_at")
+                or meeting.get("occurred_at")
+                or meeting.get("published_at"),
+                zone,
             )
+            if ts is None or ts >= now:
+                continue
             matched_meetings.append((ts, meeting, conclusions, open_items))
         matched_meetings.sort(key=lambda pair: -pair[0])
 
@@ -896,7 +914,7 @@ def evaluate_c5_pre_meeting_memo(
                 or not unit
                 or not any(c.isalpha() or c in "%‰°¥$€" for c in unit)
                 or not watermark
-                or _is_placeholder_text(watermark)
+                or not _has_valid_watermark_date(watermark, zone)
                 or wm_status in _INVALID_WATERMARK_STATUSES
             ):
                 continue

@@ -664,12 +664,19 @@ def test_g10_respects_configured_timezone_and_reads_proactive_metadata(tmp_path,
             return_value={
                 "items": [
                     {
-                        "id": "atom_snap_1",
+                        "id": fact.memory_id,
                         "assertion": "华东仓结案量 112 单",
                         "created_at": "2026-12-27T22:00:00+00:00",
-                    }
+                    },
+                    # Different atom with identical assertion text MUST NOT borrow snapshot meta!
+                    {
+                        "id": "atom_unrelated_pref",
+                        "kind": "Preference",
+                        "assertion": "华东仓结案量 112 单",
+                        "created_at": "2026-12-28T01:00:00+00:00",
+                    },
                 ],
-                "total": 1,
+                "total": 2,
                 "has_more": False,
             },
         ),
@@ -678,7 +685,9 @@ def test_g10_respects_configured_timezone_and_reads_proactive_metadata(tmp_path,
     ):
         resp = client.post("/api/agents/hub_agent/memory/atoms/list", json={})
         assert resp.status_code == 200
-        row = resp.json()["items"][0]
-        assert row["fact_type"] == "business_snapshot"
-        assert row["last_verified_at"] == "2026-12-27T22:00:00+00:00"
-        assert row["staleness_status"] == "expired"
+        rows = resp.json()["items"]
+        assert rows[0]["fact_type"] == "business_snapshot"
+        assert rows[0]["last_verified_at"] == "2026-12-27T22:00:00+00:00"
+        assert rows[0]["staleness_status"] == "expired"
+        assert rows[1]["fact_type"] == "preference"
+        assert rows[1]["staleness_status"] == "valid"
