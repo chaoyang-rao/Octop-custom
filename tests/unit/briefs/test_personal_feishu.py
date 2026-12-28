@@ -758,8 +758,10 @@ async def test_strict_user_id_isolation_for_connector_and_chat_tool(repos: RepoB
     assert "无权读取其他用户" in denied
     assert called_configs == []
 
-    with authenticated_vault_actor(alice):
-        allowed = await tool.ainvoke({"sources": ["calendar"]})
+    with patch("octop.infra.briefs.personal_feishu.datetime", wraps=datetime) as clock:
+        clock.now.return_value = _NOW_UTC
+        with authenticated_vault_actor(alice):
+            allowed = await tool.ainvoke({"sources": ["calendar"]})
     assert "生产运营周会" in allowed
     assert all("cfg_alice" in cfg for cfg in called_configs)
 

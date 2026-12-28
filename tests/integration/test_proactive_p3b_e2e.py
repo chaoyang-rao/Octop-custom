@@ -470,10 +470,7 @@ async def test_authorized_long_mcp_source_ids_reach_feishu_delivery(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     advisor, alice = world.advisor, world.alice
-    local = datetime.now(advisor.engine.zone)
-    moment = local.replace(hour=16, minute=0, second=0, microsecond=0)
-    while moment < local or moment.weekday() >= 5:
-        moment += timedelta(days=1)
+    moment = datetime(2026, 12, 28, 16, tzinfo=advisor.engine.zone)
     now = int(moment.timestamp())
     monkeypatch.setattr(advisor.engine, "clock", lambda: now)
     persistent_id = "p3b-business-source-" + "x" * 72

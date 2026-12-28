@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -81,6 +82,9 @@ async def world(
         server.proactive_engine is advisor.engine and server.proactive_repo is repos.proactive_repo
     )
     monkeypatch.setattr(advisor.engine, "clock", lambda: NOW)
+    mcp_clock = Mock(wraps=datetime)
+    mcp_clock.now.side_effect = lambda tz: datetime.fromtimestamp(advisor.engine.clock(), tz)
+    monkeypatch.setattr("octop.infra.connectors.proactive_policy.datetime", mcp_clock)
 
     mcp_requests: list[tuple[str, str]] = []
     mcp_snapshot: dict[str, Any] = {}
@@ -120,7 +124,7 @@ async def world(
                 "structuredContent": {
                     "proactive_snapshot": mcp_snapshot,
                     "_time_meta": {
-                        "watermark": datetime.now(UTC).isoformat(),
+                        "watermark": mcp_clock.now(UTC).isoformat(),
                         "completeness": "verified",
                     },
                 },
