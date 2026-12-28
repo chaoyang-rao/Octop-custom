@@ -18,8 +18,10 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from concurrent.futures import Future
 from dataclasses import dataclass, field
+from types import FunctionType, MethodType
 from typing import Any
 from urllib.parse import quote
 
@@ -152,14 +154,13 @@ class FeishuChannel(BaseChannel):
         self._tenant_token: str = ""
         self._token_expires_at: float = 0.0
         self._token_lock = asyncio.Lock()
-        self._ws_client: Any = None
-        self._ws_thread: Any = None
-        self._ws_loop: asyncio.AbstractEventLoop | None = None
+        self._ws_thread: threading.Thread | None = None
+        self._ws_shutdown: Future[None] | None = None
         self._ws_watchdog_task: asyncio.Task[None] | None = None
         self._ws_restart_lock = asyncio.Lock()
         self._ws_reconnecting_since: float | None = None
         self._last_ws_activity_at: float = 0.0
-        self._ws_orphan_threads: list[Any] = []
+        self._ws_orphan_threads: list[threading.Thread] = []
         self._running = False
         self._main_loop: asyncio.AbstractEventLoop | None = None
         # WebSocket connection session ID (generated on each connect/reconnect)
@@ -312,52 +313,48 @@ class FeishuChannel(BaseChannel):
     # =========================================================================
 
     async def _start_ws_client(self) -> None:
-        """Start the lark-oapi WebSocket event client in a background thread."""
-        import threading
+        """Build the dispatcher and start a new, independently owned connection."""
+        import lark_oapi as lark
 
-        try:
-            import lark_oapi as lark
-        except ImportError as e:
-            raise ImportError(
-                "lark-oapi is required for FeishuChannel. Install with: pip install lark-oapi"
-            ) from e
-
-        # Generate a new session ID for this WebSocket connection
+        shutdown: Future[None] = Future()
+        self._ws_shutdown = shutdown
         self._ws_session_id = str(uuid.uuid4())
         self._ws_reconnecting_since = None
         self._mark_ws_activity()
 
-        # Build event handler
-        event_builder = (
+        def guarded(callback: Callable[..., Any]) -> Callable[..., Any]:
+            def dispatch(*args: Any) -> Any:
+                if self._running and self._ws_shutdown is shutdown and not shutdown.done():
+                    return callback(*args)
+                return None
+
+            return dispatch
+
+        event_handler = (
             lark.EventDispatcherHandler.builder(
                 self._config.encrypt_key or "",
                 self._config.verification_token or "",
             )
-            .register_p2_im_message_receive_v1(self._on_message_event)
+            .register_p2_im_message_receive_v1(guarded(self._on_message_event))
             .register_p2_customized_event(
-                "vc.bot.meeting_invited_v1", self._on_meeting_invited_event
+                "vc.bot.meeting_invited_v1", guarded(self._on_meeting_invited_event)
             )
-            .register_p2_customized_event("vc.bot.meeting_ended_v1", self._on_meeting_ended_event)
-            .register_p2_card_action_trigger(self._on_card_action_trigger)
+            .register_p2_customized_event(
+                "vc.bot.meeting_ended_v1", guarded(self._on_meeting_ended_event)
+            )
+            .register_p2_card_action_trigger(guarded(self._on_card_action_trigger))
+            .build()
         )
-        event_handler = event_builder.build()
-        logger.info("Feishu card action handler enabled (channel=%s)", self.channel_id)
-        logger.info("Feishu meeting invitation handler enabled (channel=%s)", self.channel_id)
+        logger.info("Feishu event handlers enabled (channel=%s)", self.channel_id)
 
-        # Create WebSocket client (lark_oapi.ws.Client)
-        self._ws_client = lark.ws.Client(
-            self._config.app_id,
-            self._config.app_secret,
-            event_handler=event_handler,
-            log_level=lark.LogLevel.INFO,
-        )
-        # SDK reconnect hooks (fire on the WS thread's loop).
-        self._ws_client.on_reconnecting = self._on_ws_reconnecting
-        self._ws_client.on_reconnected = self._on_ws_reconnected
-
-        # lark-oapi WS client is blocking; run in a daemon thread
         self._ws_thread = threading.Thread(
             target=self._run_ws_thread,
+            args=(
+                event_handler,
+                shutdown,
+                guarded(self._on_ws_reconnecting),
+                guarded(self._on_ws_reconnected),
+            ),
             daemon=True,
             name=f"feishu-ws-{self.channel_id[:8]}",
         )
@@ -366,30 +363,87 @@ class FeishuChannel(BaseChannel):
             "Feishu WebSocket client connecting (daemon thread, session=%s)", self._ws_session_id
         )
 
-    def _run_ws_thread(self) -> None:
-        """WebSocket client thread entry point."""
-        import asyncio as _asyncio
-
-        # Create a new event loop for this thread (lark-oapi needs it)
-        loop = _asyncio.new_event_loop()
-        self._ws_loop = loop
-        _asyncio.set_event_loop(loop)
+    def _run_ws_thread(
+        self,
+        event_handler: Any,
+        shutdown: Future[None],
+        on_reconnecting: Callable[[], Any],
+        on_reconnected: Callable[[], Any],
+    ) -> None:
         try:
-            import lark_oapi.ws.client as ws_client_module
-
-            ws_client_module.loop = loop
-        except (ImportError, AttributeError):
-            pass
-        try:
-            if self._ws_client:
-                self._ws_client.start()
+            asyncio.run(self._serve_ws(event_handler, shutdown, on_reconnecting, on_reconnected))
         except Exception:  # pylint: disable=broad-except
-            # The SDK owns this thread boundary and does not publish an exception contract.
             logger.exception("Feishu WebSocket thread failed")
+
+    async def _serve_ws(
+        self,
+        event_handler: Any,
+        shutdown: Future[None],
+        on_reconnecting: Callable[[], Any],
+        on_reconnected: Callable[[], Any],
+    ) -> None:
+        import lark_oapi as lark
+        from lark_oapi.ws.exception import ClientException
+
+        if shutdown.done():
+            return
+        # The SDK constructor also starts an asyncio cache task. Construct and
+        # destroy the client on its WS loop so the cache and socket share ownership.
+        client = lark.ws.Client(
+            self._config.app_id,
+            self._config.app_secret,
+            event_handler=event_handler,
+            log_level=lark.LogLevel.INFO,
+        )
+        loop = asyncio.get_running_loop()
+        # lark-oapi 1.7.3 schedules receive and dispatch tasks through a
+        # module global. Bind those two methods to private globals on this client
+        # so the SDK still owns handshake, frame handling and reconnect policy.
+        for name in ("_connect", "_receive_message_loop"):
+            function = getattr(client, name).__func__
+            local_function = FunctionType(
+                function.__code__,
+                {**function.__globals__, "loop": loop},
+                name,
+                function.__defaults__,
+                function.__closure__,
+            )
+            local_function.__kwdefaults__ = function.__kwdefaults__
+            setattr(client, name, MethodType(local_function, client))
+
+        client.on_reconnecting = on_reconnecting
+        client.on_reconnected = on_reconnected
+
+        async def connect_and_ping() -> None:
+            try:
+                await client._connect()
+            except ClientException:
+                raise
+            except Exception:
+                await client._disconnect()
+                if not client._auto_reconnect:
+                    raise
+                await client._reconnect()
+            await client._ping_loop()
+
+        connection = asyncio.create_task(connect_and_ping())
+        stopped = asyncio.wrap_future(shutdown)
+        try:
+            done, _ = await asyncio.wait((connection, stopped), return_when=asyncio.FIRST_COMPLETED)
+            if connection in done:
+                connection.result()
         finally:
-            self._ws_loop = None
-            with contextlib.suppress(Exception):
-                loop.close()
+            # Stop receive, dispatch, heartbeat and cache tasks before closing
+            # the socket so that a transport close cannot start a reconnect.
+            pending = asyncio.all_tasks() - {asyncio.current_task()}
+            for task in pending:
+                task.cancel()
+            await asyncio.sleep(0)
+            # The SDK heartbeat awaits its interval in a finally block.
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            await client._disconnect()
 
     def _mark_ws_activity(self) -> None:
         """Record that the WS transport recently did something observable."""
@@ -507,25 +561,10 @@ class FeishuChannel(BaseChannel):
                 await self._start_ws_client()
 
     def _request_ws_thread_shutdown(self) -> None:
-        """Ask the WS thread event loop to disconnect and cancel its tasks.
-
-        Current lark-oapi ``ws.Client`` has no public ``stop()``; cancelling
-        tasks unblocks ``start()`` so the daemon thread can exit cleanly.
-        """
-        loop = self._ws_loop
-        client = self._ws_client
-        if loop is None or not loop.is_running():
-            return
-
-        def _shutdown() -> None:
-            if client is not None:
-                disconnect = getattr(client, "_disconnect", None)
-                if callable(disconnect):
-                    loop.create_task(disconnect())
-            for task in asyncio.all_tasks(loop):
-                task.cancel()
-
-        loop.call_soon_threadsafe(_shutdown)
+        """Signal the owning loop, including when its thread has yet to start."""
+        shutdown = self._ws_shutdown
+        if shutdown is not None and not shutdown.done():
+            shutdown.set_result(None)
 
     async def _stop_ws_client(self, *, force: bool = True) -> bool:
         """Stop the WebSocket client gracefully.
@@ -557,8 +596,7 @@ class FeishuChannel(BaseChannel):
                 )
 
         self._ws_thread = None
-        self._ws_client = None
-        self._ws_loop = None
+        self._ws_shutdown = None
         self._ws_session_id = None
         if force:
             self._ws_reconnecting_since = None

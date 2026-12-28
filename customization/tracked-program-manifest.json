@@ -13184,7 +13184,7 @@
     {
       "path": "octop/infra/proactive/loops_weekly.py",
       "upstream_program_sha256": null,
-      "sha256": "3d9dcdf5ded569e2b5c652f9f15dcf8f03f6bb43f57aefb7b9006fe5e8e61c41",
+      "sha256": "4bddc40c1ad7fc9f1eced7d63f529100f0aaa139af6904a92b456c4dedf69d65",
       "changed_from_saved_original": true
     },
     {
@@ -13939,7 +13939,7 @@
     },
     {
       "path": "octop_gateway/channels/feishu.py",
-      "sha256": "31707a63e85364b2a84e9da5ce5670e46e93ed1527bf92728d5df3995b2ddc54",
+      "sha256": "9bee6ac573e439327f83c296f4d3e0a9de06d3d401e656d76b57e3577b0a1051",
       "upstream_program_sha256": "1b97a536fd7db489fd8c966a17ad348b260c7a1d6e6cd89920f03324709e1965",
       "changed_from_saved_original": true
     },

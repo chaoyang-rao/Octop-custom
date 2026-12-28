@@ -466,7 +466,7 @@ async def test_c5_scheduler_and_live_memory_api(
 
 
 @pytest.mark.asyncio
-async def test_authorized_mcp_snapshot_feeds_business_scenarios(
+async def test_authorized_long_mcp_source_ids_reach_feishu_delivery(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     advisor, alice = world.advisor, world.alice
@@ -476,6 +476,7 @@ async def test_authorized_mcp_snapshot_feeds_business_scenarios(
         moment += timedelta(days=1)
     now = int(moment.timestamp())
     monkeypatch.setattr(advisor.engine, "clock", lambda: now)
+    persistent_id = "p3b-business-source-" + "x" * 72
     advisor._connectors.put_custom_servers(
         alice.uid,
         {
@@ -483,6 +484,7 @@ async def test_authorized_mcp_snapshot_feeds_business_scenarios(
                 "transport": "streamable_http",
                 "url": "https://business.test/mcp",
                 "display_name": "授权业务看板",
+                "persistent_id": persistent_id,
             }
         },
     )
@@ -493,6 +495,14 @@ async def test_authorized_mcp_snapshot_feeds_business_scenarios(
                 "title": "质检看板上线",
                 "status": "in_progress",
                 "updated_at": now - 10 * 86400,
+            }
+        ],
+        overdue_tickets=[
+            {
+                "id": "ticket-1",
+                "title": "点检整改工单",
+                "status": "open",
+                "due_at": now - 7 * 86400,
             }
         ],
         inspection_plans=[
@@ -506,12 +516,20 @@ async def test_authorized_mcp_snapshot_feeds_business_scenarios(
             }
         ],
     )
-    await advisor.scan_hub(
-        advisor._repos.user_brief_repo.get_preference(alice.uid, alice.hub), now=now
-    )
+    hub = advisor._repos.user_brief_repo.get_preference(alice.uid, alice.hub)
+    for slot in range(5):
+        await advisor.scan_hub(hub, now=now + slot * 900)
+
     rows = advisor.engine.repo.list_findings(alice.uid, alice.hub)
     found = {row["scenario_code"]: row for row in rows}
-    assert {"C4", "R5"} <= found.keys()
-    assert found["C4"]["source_id"].startswith("custom:")
+    assert {"C4", "C6", "R5"} <= found.keys()
+    source_id = found["C4"]["source_id"]
+    assert source_id.startswith("custom:") and source_id.endswith(persistent_id)
+    assert len(source_id) > 64 and found["C6"]["source_id"] == source_id
     assert found["R5"]["evidence_meta"]["watermark_status"] == "verified"
+    delivered = {
+        button["finding_id"] for card in alice.messages.values() for button in buttons(card)
+    }
+    assert {found["C4"]["finding_id"], found["C6"]["finding_id"]} <= delivered
     assert not advisor.engine.repo.list_findings(world.bob.uid, world.bob.hub)
+    assert not world.bob.messages

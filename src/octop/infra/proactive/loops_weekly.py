@@ -164,6 +164,11 @@ def _text(value: object, limit: int = 200) -> str:
     return sanitize_personal_text(value, max_len=limit) if isinstance(value, str) else ""
 
 
+def _source_id(record: Observation, fallback: str) -> str:
+    value = record.get("source_id") or record.get("source")
+    return value if isinstance(value, str) and value.strip() else fallback
+
+
 def _mapping(value: object) -> Observation:
     return cast(Observation, value) if isinstance(value, Mapping) else {}
 
@@ -683,7 +688,7 @@ def evaluate_c4_stagnant_projects(
         if not name:
             continue
 
-        source_id = _text(item.get("source_id") or item.get("source"), 60) or "promanage"
+        source_id = _source_id(item, "promanage")
         source_name = _text(item.get("source_name"), 60) or (
             "需求管理" if "demand" in source_id.casefold() else "项目管理"
         )
@@ -1060,7 +1065,7 @@ def evaluate_c6_overdue_tickets(
         title = _text(ticket.get("title") or ticket.get("summary") or ticket.get("issue"), 140)
         if not title:
             continue
-        source_id = _text(ticket.get("source_id") or ticket.get("source"), 60) or "weekly-dashboard"
+        source_id = _source_id(ticket, "weekly-dashboard")
         source_name = _text(ticket.get("source_name"), 60) or (
             "点检工单" if "dianjian" in source_id.casefold() else "周报整改看板"
         )

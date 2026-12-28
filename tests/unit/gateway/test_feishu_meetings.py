@@ -73,9 +73,9 @@ async def _drain(channel):
 @pytest.mark.asyncio
 async def test_sdk_dispatcher_registers_invitation_alongside_chat():
     channel = _channel()
-    with patch("lark_oapi.ws.Client") as client, patch("threading.Thread"):
+    with patch("threading.Thread") as thread:
         await channel._start_ws_client()
-    handler = client.call_args.kwargs["event_handler"]
+    handler = thread.call_args.kwargs["args"][0]
     assert "p2.im.message.receive_v1" in handler._processorMap
     processor = handler._processorMap["p2.vc.bot.meeting_invited_v1"]
     event = _invite()
