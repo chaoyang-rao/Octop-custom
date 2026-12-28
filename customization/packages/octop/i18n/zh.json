@@ -2,6 +2,8 @@
   "proactiveOnboarding": {
     "hubName": "个人飞书助手",
     "connectorName": "个人飞书只读授权",
+    "manageConnector": "请通过「个人飞书主动提醒」管理此连接器。",
+    "connectorIdentityMismatch": "授权的飞书账号与已绑定账号不一致。请使用已绑定账号重新授权。",
     "cardWelcome": "飞书个人提醒验收",
     "cardReady": "个人提醒已启用",
     "cardSources": "日程、会议、消息和任务的只读连接已验证。",

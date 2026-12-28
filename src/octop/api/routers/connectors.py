@@ -71,7 +71,11 @@ from octop.infra.connectors.probe import (
     probe_connector,
     probe_custom_mcp_server,
 )
-from octop.infra.connectors.service import ConnectorNameTakenError, ConnectorService
+from octop.infra.connectors.service import (
+    ConnectorNameTakenError,
+    ConnectorService,
+    ManagedFeishuIdentityMismatch,
+)
 from octop.infra.db.repos.connectors import ConnectorRepo
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.groups import (
@@ -318,6 +322,7 @@ def _connector_service(server: Any) -> ConnectorService:
         secret_repo=server.services.secret_repo,
         settings_repo=server.services.settings_repo,
         config=server.services.config,
+        proactive_onboarding_repo=server.services.repos.proactive_onboarding_repo,
     )
 
 
@@ -922,10 +927,15 @@ def _require_private_chrome(body: CreateInstanceBody | PatchInstanceBody) -> Non
         raise OctopError.localized(ErrorCode.FORBIDDEN)
 
 
-@router.patch("/connector-instances/{instance_id}", summary="Update connector instance")
+@router.patch(
+    "/connector-instances/{instance_id}",
+    summary="Update connector instance",
+    description="Managed personal Feishu reminders protect their credentials and sharing settings.",
+)
 async def patch_instance(
     instance_id: str,
     body: PatchInstanceBody,
+    request: Request,
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
@@ -973,6 +983,22 @@ async def patch_instance(
     if inst is None:
         raise OctopError(ErrorCode.CONNECTOR_NOT_FOUND, f"instance {instance_id!r} not found")
     _assert_can_manage_connector(inst, user)
+    if (
+        inst.kind == "feishu-cli"
+        and (
+            body.credentials is not None
+            or body.shared is not None
+            or body.visibility is not None
+            or body.group_ids is not None
+        )
+        and _connector_service(server).managed_feishu_binding(instance_id) is not None
+    ):
+        raise OctopError.localized(
+            ErrorCode.FORBIDDEN,
+            details={
+                "reason": tr("proactiveOnboarding.manageConnector", resolve_request_locale(request))
+            },
+        )
     if is_custom_mcp_kind(inst.kind):
         raise OctopError(
             ErrorCode.CONNECTOR_KIND_UNSUPPORTED,
@@ -1442,6 +1468,7 @@ async def agently_auth_refresh(
 @router.post(
     "/connector-instances/{instance_id}/feishu-user-auth/start",
     summary="Start Feishu user login for an existing connector instance",
+    description="Managed personal Feishu reminders always request their fixed read-only scopes.",
 )
 async def feishu_cli_user_auth_start_instance(
     instance_id: str,
@@ -1469,10 +1496,12 @@ async def feishu_cli_user_auth_start_instance(
 @router.post(
     "/connector-instances/{instance_id}/feishu-user-auth/complete",
     summary="Complete Feishu user login for an existing connector instance",
+    description="A managed reminder activates the new CLI profile only after its Feishu account is verified.",
 )
 async def feishu_cli_user_auth_complete_instance(
     instance_id: str,
     body: FeishuUserAuthInstanceCompleteBody,
+    request: Request,
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
@@ -1485,6 +1514,15 @@ async def feishu_cli_user_auth_complete_instance(
             cli_config_key=body.cli_config_key,
             check_search_docs=body.check_search_docs,
         )
+    except ManagedFeishuIdentityMismatch:
+        raise OctopError.localized(
+            ErrorCode.FORBIDDEN,
+            details={
+                "reason": tr(
+                    "proactiveOnboarding.connectorIdentityMismatch", resolve_request_locale(request)
+                )
+            },
+        ) from None
     except ValueError as exc:
         raise OctopError(
             ErrorCode.CONNECTOR_INVALID_CREDENTIALS,

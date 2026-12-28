@@ -23,6 +23,9 @@ class ProactiveOnboardingRepo:
     def by_channel(self, channel_id: str) -> DbRow | None:
         return self._find("channel_id = ?", channel_id)
 
+    def by_connector(self, connector_id: str) -> DbRow | None:
+        return self._find("connector_id = ?", connector_id)
+
     def by_app(self, app_id: str) -> DbRow | None:
         return self._find("app_id = ?", app_id)
 

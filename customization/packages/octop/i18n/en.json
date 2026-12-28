@@ -2,6 +2,8 @@
   "proactiveOnboarding": {
     "hubName": "Personal Feishu assistant",
     "connectorName": "Personal Feishu read-only authorization",
+    "manageConnector": "Manage this connector in Personal Feishu reminders.",
+    "connectorIdentityMismatch": "The authorized Feishu account differs from the bound account. Authorize again with the bound account.",
     "cardWelcome": "Verify your personal Feishu reminders",
     "cardReady": "Personal reminders enabled",
     "cardSources": "Read-only access to your calendar, meetings, messages and tasks has been verified.",

@@ -20,11 +20,8 @@ from octop.i18n import tr
 from octop.infra.agents.manager import AgentCreateSpec
 from octop.infra.briefs.personal_feishu import PERSONAL_FEISHU_SOURCES, PersonalFeishuCollector
 from octop.infra.briefs.proactive_card import render_onboarding_card
-from octop.infra.connectors.gateway.feishu_user_auth import (
-    PERSONAL_FEISHU_MIN_SCOPES,
-    verify_personal_user_grant,
-)
-from octop.infra.connectors.service import ConnectorService
+from octop.infra.connectors.gateway.feishu_user_auth import PERSONAL_FEISHU_MIN_SCOPES
+from octop.infra.connectors.service import ConnectorService, ManagedFeishuIdentityMismatch
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.gateway.gateway import ChannelCreateSpec
 from octop.infra.users.identity import User
@@ -425,6 +422,7 @@ class ProactiveOnboarding:
             secret_repo=self.repos.secret_repo,
             settings_repo=self.repos.settings_repo,
             config=self.config,
+            proactive_onboarding_repo=self.repos.proactive_onboarding_repo,
         )
 
     async def _ensure_resources(self, row: DbRow, app_secret: str) -> None:
@@ -542,7 +540,6 @@ class ProactiveOnboarding:
     ) -> None:
         connector_id, uid = row["connector_id"], row["user_id"]
         try:
-            creds = connectors.decrypt(connector_id)
             await connectors.complete_feishu_user_auth_for_instance(
                 connector_id,
                 uid,
@@ -551,21 +548,6 @@ class ProactiveOnboarding:
                 timeout_s=max(1, attempt.expires_at - int(time.time())),
             )
             self._require_slot(attempt.actor)
-            identity = await asyncio.to_thread(
-                verify_personal_user_grant,
-                config_dir=connectors.feishu_cli_config_dir(creds["cli_config_key"]),
-                app_id=row["app_id"],
-                app_secret=creds["app_secret"],
-            )
-            if (
-                identity.get("union_id") != row["union_id"]
-                or identity.get("open_id") != row["open_id"]
-                or (identity.get("tenant_key") and identity["tenant_key"] != row["tenant_key"])
-            ):
-                if attempt.actor.authority == LOCAL_AUTHORITY:
-                    self.repos.proactive_onboarding_repo.reset_local_dm(row["channel_id"])
-                attempt.state = "identity_mismatch"
-                return
             digest = await PersonalFeishuCollector(repos=self.repos).collect(
                 user_id=uid,
                 connector_instance_id=connector_id,
@@ -595,6 +577,10 @@ class ProactiveOnboarding:
             if current is not None:
                 await self._send_welcome(current)
             attempt.state = "awaiting_confirmation"
+        except ManagedFeishuIdentityMismatch:
+            if attempt.actor.authority == LOCAL_AUTHORITY:
+                self.repos.proactive_onboarding_repo.reset_local_dm(row["channel_id"])
+            attempt.state = "identity_mismatch"
         except Exception:
             # CLI stderr and the provider response can contain an authorization code.
             attempt.state = "expired" if int(time.time()) >= attempt.expires_at else "failed"

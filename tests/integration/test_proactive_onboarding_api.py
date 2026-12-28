@@ -6,7 +6,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -21,8 +21,9 @@ from octop.infra.briefs.personal_feishu import (
     PersonalFeishuDigest,
     SourceFetchStatus,
 )
+from octop.infra.connectors import service as connector_service
 from octop.infra.connectors.gateway.feishu_user_auth import PERSONAL_FEISHU_MIN_SCOPES
-from octop.infra.connectors.service import ConnectorService
+from octop.infra.connectors.service import ConnectorService, ManagedFeishuIdentityMismatch
 from octop.infra.proactive import onboarding
 from tests.support.app import octop_client, write_octop_config
 from tests.support.auth import auth_header, bootstrap_admin, seed_openai_provider
@@ -48,6 +49,7 @@ def headers(subject: str = PILOT[0], union: str = "on_owner") -> dict[str, str]:
 @pytest.fixture
 async def pilot_server(tmp_octop_home: Path, monkeypatch: pytest.MonkeyPatch, request):
     mode = getattr(request, "param", "cloud")
+    monkeypatch.setenv("OCTOP_HOME", str(tmp_octop_home))
     monkeypatch.setenv("OCTOP_DESKTOP", "1")
     if mode == "cloud":
         token_file = tmp_octop_home / "pilot-token"
@@ -229,19 +231,16 @@ async def test_binding_device_authorization_and_one_welcome(pilot_server, monkey
         }
     )
     release = asyncio.Event()
+    oauth_identity = {"open_id": "ou_owner", "union_id": "on_owner"}
 
     async def complete(*args, **kwargs):
         assert kwargs["check_search_docs"] is False
         await release.wait()
+        if oauth_identity != {"open_id": "ou_owner", "union_id": "on_owner"}:
+            raise ManagedFeishuIdentityMismatch()
 
     monkeypatch.setattr(ConnectorService, "start_feishu_user_auth_for_instance", start)
     monkeypatch.setattr(ConnectorService, "complete_feishu_user_auth_for_instance", complete)
-    oauth_identity = {"open_id": "ou_owner", "union_id": "on_owner", "tenant_key": "tenant"}
-    monkeypatch.setattr(
-        onboarding,
-        "verify_personal_user_grant",
-        lambda **kwargs: oauth_identity,
-    )
     monkeypatch.setattr(
         PersonalFeishuCollector,
         "collect",
@@ -358,6 +357,129 @@ async def test_binding_device_authorization_and_one_welcome(pilot_server, monkey
                 call.args == (uid, "GET", "", None)
                 for call in enterprise.proactive_request.await_args_list
             )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pilot_server", ["local"], indirect=True)
+async def test_managed_feishu_connector_patch_and_reauth(pilot_server, monkeypatch) -> None:
+    client, srv, auth, _, _ = pilot_server
+    uid = srv.services.user_repo.get_by_username("admin").id
+    repos = srv.services.repos
+    bound = await client.post(
+        DESKTOP_ENDPOINT + "/bind",
+        headers=auth,
+        json={"app_id": APP, "app_secret": BIND_SECRET},
+    )
+    assert bound.status_code == 200
+    row = repos.proactive_onboarding_repo.by_user(uid)
+    instance_id = row["connector_id"]
+    url = f"/api/connector-instances/{instance_id}"
+    zh_auth = {**auth, "Accept-Language": "zh"}
+    connectors = onboarding.onboarding_for(srv)._connectors()
+    initial = connectors.decrypt(instance_id)
+    for patch in (
+        {"credentials": {"app_secret": "replacement"}},
+        {"credentials": {}},
+        {"shared": True},
+        {"visibility": "groups", "group_ids": ["team"]},
+    ):
+        response = await client.patch(
+            url, headers=zh_auth, json={**patch, "display_name": "Unapplied name"}
+        )
+        assert response.status_code == 403
+        assert "个人飞书主动提醒" in response.json()["error"]["details"]["reason"]
+        assert repos.connector_repo.get(instance_id).display_name != "Unapplied name"
+        assert connectors.decrypt(instance_id) == initial
+    renamed = await client.patch(url, headers=auth, json={"display_name": "New name"})
+    assert renamed.status_code == 200
+    assert connectors.decrypt(instance_id)["user_auth_scopes"] == list(PERSONAL_FEISHU_MIN_SCOPES)
+
+    # Simulate credentials saved before the fix, with the scope fields missing.
+    initial.pop("user_auth_scopes")
+    initial.pop("user_auth_domains")
+    connectors.encrypt_and_store(instance_id=instance_id, payload=initial)
+    old_key = initial["cli_config_key"]
+    live_dir = connectors.feishu_cli_config_dir(old_key)
+    live_marker = live_dir / "live-profile"
+    live_marker.touch()
+    channel = srv.app_runtime.gateway._channel_manager.get_channel(row["channel_id"])
+    dm(channel, "owner", "ou_owner", "on_owner")
+    start = Mock(
+        return_value={
+            "device_code": "mock-managed-device-code",
+            "verification_url": "https://accounts.feishu.cn/device",
+            "expires_in": 600,
+        }
+    )
+    complete = Mock(return_value={"ok": True})
+    identity = Mock(
+        side_effect=[
+            {"open_id": "ou_other", "union_id": "on_owner"},
+            {"open_id": "ou_owner", "union_id": "on_other"},
+            {"open_id": "ou_owner", "union_id": "on_owner", "tenant_key": "tenant"},
+        ]
+    )
+    monkeypatch.setattr(connector_service, "start_user_device_login", start)
+    monkeypatch.setattr(connector_service, "complete_user_device_login", complete)
+    monkeypatch.setattr(connector_service, "verify_personal_user_grant", identity)
+    ordinary_auth = "/api/connectors/feishu-cli/user-auth"
+    ordinary_credentials = {"app_id": APP, "app_secret": BIND_SECRET}
+    ordinary_start = await client.post(
+        ordinary_auth + "/start", headers=auth, json=ordinary_credentials
+    )
+    assert ordinary_start.status_code == 403
+    ordinary_complete = await client.post(
+        ordinary_auth + "/complete",
+        headers=auth,
+        json={
+            **ordinary_credentials,
+            "cli_config_key": "unclaimed-config",
+            "device_code": "other-device-code",
+        },
+    )
+    assert ordinary_complete.status_code == 403
+    start.assert_not_called()
+    complete.assert_not_called()
+    for attempt in range(3):
+        started = await client.post(
+            url + "/feishu-user-auth/start",
+            headers=auth,
+            json={"domains": ["all"], "scopes": ["search:docs:read"]},
+        )
+        assert started.status_code == 200
+        assert started.json()["cli_config_key"] == old_key
+        pending_dir = start.call_args.kwargs["config_dir"]
+        assert pending_dir != live_dir
+        assert start.call_args.kwargs["domains"] == []
+        assert start.call_args.kwargs["scopes"] == list(PERSONAL_FEISHU_MIN_SCOPES)
+        complete_args = {"cli_config_key": old_key, "check_search_docs": True}
+        wrong_code = await client.post(
+            url + "/feishu-user-auth/complete",
+            headers=auth,
+            json={**complete_args, "device_code": "other-device-code"},
+        )
+        assert wrong_code.status_code == 403
+        assert complete.call_count == attempt
+        finished = await client.post(
+            url + "/feishu-user-auth/complete",
+            headers=zh_auth,
+            json={**complete_args, "device_code": started.json()["device_code"]},
+        )
+        assert complete.call_args.kwargs["check_search_docs"] is False
+        assert complete.call_args.kwargs["config_dir"] == pending_dir
+        assert identity.call_args.kwargs["config_dir"] == pending_dir
+        if attempt < 2:
+            assert finished.status_code == 403
+            assert "已绑定账号" in finished.json()["error"]["details"]["reason"]
+            assert live_marker.exists() and not pending_dir.exists()
+            assert connectors.decrypt(instance_id) == initial
+        else:
+            assert finished.status_code == 200
+            saved = connectors.decrypt(instance_id)
+            assert saved["cli_config_key"] == finished.json()["cli_config_key"] == pending_dir.name
+            assert saved["default_as"] == "user"
+            assert saved["user_auth_domains"] == []
+            assert saved["user_auth_scopes"] == list(PERSONAL_FEISHU_MIN_SCOPES)
 
 
 @pytest.mark.asyncio

@@ -6,6 +6,7 @@ import asyncio
 import logging
 import re
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
@@ -36,10 +37,15 @@ from octop.infra.connectors.custom_mcp import (
 )
 from octop.infra.connectors.default_open import merge_mcp_servers_with_defaults, read_default_open
 from octop.infra.connectors.gateway import agently_auth
-from octop.infra.connectors.gateway.cli_dirs import resolve_cli_config_key
+from octop.infra.connectors.gateway.cli_dirs import (
+    remove_connector_cli_dirs,
+    resolve_cli_config_key,
+)
 from octop.infra.connectors.gateway.feishu_user_auth import (
+    PERSONAL_FEISHU_MIN_SCOPES,
     complete_user_device_login,
     start_user_device_login,
+    verify_personal_user_grant,
 )
 from octop.infra.connectors.oauth import refresh_oauth_credentials
 from octop.infra.connectors.oauth.registry import refresh_custom_mcp_oauth
@@ -51,6 +57,8 @@ from octop.infra.utils.ulid import new_ulid
 
 if TYPE_CHECKING:
     from octop.infra.connectors.enterprise_mcp_store import EnterpriseMcpStore
+    from octop.infra.db.repos._base import DbRow
+    from octop.infra.db.repos.proactive_onboarding import ProactiveOnboardingRepo
 
 logger = logging.getLogger(__name__)
 
@@ -61,8 +69,26 @@ _QCC_LOCKS: WeakKeyDictionary[ConnectorRepo, dict[str, asyncio.Lock]] = WeakKeyD
 _AGENTLY_LOCKS: WeakKeyDictionary[ConnectorRepo, dict[str, asyncio.Lock]] = WeakKeyDictionary()
 
 
+@dataclass(frozen=True)
+class _ManagedFeishuAttempt:
+    cli_key: str
+    expires_at: float
+    device_code: str = field(repr=False)
+    binding: tuple[str, str, str]
+
+
+# HTTP requests and onboarding share the same application repository.
+_MANAGED_FEISHU_ATTEMPTS: WeakKeyDictionary[ConnectorRepo, dict[str, _ManagedFeishuAttempt]] = (
+    WeakKeyDictionary()
+)
+
+
 class ConnectorNameTakenError(ValueError):
     """Raised when a connector display name is already owned by the user."""
+
+
+class ManagedFeishuIdentityMismatch(ValueError):
+    """A managed Feishu device grant belongs to a different account."""
 
 
 def list_user_connector_instances(
@@ -89,11 +115,24 @@ class ConnectorService:
         secret_repo: SecretRepo,
         settings_repo: Any,
         config: OctopConfig,
+        proactive_onboarding_repo: ProactiveOnboardingRepo | None = None,
     ) -> None:
         self._repo = repo
         self._secret_repo = secret_repo
         self._settings_repo = settings_repo
         self._config = config
+        self._proactive_onboarding_repo = proactive_onboarding_repo
+
+    def managed_feishu_binding(self, instance_id: str) -> DbRow | None:
+        repo = self._proactive_onboarding_repo
+        return repo.by_connector(instance_id) if repo is not None else None
+
+    def _require_unmanaged_feishu_app(self, app_id: str) -> None:
+        # The CLI token store is keyed by app and user, so a second connector
+        # with the same app must not overwrite the managed grant.
+        repo = self._proactive_onboarding_repo
+        if repo is not None and repo.by_app(app_id) is not None:
+            raise OctopError.localized(ErrorCode.FORBIDDEN)
 
     def enterprise_mcp_store(self) -> EnterpriseMcpStore:
         from octop.infra.connectors.enterprise_mcp_store import EnterpriseMcpStore
@@ -165,6 +204,9 @@ class ConnectorService:
                     stored["cli_config_key"] = raw_key
                 else:
                     stored["cli_config_key"] = new_ulid()
+        self._store_credentials(instance_id, stored)
+
+    def _store_credentials(self, instance_id: str, stored: dict[str, Any]) -> None:
         stored["instance_id"] = instance_id
         expires_at = stored.get("expires_at")
         exp = int(expires_at) if expires_at is not None else None
@@ -819,6 +861,7 @@ class ConnectorService:
         app_secret = str(app_secret or "").strip()
         if not app_id or not app_secret:
             raise ValueError("app_id and app_secret are required")
+        self._require_unmanaged_feishu_app(app_id)
         cli_key = new_ulid()
         config_dir = self.feishu_cli_config_dir(cli_key)
         started = await asyncio.to_thread(
@@ -847,6 +890,7 @@ class ConnectorService:
         cli_key = self._validate_pre_save_feishu_cli_key(cli_config_key)
         if not app_id or not app_secret or not device_code or not cli_key:
             raise ValueError("app_id, app_secret, device_code and cli_config_key are required")
+        self._require_unmanaged_feishu_app(app_id)
         if self._cli_key_belongs_to_saved_feishu(cli_key):
             raise OctopError(
                 ErrorCode.FORBIDDEN,
@@ -880,6 +924,20 @@ class ConnectorService:
             raise OctopError(ErrorCode.CONNECTOR_INVALID_CREDENTIALS, "missing credentials")
         return inst, dict(self.decrypt(instance_id))
 
+    @staticmethod
+    def _verified_feishu_binding(
+        inst: ConnectorRow, row: DbRow, app_id: str
+    ) -> tuple[str, str, str]:
+        if (
+            row["user_id"] != inst.user_id
+            or inst.shared
+            or row["app_id"] != app_id
+            or not row["open_id"]
+            or not row["union_id"]
+        ):
+            raise OctopError.localized(ErrorCode.FORBIDDEN)
+        return str(row["open_id"]), str(row["union_id"]), str(row["tenant_key"])
+
     async def start_feishu_user_auth_for_instance(
         self,
         instance_id: str,
@@ -889,7 +947,7 @@ class ConnectorService:
         scopes: list[str] | None = None,
     ) -> dict[str, Any]:
         """Start device login using App Secret stored on the instance."""
-        _inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
+        inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
         app_id = str(creds.get("app_id") or "").strip()
         app_secret = str(creds.get("app_secret") or "").strip()
         if not app_id or not app_secret:
@@ -901,6 +959,38 @@ class ConnectorService:
         if not str(creds.get("cli_config_key") or "").strip():
             creds["cli_config_key"] = instance_id
         cli_key = resolve_cli_config_key(creds)
+        binding = self.managed_feishu_binding(instance_id)
+        if binding is not None:
+            expected = self._verified_feishu_binding(inst, binding, app_id)
+            # Keep a pending grant away from the live CLI profile until its owner is verified.
+            pending_key = new_ulid()
+            config_dir = self.feishu_cli_config_dir(pending_key)
+            try:
+                started = await asyncio.to_thread(
+                    start_user_device_login,
+                    config_dir=config_dir,
+                    app_id=app_id,
+                    app_secret=app_secret,
+                    domains=[],
+                    scopes=list(PERSONAL_FEISHU_MIN_SCOPES),
+                )
+                attempt = _ManagedFeishuAttempt(
+                    pending_key,
+                    time.monotonic() + min(900, max(1, int(started.get("expires_in") or 600))),
+                    started["device_code"],
+                    expected,
+                )
+            except (ValueError, KeyError, TypeError):
+                await asyncio.to_thread(remove_connector_cli_dirs, "feishu-cli", pending_key)
+                raise OctopError.localized(ErrorCode.CONNECTOR_INVALID_CREDENTIALS) from None
+            attempts = _MANAGED_FEISHU_ATTEMPTS.setdefault(self._repo, {})
+            previous = attempts.get(instance_id)
+            attempts[instance_id] = attempt
+            if previous is not None:
+                await asyncio.to_thread(remove_connector_cli_dirs, "feishu-cli", previous.cli_key)
+            return {**started, "cli_config_key": cli_key}
+
+        self._require_unmanaged_feishu_app(app_id)
         config_dir = self.feishu_cli_config_dir(cli_key)
         effective_domains = domains
         effective_scopes = scopes
@@ -934,7 +1024,7 @@ class ConnectorService:
         timeout_s: float = 120.0,
     ) -> dict[str, Any]:
         """Finish device login and persist ``default_as=user`` on the instance."""
-        _inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
+        inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
         app_id = str(creds.get("app_id") or "").strip()
         app_secret = str(creds.get("app_secret") or "").strip()
         device_code = str(device_code or "").strip()
@@ -953,6 +1043,74 @@ class ConnectorService:
                 "incomplete Feishu user auth payload",
                 details={"reason": "incomplete Feishu user auth payload"},
             )
+        binding = self.managed_feishu_binding(instance_id)
+        if binding is not None:
+            expected = self._verified_feishu_binding(inst, binding, app_id)
+            attempts = _MANAGED_FEISHU_ATTEMPTS.get(self._repo, {})
+            attempt = attempts.get(instance_id)
+            if attempt is not None and time.monotonic() >= attempt.expires_at:
+                del attempts[instance_id]
+                await asyncio.to_thread(remove_connector_cli_dirs, "feishu-cli", attempt.cli_key)
+                attempt = None
+            if attempt is None or attempt.device_code != device_code or attempt.binding != expected:
+                raise OctopError.localized(ErrorCode.FORBIDDEN)
+            del attempts[instance_id]
+            config_dir = self.feishu_cli_config_dir(attempt.cli_key)
+            stored = False
+            try:
+                result = await asyncio.to_thread(
+                    complete_user_device_login,
+                    config_dir=config_dir,
+                    app_id=app_id,
+                    app_secret=app_secret,
+                    device_code=device_code,
+                    check_search_docs=False,
+                    timeout_s=timeout_s,
+                )
+                identity = await asyncio.to_thread(
+                    verify_personal_user_grant,
+                    config_dir=config_dir,
+                    app_id=app_id,
+                    app_secret=app_secret,
+                )
+                open_id, union_id, tenant_key = expected
+                if (
+                    identity.get("open_id") != open_id
+                    or identity.get("union_id") != union_id
+                    or (identity.get("tenant_key") and identity["tenant_key"] != tenant_key)
+                ):
+                    raise ManagedFeishuIdentityMismatch()
+                current = self._repo.get(instance_id)
+                current_binding = self.managed_feishu_binding(instance_id)
+                if (
+                    current is None
+                    or current.credential_blob != inst.credential_blob
+                    or current_binding is None
+                    or self._verified_feishu_binding(current, current_binding, app_id) != expected
+                ):
+                    raise OctopError.localized(ErrorCode.FORBIDDEN)
+                creds.update(
+                    default_as="user",
+                    cli_config_key=attempt.cli_key,
+                    user_auth_domains=[],
+                    user_auth_scopes=list(PERSONAL_FEISHU_MIN_SCOPES),
+                )
+                self._store_credentials(instance_id, creds)
+                stored = True
+            except ManagedFeishuIdentityMismatch:
+                raise
+            except (ValueError, KeyError, TypeError):
+                raise OctopError.localized(ErrorCode.CONNECTOR_INVALID_CREDENTIALS) from None
+            finally:
+                if not stored:
+                    await asyncio.to_thread(
+                        remove_connector_cli_dirs, "feishu-cli", attempt.cli_key
+                    )
+            if not self._cli_key_belongs_to_saved_feishu(cli_key):
+                await asyncio.to_thread(remove_connector_cli_dirs, "feishu-cli", cli_key)
+            return {**result, "cli_config_key": attempt.cli_key, "default_as": "user"}
+
+        self._require_unmanaged_feishu_app(app_id)
         config_dir = self.feishu_cli_config_dir(cli_key)
         if check_search_docs is None:
             raw_scopes = creds.get("user_auth_scopes")

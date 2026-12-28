@@ -867,6 +867,46 @@ async def test_hub_dry_run_and_push_integrate_personal_feishu_and_degrade_gracef
 
 
 @pytest.mark.asyncio
+async def test_managed_feishu_authorization_requires_a_verified_binding(
+    repos: RepoBundle, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OCTOP_HOME", str(tmp_path))
+    uid = repos.user_repo.create(username="owner", role="user")
+    instance_id = _create_feishu_connector(repos, user_id=uid)
+    app_id = "cli_ab9bb766ef389bfa"
+    onboarding = repos.proactive_onboarding_repo
+    onboarding.create("local", str(uid), uid, "08:30")
+    assert onboarding.reserve_binding(
+        uid,
+        app_id=app_id,
+        hub_id="hub",
+        channel_id="channel",
+        connector_id=instance_id,
+        tenant_key="",
+        union_id="",
+    )
+    svc = ConnectorService(
+        repo=repos.connector_repo,
+        secret_repo=repos.secret_repo,
+        settings_repo=repos.settings_repo,
+        config=OctopConfig(),
+        proactive_onboarding_repo=onboarding,
+    )
+    with (
+        patch("octop.infra.connectors.service.start_user_device_login") as start,
+        patch("octop.infra.connectors.service.complete_user_device_login") as complete,
+    ):
+        with pytest.raises(OctopError) as denied:
+            await svc.start_feishu_user_auth_for_instance(instance_id, uid)
+        assert denied.value.code is ErrorCode.FORBIDDEN
+        with pytest.raises(OctopError) as denied:
+            await svc.complete_feishu_user_auth_for_instance(instance_id, uid, device_code="unused")
+        assert denied.value.code is ErrorCode.FORBIDDEN
+        start.assert_not_called()
+        complete.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_feishu_cli_config_key_pinned_against_cross_user_and_traversal(
     repos: RepoBundle,
     monkeypatch: pytest.MonkeyPatch,

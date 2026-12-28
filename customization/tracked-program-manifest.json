@@ -655,7 +655,7 @@
     },
     {
       "path": "octop/api/routers/connectors.py",
-      "sha256": "4700adb8f6314f5635b0651466d972f850a1daa07fc46e35c7e1a0868f655b40",
+      "sha256": "51592e59210f8ace5fd8e5422adc6ab48c5658e9dc9fdf61409666210708a2b5",
       "upstream_program_sha256": "2178a1f58bb6dd1026a8c972c8bb058b401ff97d28302528fa49a5fcd8d7c6a0",
       "changed_from_saved_original": true
     },
@@ -6517,7 +6517,7 @@
     },
     {
       "path": "octop/i18n/en.json",
-      "sha256": "45bd615ab87e060861e513c92d0091bc7af1a6cdb092286e6070304a7413723a",
+      "sha256": "b519e46293c52c43bfe01b1b22da9488d5e992ca80a616f89caff3ef07067e60",
       "upstream_program_sha256": "e2d96a5cdb9d22efa59f3b73824e8510fc87490d1c5a32926c5041796895d9b1",
       "changed_from_saved_original": true
     },
@@ -6529,7 +6529,7 @@
     },
     {
       "path": "octop/i18n/zh.json",
-      "sha256": "737096a3fc9801049d70dbf87078deffca21841745429f7836fca52a1f897f63",
+      "sha256": "07e9ca1cc36ac26c922ef764e523f30081992bebca3c7f2016dc26279b56d0cf",
       "upstream_program_sha256": "c358a60eb6adbd6163e7dfb50f28a31cf53041f6c14d78b349e229c9d7f3566d",
       "changed_from_saved_original": true
     },
@@ -11191,7 +11191,7 @@
     },
     {
       "path": "octop/infra/connectors/service.py",
-      "sha256": "3ec9730e918b95d0bd076e1974e711063671d97598fabdfb1aec3a12535651b8",
+      "sha256": "9e1caa63744b398da5e695457951c31ea3dd3ef751b35e3368698cbe770c1b52",
       "upstream_program_sha256": "bbe736a10e7ba51f5d038bdc2dc64e99c7069191069e0b724a5e9ec9019f8ecf",
       "changed_from_saved_original": true
     },
@@ -12109,7 +12109,7 @@
     },
     {
       "path": "octop/infra/db/repos/proactive_onboarding.py",
-      "sha256": "35a9c0b3ddfca9a52e9fa364032fd55f5395dfbb8530eae8b588c77c13742180",
+      "sha256": "ec0303473247f5702fb1b25b748287f63560c9f4266211e8f5f5955aecfce5ac",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
@@ -13291,7 +13291,7 @@
     },
     {
       "path": "octop/infra/proactive/onboarding.py",
-      "sha256": "a0ff0e212c69745ae3411deeaf12a7a1dac2268e9a71f194c720610f87367790",
+      "sha256": "b643c6961f77b59b59ca76e5b9133230461da280448507ffae5ce0ea9f97d48b",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
