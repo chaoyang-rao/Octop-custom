@@ -77,7 +77,10 @@ _HEADING = re.compile(r"^#{1,6}\s+")
 _LIST = re.compile(r"^(?:[-*+•]\s+|\d+[.)]\s+)")
 _METRIC = re.compile(r"^\*\*(.+?)\*\*(?:\s*[：:]\s*(.*))?$")
 _LEGACY_SECTION = re.compile(r"^【(异常关注|平稳追踪|异常)】\s*")
-_EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-])([A-Za-z0-9._%+-]*)(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
+_EMAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-])([A-Za-z0-9._%+-]*)(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})"
+    r"(?![A-Za-z0-9._%+-])"
+)
 _MOBILE_RE = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
 _PY_TRACEBACK = re.compile(
     r"Traceback \(most recent call last\):[\s\S]*?(?=\n\s*\n|\Z)",
@@ -96,9 +99,12 @@ _UUID_TOKEN = re.compile(
 _IDENT_TOKEN = re.compile(r"[A-Za-z0-9_]+")
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 _HEX_LETTERS = frozenset("abcdefABCDEF")
-_HASH_MACHINE_SUFFIX = re.compile(r"(?:\s*·\s*|\s*-\s*)[0-9a-f]{6,12}\b", re.I)
+_HASH_MACHINE_SUFFIX = re.compile(
+    r"(?:\s*·\s*|\s*-\s*)(?=[0-9a-fA-F]*[a-fA-F])[0-9a-fA-F]{6,12}(?![A-Za-z0-9])",
+)
 _INTERNAL_ID_KV = re.compile(
-    r"\b(?:internal_id|raw_id|row_id|record_pk|sha256|md5)\s*[:=：]\s*[A-Za-z0-9_.-]{3,64}",
+    r"(?<![A-Za-z0-9])(?:internal_id|raw_id|row_id|record_pk|sha256|md5)\s*[:=：]\s*"
+    r"[A-Za-z0-9_.-]{3,64}(?![A-Za-z0-9])",
     re.I,
 )
 _PERSONAL_SOURCE_ZH = {

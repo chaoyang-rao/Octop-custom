@@ -593,3 +593,67 @@ def test_morning_brief_visible_text_sanitizes_probe_secrets() -> None:
     assert _PROBE_PHONE not in cleaned
     assert _PROBE_HASH not in cleaned
     assert "Traceback" not in cleaned
+
+
+def test_sanitize_redacts_email_and_sha256_adjacent_to_chinese() -> None:
+    email_text = "联系foo@bar.com查看"
+    hash_text = "哈希sha256=deadbeef1234567890abcd结束"
+    cleaned_email = sanitize_visible_text(email_text, preserve_markdown=True)
+    cleaned_hash = sanitize_visible_text(hash_text, preserve_markdown=True)
+    assert "foo@bar.com" not in cleaned_email
+    assert "f***@bar.com" in cleaned_email
+    assert cleaned_email.startswith("联系") and cleaned_email.endswith("查看")
+    assert "sha256" not in cleaned_hash.lower()
+    assert "deadbeef1234567890abcd" not in cleaned_hash
+    brief = BriefPresentation(
+        expert_name="售后质量",
+        preference="",
+        sections=[
+            BriefSection(
+                "anomaly",
+                [BriefMetric("交付时效", [email_text, hash_text])],
+            )
+        ],
+        notes=["📅 截至 12-27"],
+    )
+    serialized = json.dumps(
+        build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=True),
+        ensure_ascii=False,
+    )
+    assert "foo@bar.com" not in serialized
+    assert "deadbeef1234567890abcd" not in serialized
+    assert "sha256=" not in serialized.lower()
+
+
+def test_sanitize_keeps_decimal_negative_amounts() -> None:
+    samples = ("金额 -123456 元", "波动 -98765432", "环比 -123456 元，仍需关注")
+    for sample in samples:
+        cleaned = sanitize_visible_text(sample, preserve_markdown=True)
+        assert sample in cleaned or cleaned == sample
+        if "-123456" in sample:
+            assert "-123456" in cleaned
+        if "-98765432" in sample:
+            assert "-98765432" in cleaned
+    brief = BriefPresentation(
+        expert_name="售后质量",
+        preference="",
+        sections=[
+            BriefSection(
+                "stable",
+                [
+                    BriefMetric("利润", ["金额 -123456 元"]),
+                    BriefMetric("波动", ["差值 -98765432 元"]),
+                ],
+            )
+        ],
+        notes=["📅 截至 12-27"],
+    )
+    serialized = json.dumps(
+        build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=False),
+        ensure_ascii=False,
+    )
+    assert "123456" in serialized and "元" in serialized
+    assert "-**123456 元**" in serialized or "-123456 元" in serialized
+    assert "98765432" in serialized
+    assert "金额" in serialized
+    assert sanitize_visible_text("专家 · 2a48f3dd", preserve_markdown=True) == "专家"
