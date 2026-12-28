@@ -111,6 +111,7 @@ class SourceHealthReport:
     summary_line: str
     # Internal structured business observations are never returned by to_dict().
     verified_snapshots: list[tuple[ProbeEvidence, dict[str, Any]]] = field(default_factory=list)
+    retryable: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -625,6 +626,7 @@ def _blocked_report(
     action: RecommendedAction,
     summary: str,
     blocked: list[dict[str, str]] | None = None,
+    retryable: bool = False,
 ) -> SourceHealthReport:
     return SourceHealthReport(
         source=source,
@@ -635,6 +637,7 @@ def _blocked_report(
         has_valid_time_meta=False,
         recommended_action=action,
         summary_line=summary,
+        retryable=retryable,
     )
 
 
@@ -697,6 +700,23 @@ def source_still_authorized(
     return True
 
 
+def enterprise_mcp_needs_reauthorization(
+    connector_service: ConnectorService, source: ProactiveSource, *, user_id: int
+) -> bool:
+    if source.user_id != user_id:
+        return False
+    store = connector_service.enterprise_mcp_store()
+    state = store.state(user_id)
+    if not state["allow_use"] or source.entry_id in state["local_disabled"]:
+        return False
+    return any(
+        item["mcp_server_name"] == source.mcp_server_name
+        and item["status"] == "active"
+        and not item["has_credentials"]
+        for item in store.instances(user_id, set())
+    )
+
+
 def _spec_binding(spec: Mapping[str, Any]) -> str:
     payload = {
         "url": str(spec.get("url") or ""),
@@ -757,12 +777,12 @@ class HttpProbeRuntime:
         spec = await self._fresh_spec(source)
         if source.source_kind == "enterprise_mcp":
             if self._enterprise_sync is None or self._connector_service is None:
-                raise PermissionError("enterprise MCP live authorization unavailable")
+                raise ProbeRoundAborted("enterprise MCP live authorization unavailable")
             fingerprint = self._connector_service.enterprise_mcp_fingerprint(
                 source.user_id, source.mcp_server_name, spec
             )
             if not fingerprint:
-                raise PermissionError("enterprise MCP binding changed")
+                raise ProbeRoundAborted("enterprise MCP binding changed")
             from octop.infra.connectors.accounts.actor import authenticated_vault_actor
 
             with authenticated_vault_actor(source.user_id):
@@ -934,6 +954,8 @@ async def build_http_probe_runtime(
 
     def _revalidate(source: ProactiveSource) -> None:
         if not source_still_authorized(connector_service, source, user_id=user_id):
+            if source.user_id == user_id and source.source_kind == "enterprise_mcp":
+                raise ProbeRoundAborted("enterprise MCP authorization could not be revalidated")
             raise PermissionError("source authorization recheck failed")
 
     return HttpProbeRuntime(
@@ -968,12 +990,18 @@ async def run_first_day_health_check(
     if source.trust_state == "auth_expired":
         source.reason = "auth expired; no probe"
         return _blocked_report(
-            source, action="auth_expired", summary=f"{source.display_name}：授权已过期，未探测"
+            source,
+            action="auth_expired",
+            summary=f"{source.display_name}：授权已过期，未探测",
+            retryable=True,
         )
     if source.trust_state == "unavailable":
         source.reason = source.reason or "source unavailable; no probe"
         return _blocked_report(
-            source, action="blocked", summary=f"{source.display_name}：源不可用，未探测"
+            source,
+            action="blocked",
+            summary=f"{source.display_name}：源不可用，未探测",
+            retryable=True,
         )
     if source.trust_state == "blocked_write":
         source.reason = source.reason or "blocked_write; no probe"
@@ -1020,7 +1048,10 @@ async def run_first_day_health_check(
         source.reason = sanitize_payload(str(exc) or "authorization recheck failed")
         await _close_runtime(runtime)
         return _blocked_report(
-            source, action="auth_expired", summary=f"{source.display_name}：授权复核失败，未探测"
+            source,
+            action="auth_expired",
+            summary=f"{source.display_name}：授权复核失败，未探测",
+            retryable=True,
         )
     except ProbeRoundAborted as exc:
         source.trust_state = "candidate_unverified"
@@ -1030,13 +1061,17 @@ async def run_first_day_health_check(
             source,
             action="candidate_manual_review",
             summary=f"{source.display_name}：工具清单异常，本轮体检中止",
+            retryable=True,
         )
     except Exception as exc:
         source.trust_state = "unavailable"
         source.reason = sanitize_payload(str(exc) or "tool listing failed")
         await _close_runtime(runtime)
         return _blocked_report(
-            source, action="blocked", summary=f"{source.display_name}：工具清单不可用"
+            source,
+            action="blocked",
+            summary=f"{source.display_name}：工具清单不可用",
+            retryable=True,
         )
     except BaseException:
         await _close_runtime(runtime)
@@ -1151,6 +1186,7 @@ async def run_first_day_health_check(
             source,
             action="candidate_manual_review",
             summary=f"{source.display_name}：会话绑定已变化，本轮体检中止",
+            retryable=True,
         )
     except BaseException:
         await _close_runtime(runtime)

@@ -39,6 +39,7 @@ from octop.infra.connectors.proactive_discovery import (
     SourceHealthReport,
     build_http_probe_runtime,
     discover_proactive_sources,
+    enterprise_mcp_needs_reauthorization,
     run_first_day_health_check,
     source_still_authorized,
 )
@@ -823,6 +824,11 @@ class ProactiveAdvisorService:
                     continue
                 source.visible_agent_ids.append(hub_id)
             visible_sources[source.source_id] = source
+            if source.source_kind == "enterprise_mcp" and source_still_authorized(
+                self._connectors, source, user_id=uid
+            ):
+                # A previous authorization warning can outlive its probe's daily lease.
+                repo.invalidate_source_findings(uid, hub_id, source.source_id, "R7", now=now)
             key = f"health:{date}:{phase}:{source.source_id}:{source.config_fingerprint}"
             lease_start = int(self.engine.clock())
             claim = repo.claim_run(uid, hub_id, key, now=lease_start, lease_seconds=540)
@@ -846,7 +852,7 @@ class ProactiveAdvisorService:
                     self._connectors, source, user_id=uid
                 ):
                     reports.append(report)
-                success = True
+                success = not report.retryable
             except Exception:
                 logger.warning(
                     "Proactive read failed for source %s", source.source_id, exc_info=True
@@ -1093,7 +1099,22 @@ class ProactiveAdvisorService:
                 ):
                     return False
                 if loop is None:
-                    return self._private_target(uid, hub_id) == (channel_id, recipient) and all(
+                    if self._private_target(uid, hub_id) != (channel_id, recipient):
+                        return False
+                    if (
+                        finding["scenario_code"] == "R7"
+                        and checked_sources
+                        and all(
+                            source.source_kind == "enterprise_mcp" for source in checked_sources
+                        )
+                    ):
+                        return all(
+                            enterprise_mcp_needs_reauthorization(
+                                self._connectors, source, user_id=uid
+                            )
+                            for source in checked_sources
+                        )
+                    return all(
                         source_still_authorized(self._connectors, source, user_id=uid)
                         for source in checked_sources
                     )

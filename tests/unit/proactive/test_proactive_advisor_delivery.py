@@ -11,6 +11,7 @@ from octop_gateway.models import ChannelSubject, InboundMessage, TextContent
 from octop.config import OctopConfig
 from octop.infra.briefs.personal_feishu import PersonalFeishuDigest, SourceFetchStatus
 from octop.infra.briefs.runner import DailyBriefService
+from octop.infra.connectors.enterprise_catalog import build_snapshot
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.thread_messages import ThreadMessageInput
@@ -283,3 +284,87 @@ async def test_intraday_preflight_revalidates_and_delivers_to_verified_open_id(
 
     repos.settings_repo.set(key, '{"subject":"on_owner"}')
     assert advisor._private_target(uid, HUB) == (CHANNEL, "on_owner")
+
+
+@pytest.mark.asyncio
+async def test_enterprise_grant_recovery_clears_warning_and_retries_same_day(
+    delivery: AdvisorFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    advisor, send = delivery.advisor, delivery.send
+    uid = seed_hub(advisor, verified_id="on_owner", last_active=NOW - 3600)
+    repos = advisor._repos
+    hub = repos.user_brief_repo.get_preference(uid, HUB)
+    monkeypatch.setattr(
+        advisor._connectors,
+        "_config",
+        replace(advisor._connectors._config, enterprise_authority_url="https://company.example"),
+    )
+    store = advisor._connectors.enterprise_mcp_store()
+    snapshot = build_snapshot(
+        revision=1,
+        published_at=NOW,
+        entries=[
+            {
+                "entry_id": "quality",
+                "display_name": "Quality",
+                "description": "Quality tools",
+                "url": "https://quality.example/mcp",
+                "auth_kind": "bearer",
+                "enabled": True,
+                "allowed_subjects": [],
+            }
+        ],
+    )
+    store.receive(uid, "member", snapshot)
+    name = store.server_name("quality", user_id=uid)
+    repos.agent_repo.update_config(HUB, mcp_servers=f'["{name}"]')
+    before = store.activate_pending(uid)
+    store.finish_apply(uid, before)
+
+    runtime = MagicMock()
+    runtime.aclose = AsyncMock()
+    runtime.list_tools = AsyncMock(
+        side_effect=[
+            ConnectionError("temporary gateway failure"),
+            [{"name": "delete_all", "readOnlyHint": False}],
+        ]
+    )
+    runtime.call_tool = AsyncMock()
+    monkeypatch.setattr(
+        "octop.infra.proactive.service.build_http_probe_runtime",
+        AsyncMock(return_value=runtime),
+    )
+    visible, _ = await advisor._scan_business_sources(hub, NOW)
+    [source] = visible.values()
+    assert source.trust_state == "auth_expired"
+    [row] = advisor.engine.repo.list_pending_findings(uid, HUB, biz_date="2026-12-28", now=NOW)
+    assert row["scenario_code"] == "R7"
+    runtime.list_tools.assert_not_awaited()
+    finding = advisor.engine._public(row)
+    reservation = advisor.engine.reserve_delivery(
+        uid,
+        HUB,
+        kind="intraday",
+        delivery_key="quality-auth",
+        finding_ids=[finding["finding_id"]],
+        now=NOW,
+    )
+    assert reservation
+    store.stage_credentials(uid, store.desired_entry(uid, "quality"), {"token": "renewed"})
+    before = store.activate_pending(uid)
+    store.finish_apply(uid, before)
+    target = advisor._private_target(uid, HUB)
+    assert target is not None
+    await advisor._send_finding(
+        hub, target, finding, "quality-auth", reservation, NOW, sources=(source,)
+    )
+    send.assert_not_awaited()
+
+    for offset in (900, 1800, 2700):
+        await advisor._scan_business_sources(hub, NOW + offset)
+    assert runtime.list_tools.await_count == 2
+    runtime.call_tool.assert_not_awaited()
+    pending = advisor.engine.repo.list_pending_findings(
+        uid, HUB, biz_date="2026-12-28", now=NOW + 2700
+    )
+    assert all(item["scenario_code"] != "R7" for item in pending)

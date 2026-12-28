@@ -11119,7 +11119,7 @@
     },
     {
       "path": "octop/infra/connectors/proactive_discovery.py",
-      "sha256": "83d5424e65cb3e78d6296a299347d60e639c3a705518d6e508094ac91bc28b15",
+      "sha256": "0b837200bd631cf148a6b7068e086c5862ed5d2df6eeaf508fce85a6758ef63d",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
@@ -13225,7 +13225,7 @@
     },
     {
       "path": "octop/infra/proactive/service.py",
-      "sha256": "ab01022c0f72c55abced4321548de81d50337d3d52455c096e7e893638632549",
+      "sha256": "8c2d460da190c049a8ba7f6a39ad6268436fa98821e119039467cceccee24e77",
       "upstream_program_sha256": "ad755ed70f3908c702cd5cdbe7ea37d2a1bfa30260ddac96d15a686b0638e1ed",
       "changed_from_saved_original": true
     },

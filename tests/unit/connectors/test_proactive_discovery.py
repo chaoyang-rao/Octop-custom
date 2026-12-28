@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +25,7 @@ from octop.infra.connectors.proactive_discovery import (
     HttpProbeRuntime,
     ProactiveSource,
     ProbeRoundAborted,
+    build_http_probe_runtime,
     discover_proactive_sources,
     run_first_day_health_check,
     schema_fingerprint_for,
@@ -38,6 +40,7 @@ from octop.infra.connectors.proactive_policy import (
     unwrap_probe_payload,
 )
 from octop.infra.connectors.probe import normalize_tools, tool_record
+from octop.infra.errors import ErrorCode, OctopError
 
 
 class FakeRuntime:
@@ -130,6 +133,33 @@ def _discover(node: Any, user_id: int, **kwargs: Any) -> list[ProactiveSource]:
 
 def _by_kind(sources: list[ProactiveSource], kind: str) -> list[ProactiveSource]:
     return [item for item in sources if item.source_kind == kind]
+
+
+async def test_enterprise_revalidation_failure_is_retryable_without_expiring_grant(
+    node: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await authorize(node)
+    uid = node.alice.id
+    [source] = _by_kind(_discover(node, uid), "enterprise_mcp")
+    runtime = await build_http_probe_runtime(node.connector, uid, enterprise_sync=node.sync)
+    original = node.connector.enterprise_mcp_fingerprint
+    monkeypatch.setattr(node.connector, "enterprise_mcp_fingerprint", lambda *_a: None)
+    changed = await run_first_day_health_check(source, runtime=runtime)
+    assert changed.retryable and changed.recommended_action == "candidate_manual_review"
+    assert changed.source.reason == "enterprise MCP binding changed"
+    monkeypatch.setattr(node.connector, "enterprise_mcp_fingerprint", original)
+
+    node.client.fetch_mcp_catalog.side_effect = OctopError.localized(
+        ErrorCode.ENTERPRISE_LOGIN_REQUIRED
+    )
+    login_missing = await run_first_day_health_check(replace(source), runtime=runtime)
+    assert login_missing.retryable and login_missing.source.trust_state == "unavailable"
+    assert node.store.state(uid)["sync_error"] == ErrorCode.ENTERPRISE_LOGIN_REQUIRED.value
+    assert node.store.authorized(uid, node.store.desired_entry(uid, source.entry_id))
+    denied = await run_first_day_health_check(source, runtime=runtime)
+    assert denied.retryable and denied.recommended_action == "candidate_manual_review"
+    assert denied.source.reason == "enterprise MCP authorization could not be revalidated"
+    assert not denied.evidences
 
 
 async def test_discover_enterprise_custom_shared_experts_and_dedup(node: Any) -> None:
