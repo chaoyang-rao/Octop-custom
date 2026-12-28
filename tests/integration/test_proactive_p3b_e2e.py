@@ -97,7 +97,7 @@ def test_sqlite_037_preserves_rows_and_constraints(
     for _ in range(2):
         migrate.run_migrations(pool)
     with pool.transaction() as conn:
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 38
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 39
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         before = conn.execute(
             "SELECT revision,loop_id FROM proactive_findings WHERE finding_id='old'"

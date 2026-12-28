@@ -1,0 +1,33 @@
+[Unit]
+Description=Octop personal proactive reminders pilot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=octop-proactive
+Group=octop-proactive
+StateDirectory=octop-proactive
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/octop-proactive
+EnvironmentFile=/etc/octop-proactive/instance.env
+LoadCredential=pilot-internal-token:/etc/octop-proactive/internal-token
+Environment=OCTOP_PROACTIVE_INTERNAL_TOKEN_FILE=%d/pilot-internal-token
+ExecStart=/opt/octop-proactive/venv/bin/octop run
+Environment=HOME=/var/lib/octop-proactive OCTOP_HOME=/var/lib/octop-proactive
+Environment=LARKSUITE_CLI_CONFIG_DIR=/var/lib/octop-proactive/lark-cli/config
+Environment=LARKSUITE_CLI_DATA_DIR=/var/lib/octop-proactive/lark-cli/data
+Environment=OCTOP_BIND_HOST=127.0.0.1 OCTOP_PORT=18288
+Environment=OCTOP_PROACTIVE_PILOT_MODE=true OCTOP_ENTERPRISE_CENTER_ENABLED=false
+Environment=PATH=/opt/octop-proactive/bin:/opt/octop-proactive/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/octop-proactive
+InaccessiblePaths=-/var/lib/octop-enterprise -/var/lib/octop-feishu-node
+UMask=0077
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

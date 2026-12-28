@@ -600,9 +600,9 @@ async def test_repairs_imported_037_watermark(world: World) -> None:
     db = world.advisor._repos.db
     with db.transaction() as conn:
         conn.execute("DROP TABLE proactive_action_tokens")
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 38
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 39
     run_migrations(db)
     run_migrations(db)
     with db.connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM proactive_action_tokens").fetchone()[0] == 0
-        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 38
+        assert conn.execute("SELECT version FROM _schema_version").fetchone()[0] == 39

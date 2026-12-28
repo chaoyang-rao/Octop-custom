@@ -50,6 +50,7 @@ PROACTIVE_ACTION_MUTE_SOURCE = "proactive_mute_source"
 PROACTIVE_ACTION_ACCEPT_SOURCE = "proactive_accept_source"
 PROACTIVE_ACTION_MEMORY_KEEP = "proactive_memory_keep"
 PROACTIVE_ACTION_MEMORY_DISABLE = "proactive_memory_disable"
+ONBOARDING_CONFIRM = "proactive_onboarding_confirm"
 
 PROACTIVE_CARD_ACTIONS = frozenset(
     {
@@ -60,6 +61,7 @@ PROACTIVE_CARD_ACTIONS = frozenset(
         PROACTIVE_ACTION_ACCEPT_SOURCE,
         PROACTIVE_ACTION_MEMORY_KEEP,
         PROACTIVE_ACTION_MEMORY_DISABLE,
+        ONBOARDING_CONFIRM,
     }
 )
 
@@ -1133,3 +1135,42 @@ def render_proactive_fallback(finding: Mapping[str, Any] | Any) -> str:
         elif elem.get("tag") == "note":
             parts.append(" ".join(p["content"] for p in elem.get("elements", [])))
     return "\n".join(filter(None, parts))
+
+
+def render_onboarding_card(
+    *,
+    locale: str,
+    delivery_key: str = "",
+    action_id: str = "",
+    ready: bool = False,
+) -> dict[str, Any]:
+    from octop.i18n import tr
+
+    title = tr(
+        "proactiveOnboarding.cardReady" if ready else "proactiveOnboarding.cardWelcome", locale
+    )
+    text = tr("proactiveOnboarding.cardSources", locale)
+    elements = _wrap_body([_rich_text(text)], COLOR_SUCCESS if ready else COLOR_INFO)
+    if not ready:
+        elements.append(
+            {
+                "tag": "action",
+                "actions": [
+                    {
+                        "tag": "button",
+                        "type": "primary",
+                        "text": _plain_text(tr("proactiveOnboarding.cardConfirm", locale)),
+                        "value": proactive_action_value(
+                            action=ONBOARDING_CONFIRM, action_id=action_id, finding_id=delivery_key
+                        ),
+                    }
+                ],
+            }
+        )
+    return _enforce_card_byte_limit(
+        {
+            "config": _card_config(),
+            "header": {"template": "green" if ready else "blue", "title": _plain_text(title)},
+            "elements": elements,
+        }
+    )

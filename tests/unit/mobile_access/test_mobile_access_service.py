@@ -164,3 +164,44 @@ def test_chat_scoped_device_reads_models_but_not_agent_configuration():
     ]:
         with pytest.raises(OctopError):
             authorize_device_path(session, path, method)
+
+
+def test_enterprise_device_onboarding_is_limited_to_exact_routes_and_methods():
+    from octop.infra.auth.enterprise import PROACTIVE_CENTER_PATH
+    from octop.infra.mobile_access.access import authorize_device_path
+    from octop.infra.mobile_access.service import DeviceSession
+
+    session = DeviceSession(1, "device", ("enterprise",), 9999999999)
+    root = PROACTIVE_CENTER_PATH
+    attempt = root + "/oauth/status/" + "A" * 26
+    writes = [root + suffix for suffix in ("/bind", "/reminder", "/oauth/start", "/welcome")]
+
+    authorize_device_path(session, root, "GET")
+    authorize_device_path(session, attempt, "GET")
+    for path in writes:
+        authorize_device_path(session, path, "POST")
+
+    for method, path in [
+        ("POST", root),
+        ("HEAD", root),
+        ("DELETE", root),
+        ("GET", root + "/"),
+        ("GET", attempt[:-1]),
+        ("GET", attempt + "A"),
+        ("GET", attempt[:-1] + "a"),
+        ("GET", attempt + "/extra"),
+        ("POST", attempt),
+        *[("GET", path) for path in writes],
+        ("POST", root + "/welcome/extra"),
+        ("POST", root + "/migrate-cloud"),
+        ("GET", "/api/internal/proactive/onboarding"),
+        ("GET", "/api/briefs/proactive/onboarding"),
+        ("GET", "/api/users"),
+    ]:
+        with pytest.raises(OctopError, match="purpose-limited"):
+            authorize_device_path(session, path, method)
+
+    for scopes in [("chat",), ("enterprise", "chat")]:
+        other = DeviceSession(1, "device", scopes, 9999999999)
+        with pytest.raises(OctopError):
+            authorize_device_path(other, root, "GET")

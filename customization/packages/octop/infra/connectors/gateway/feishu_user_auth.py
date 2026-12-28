@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -94,6 +95,7 @@ def complete_user_device_login(
     app_secret: str,
     device_code: str,
     check_search_docs: bool = True,
+    timeout_s: float = 120.0,
 ) -> dict[str, Any]:
     """Finish device-code login and switch default identity to user."""
     code = str(device_code or "").strip()
@@ -103,7 +105,7 @@ def complete_user_device_login(
     run_cli(
         [binary, "auth", "login", "--device-code", code, "--json"],
         env=env,
-        timeout_s=120.0,
+        timeout_s=timeout_s,
     )
     run_cli([binary, "config", "default-as", "user"], env=env, timeout_s=30.0)
     status = read_auth_status(binary=binary, env=env)
@@ -248,3 +250,43 @@ def _extract_user_code(verification_url: str, payload: dict[str, Any]) -> str | 
         return str(vals[0]) if vals else None
     except Exception:
         return None
+
+
+def verify_personal_user_grant(
+    *,
+    config_dir: Path,
+    app_id: str,
+    app_secret: str,
+) -> dict[str, Any]:
+    """Verify the stored device grant and fetch the app-scoped Feishu account."""
+    binary, env = _prepare(config_dir, app_id=app_id, app_secret=app_secret, default_as="user")
+    status = read_auth_status(binary=binary, env=env)
+    identity = status.get("identities", {}).get("user", {})
+    if (
+        status.get("appId") != app_id
+        or not identity.get("available")
+        or datetime.fromisoformat(str(identity.get("refreshExpiresAt") or "")) <= datetime.now(UTC)
+    ):
+        raise ValueError("Feishu user grant is not refreshable")
+    check = _parse_json_object(
+        run_cli(
+            [binary, "auth", "check", "--scope", " ".join(PERSONAL_FEISHU_MIN_SCOPES)],
+            env=env,
+            timeout_s=30.0,
+        )
+    )
+    if check.get("ok") is not True or set(check.get("granted", ())) != set(
+        PERSONAL_FEISHU_MIN_SCOPES
+    ):
+        raise ValueError("Feishu user grant is missing required scopes")
+    response = _parse_json_object(
+        run_cli(
+            [binary, "api", "GET", "/open-apis/authen/v1/user_info", "--as", "user"],
+            env=env,
+            timeout_s=30.0,
+        )
+    )
+    data = response.get("data")
+    if not isinstance(data, dict):
+        raise ValueError("Feishu user identity is unavailable")
+    return data

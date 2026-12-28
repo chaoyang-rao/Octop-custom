@@ -75,12 +75,14 @@ from octop.infra.gateway.feishu_delivery import (
 from octop.infra.gateway.process import build_harness_request
 from octop.infra.history.projection import message_inputs
 from octop.infra.knowledge.default_open import stamp_turn_knowledge_config
+from octop.infra.proactive.onboarding import pilot_delivery_allowed
 from octop.infra.users.groups import expert_visible_to
 from octop.infra.utils.llm_text import strip_thinking
 from octop.infra.utils.locale import Locale, locale_from_user_row, resolve_user_locale
 from octop.infra.utils.ulid import new_ulid
 
 if TYPE_CHECKING:
+    from octop.config import OctopConfig
     from octop.infra.agents.manager import AgentManager
     from octop.infra.cron.manager import CronManager
     from octop.infra.db.repos.sessions import SessionRow
@@ -440,6 +442,7 @@ class DailyBriefService:
         self._per_source_timeout_seconds = float(per_source_timeout_seconds)
         self._personal_feishu_collector = personal_feishu_collector
         self.proactive_engine = proactive_engine
+        self.pilot_config: OctopConfig | None = None
         self.proactive_morning_gate: Callable[[int, str, int], Awaitable[bool]] | None = None
 
     def replace_repos(self, repos: RepoBundle) -> None:
@@ -449,8 +452,26 @@ class DailyBriefService:
     def extractor(self) -> UserBriefExtractor:
         return UserBriefExtractor(self._repos.db, self._repos.user_brief_repo)
 
+    def _pilot_delivery_allowed(self, user_id: int) -> bool:
+        config = self.pilot_config
+        return config is None or pilot_delivery_allowed(config, self._repos, user_id)
+
+    def extract_due_digests(self) -> None:
+        config = self.pilot_config
+        if config is None or not config.proactive_pilot_mode:
+            self.extractor.extract_incremental()
+            return
+        for user in self._repos.user_repo.list():
+            if self._pilot_delivery_allowed(user.id):
+                self.extractor.extract_incremental(user_id=user.id)
+
     def _verified_feishu_ids_for_user(self, user_id: int) -> set[str]:
         """Collect server-verified personal Feishu open_id/union_id bindings for ``user_id``."""
+        if self.pilot_config is not None and self.pilot_config.proactive_pilot_mode:
+            row = self._repos.proactive_onboarding_repo.by_user(user_id)
+            if row and self._pilot_delivery_allowed(user_id):
+                return {str(row["union_id"]), str(row["open_id"])}
+            return set()
         ids: set[str] = set()
         # 1. Enterprise Feishu verified sender (stored by authorize_feishu_sender).
         raw_sender = self._repos.secret_repo.get(f"enterprise.board_sender.{user_id}")
@@ -554,6 +575,22 @@ class DailyBriefService:
 
         Returns ``(channel_id, union_id, held_locally)`` or ``None`` when unavailable.
         """
+        if self.pilot_config is not None and self.pilot_config.proactive_pilot_mode:
+            row = self._repos.proactive_onboarding_repo.by_user(user_id)
+            if (
+                row
+                and self._pilot_delivery_allowed(user_id)
+                and row["hub_agent_id"] == agent_id
+                and row["open_id"]
+            ):
+                channel = self._repos.channel_repo.get(row["channel_id"])
+                if channel and channel.user_id == user_id and channel.agent_id == agent_id:
+                    return (
+                        channel.channel_id,
+                        row["open_id"],
+                        self._channel_held_locally(channel.channel_id),
+                    )
+            return None
         verified_ids = self._verified_feishu_ids_for_user(user_id)
         union_id = next((v for v in sorted(verified_ids) if v.startswith("on_")), None)
         if not union_id:
@@ -565,9 +602,9 @@ class DailyBriefService:
         ]
         if not feishu_channels:
             return None
-        for row in feishu_channels:
-            if self._channel_held_locally(row.channel_id):
-                return (row.channel_id, union_id, True)
+        for feishu_channel in feishu_channels:
+            if self._channel_held_locally(feishu_channel.channel_id):
+                return (feishu_channel.channel_id, union_id, True)
         return (feishu_channels[0].channel_id, union_id, False)
 
     def _selected_brief_hub(
@@ -845,6 +882,20 @@ class DailyBriefService:
         brief_repo = self._repos.user_brief_repo
         pref = brief_repo.get_preference(user_id, agent_id)
 
+        if not dry_run and not self._pilot_delivery_allowed(user_id):
+            return BriefRunResult(
+                user_id=user_id,
+                agent_id=agent_id,
+                biz_date=biz_date,
+                status="pilot_disabled",
+                delivered=False,
+                dry_run=False,
+                has_anomaly=False,
+                delivery_channel=pref.delivery_channel,
+                session_key="",
+                brief_text="",
+            )
+
         # P0-2: Always re-verify user active status and expert visibility before pulling data.
         user_row = self._repos.user_repo.get(user_id)
         if user_row is None or user_row.disabled:
@@ -959,6 +1010,8 @@ class DailyBriefService:
         # P0-R2: Support direct Feishu union_id (on_...) delivery when no verified Feishu DM
         # session row exists (legacy sessions missing sender_union_id or first-time shared users).
         direct_feishu: tuple[str, str, bool] | None = None
+        if self.pilot_config is not None and self.pilot_config.proactive_pilot_mode:
+            session = None
         if (
             session is None
             or (pref.delivery_channel == "auto" and session.channel_type != "feishu")
@@ -1273,7 +1326,9 @@ class DailyBriefService:
             raise RuntimeError("gateway is required for non-dry-run brief delivery")
 
         def _rendered_sources_still_allowed() -> bool:
-            if not self._brief_actor_allowed(user_id, agent_id):
+            if not self._pilot_delivery_allowed(user_id) or not self._brief_actor_allowed(
+                user_id, agent_id
+            ):
                 return False
             return all(
                 self._brief_actor_allowed(user_id, source_id) for source_id in rendered_source_ids
@@ -1636,6 +1691,8 @@ class DailyBriefService:
         results: list[BriefRunResult] = []
         hub_by_user: dict[int, UserExpertPreferenceRow | None] = {}
         for pref in prefs:
+            if not self._pilot_delivery_allowed(pref.user_id):
+                continue
             if pref.user_id not in hub_by_user:
                 hub_by_user[pref.user_id] = self._user_enabled_brief_hub(pref.user_id)
             hub = hub_by_user[pref.user_id]
@@ -1929,7 +1986,7 @@ class DailyBriefService:
         sent = 0
         seen_users: set[int] = set()
         for sub in self._repos.user_brief_repo.list_pending_suggestion_cards():
-            if sub.user_id in seen_users:
+            if sub.user_id in seen_users or not self._pilot_delivery_allowed(sub.user_id):
                 continue
             if self._repos.user_brief_repo.user_sent_suggestion_card_since(
                 sub.user_id, day_start_ts
@@ -2000,9 +2057,14 @@ class DailyBriefService:
                 cid: str = channel_id,
                 adapter: Any = adapter_before,
                 mgr: Any = manager,
+                uid: int = sub.user_id,
             ) -> bool:
                 current = mgr.get_channel(cid) if mgr is not None else None
-                return current is adapter and self._channel_held_locally(cid)
+                return (
+                    current is adapter
+                    and self._channel_held_locally(cid)
+                    and self._pilot_delivery_allowed(uid)
+                )
 
             send_started = [False]
             try:
@@ -2340,7 +2402,7 @@ def install_daily_brief_jobs(
 
     async def _run_extract_tick() -> None:
         try:
-            await asyncio.to_thread(brief_service.extractor.extract_incremental)
+            await asyncio.to_thread(brief_service.extract_due_digests)
         except Exception:
             logger.exception("incremental brief digest extraction failed")
         try:

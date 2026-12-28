@@ -31,6 +31,7 @@ from octop.infra.db.factory import open_database, should_defer_control_plane_db
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.services import SharedServices, build_shared_services
 from octop.infra.gateway.gateway import Gateway
+from octop.infra.proactive.onboarding import ProactiveOnboarding
 from octop.infra.proactive.scheduler import ProactiveCareScheduler
 from octop.infra.proactive.service import ProactiveAdvisorService, ProactiveCareService
 from octop.infra.setup import password_file as _wizard_pw
@@ -397,6 +398,7 @@ class OctopServer:
         self._ldap_bind_throttle_services: SharedServices | None = None
         self._conversation_service: ConversationService | None = None
         self._conversation_transfer: ConversationTransfer | None = None
+        self._proactive_onboarding: ProactiveOnboarding | None = None
 
     @property
     def task_manager(self) -> TaskManager | None:
@@ -778,7 +780,8 @@ class OctopServer:
             is_agent_busy=registry.is_agent_active,
             default_timezone=config.default_timezone,
         )
-        registry.set_proactive_scheduler(proactive_scheduler)
+        if not config.proactive_pilot_mode:
+            registry.set_proactive_scheduler(proactive_scheduler)
 
         if not config.enterprise_center_enabled:
             await registry.boot()
@@ -791,7 +794,11 @@ class OctopServer:
             from octop.infra.enterprise_resources.member_access import access_for
 
             await asyncio.to_thread(access_for(self).ensure_default)
-        if not config.enterprise_center_enabled and not self._client_update_pending:
+        if (
+            not config.enterprise_center_enabled
+            and not self._client_update_pending
+            and not config.proactive_pilot_mode
+        ):
             await proactive_scheduler.start_all()
         if self._serve_background and not self._client_update_pending:
             install_daily_brief_jobs(cron_mgr, brief_service=daily_brief_service)
@@ -958,7 +965,8 @@ class OctopServer:
         if rt.daily_brief_service is not None:
             install_daily_brief_jobs(rt.cron_manager, brief_service=rt.daily_brief_service)
             rt.gateway.bind_brief_card_handler(rt.daily_brief_service.handle_feishu_card_action)
-        await rt.proactive_scheduler.start_all()
+        if self.services is not None and not self.services.config.proactive_pilot_mode:
+            await rt.proactive_scheduler.start_all()
         if self._serve_background and rt.proactive_advisor is not None:
             rt.proactive_advisor.start()
         if rt.task_manager is not None:
@@ -1068,6 +1076,9 @@ class OctopServer:
             if self.app_runtime is not None and self.app_runtime.proactive_advisor is not None:
                 self.app_runtime.gateway.bind_proactive_card_handler(None)
                 await self.app_runtime.proactive_advisor.stop()
+            onboarding = getattr(self, "_proactive_onboarding", None)
+            if onboarding is not None:
+                await onboarding.shutdown()
             client_updates = getattr(self, "_client_updates", None)
             for name in (
                 "_board_monitors",

@@ -154,6 +154,11 @@ class OctopConfig:
     require_setup_password: bool = True
     enterprise_center_enabled: bool = False
     enterprise_authority_url: str = ""
+    proactive_onboarding_enabled: bool = False
+    proactive_pilot_mode: bool = False
+    proactive_authority: str = ""
+    proactive_allowlist: dict[str, str] = field(default_factory=dict)
+    proactive_internal_token_file: str = ""
     shared_feishu_meetings: SharedFeishuMeetingsConfig | None = None
     database: DatabaseConfig = field(default_factory=DatabaseConfig)
     # False when config.json omits ``database`` (use PathLayout.db unless env overrides).
@@ -469,6 +474,25 @@ def env_bind_overrides() -> tuple[str | None, int | None]:
     return host, port
 
 
+def _proactive_allowlist(value: object) -> dict[str, str]:
+    if isinstance(value, str):
+        value = json.loads(value)
+    slots = {"08:30", "08:32", "08:34", "08:36"}
+    if (
+        not isinstance(value, dict)
+        or any(
+            not isinstance(subject, str)
+            or re.fullmatch(r"[a-f0-9]{64}", subject) is None
+            or not isinstance(slot, str)
+            or slot not in slots
+            for subject, slot in value.items()
+        )
+        or len(set(value.values())) != len(value)
+    ):
+        raise ValueError("invalid proactive allowlist")
+    return dict(value)
+
+
 def load_config(path: Path) -> OctopConfig:
     """Load ``config.json``; write defaults if absent. Apply env overrides.
 
@@ -678,6 +702,29 @@ def load_config(path: Path) -> OctopConfig:
         enterprise_authority_url=str(
             os.environ.get("OCTOP_ENTERPRISE_AUTHORITY_URL", merged["enterprise_authority_url"])
         ).strip(),
+        proactive_onboarding_enabled=_coerce_bool(
+            "OCTOP_PROACTIVE_ONBOARDING_ENABLED",
+            os.getenv(
+                "OCTOP_PROACTIVE_ONBOARDING_ENABLED", str(merged["proactive_onboarding_enabled"])
+            ),
+            False,
+        ),
+        proactive_pilot_mode=_coerce_bool(
+            "OCTOP_PROACTIVE_PILOT_MODE",
+            os.getenv("OCTOP_PROACTIVE_PILOT_MODE", str(merged["proactive_pilot_mode"])),
+            False,
+        ),
+        proactive_authority=os.getenv(
+            "OCTOP_PROACTIVE_AUTHORITY", str(merged["proactive_authority"])
+        )
+        .strip()
+        .rstrip("/"),
+        proactive_allowlist=_proactive_allowlist(
+            os.getenv("OCTOP_PROACTIVE_ALLOWLIST", json.dumps(merged["proactive_allowlist"]))
+        ),
+        proactive_internal_token_file=os.getenv(
+            "OCTOP_PROACTIVE_INTERNAL_TOKEN_FILE", str(merged["proactive_internal_token_file"])
+        ),
         shared_feishu_meetings=_parse_shared_feishu_meetings(merged["shared_feishu_meetings"]),
         database=parse_database_config(merged_db),
         database_in_file=database_in_file,

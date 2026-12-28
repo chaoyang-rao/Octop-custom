@@ -1,4 +1,12 @@
 {
+  "proactiveOnboarding": {
+    "hubName": "个人飞书助手",
+    "connectorName": "个人飞书只读授权",
+    "cardWelcome": "飞书个人提醒验收",
+    "cardReady": "个人提醒已启用",
+    "cardSources": "日程、会议、消息和任务的只读连接已验证。",
+    "cardConfirm": "✅ 确认收到并启用"
+  },
   "boards": {
     "calculation": "快照复算 · {source} · {scope} · {stamp} · {rows} 行 · {formula} = {value}",
     "noCalculation": "〔依据不足〕",

@@ -31,6 +31,7 @@ from octop.infra.db.repos.invites import InviteRepo
 from octop.infra.db.repos.knowledge import KnowledgeRepo
 from octop.infra.db.repos.proactive import ProactiveRepo
 from octop.infra.db.repos.proactive_care_config import ProactiveCareConfigRepo
+from octop.infra.db.repos.proactive_onboarding import ProactiveOnboardingRepo
 from octop.infra.db.repos.profile_avatars import ProfileAvatarRepo
 from octop.infra.db.repos.providers import ProviderRepo
 from octop.infra.db.repos.published_experts import PublishedExpertRepo
@@ -91,6 +92,7 @@ class RepoBundle:
     voice_provider_repo: SealedVoiceProviderRepo
     care_push_repo: CarePushRepo
     proactive_repo: ProactiveRepo
+    proactive_onboarding_repo: ProactiveOnboardingRepo
     proactive_care_config_repo: ProactiveCareConfigRepo
     user_brief_repo: UserBriefRepo
     sso_repo: SsoRepo
@@ -141,6 +143,7 @@ class RepoBundle:
             voice_provider_repo=SealedVoiceProviderRepo(VoiceProviderRepo(db), secret_repo),
             care_push_repo=CarePushRepo(db),
             proactive_repo=ProactiveRepo(db),
+            proactive_onboarding_repo=ProactiveOnboardingRepo(db),
             proactive_care_config_repo=ProactiveCareConfigRepo(db),
             user_brief_repo=UserBriefRepo(db),
             sso_repo=SsoRepo(db),

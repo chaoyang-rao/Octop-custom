@@ -1,0 +1,81 @@
+.panel {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.steps {
+  margin-block: 4px 2px;
+}
+
+.surface {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--fn-border);
+  border-radius: 12px;
+  background: var(--fn-bg-container);
+}
+
+.heading {
+  margin: 0 !important;
+}
+
+.description {
+  margin: 0 !important;
+  white-space: pre-line;
+}
+
+.permissionJson {
+  max-height: 152px;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--fn-bg-layout);
+  color: var(--fn-text-primary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.field {
+  display: grid;
+  gap: 4px;
+}
+
+.checks {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 25px;
+}
+
+.check :global(.octop-tag) {
+  margin: 0;
+  white-space: normal;
+  text-align: center;
+}
+
+.code {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}

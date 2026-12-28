@@ -19,6 +19,7 @@ from octop_gateway.manager import ChannelManager
 from octop_gateway.models import ChannelSubject, InboundMessage
 
 from octop.i18n import channel_probe_incomplete, channel_runtime_reason, tr
+from octop.infra.connectors.crypto import decrypt_credentials
 from octop.infra.db.lease import LEASE_SECONDS, RECONCILE_SECONDS
 from octop.infra.db.repos.channels import ChannelRow
 from octop.infra.db.repos.sessions import SessionRow
@@ -270,6 +271,8 @@ class Gateway:
             return status
         channel = self._channel_manager.get_channel(channel_id) if self._channel_manager else None
         connected = getattr(channel, "is_connected", None)
+        if self._repos.proactive_onboarding_repo.by_channel(channel_id) is not None:
+            connected = getattr(channel, "onboarding_connected", False)
         if isinstance(connected, bool):
             detail = getattr(channel, "runtime_error", None)
             detail = detail if isinstance(detail, str) else None
@@ -535,6 +538,9 @@ class Gateway:
         app_id = str(config.get("app_id") or "").strip()
         if not app_id:
             return
+        reserved = self._repos.proactive_onboarding_repo.by_app(app_id)
+        if reserved and reserved["channel_id"] != channel_id:
+            raise OctopError.localized(ErrorCode.CHANNEL_BOT_ALREADY_BOUND)
         for row in self._repos.channel_repo.list_all(include_disabled=False):
             if row.channel_id == channel_id or row.kind != "feishu":
                 continue
@@ -966,10 +972,17 @@ class Gateway:
         try:
             await self._register_channel(claimed)
         except Exception as exc:
-            logger.exception("Failed to register channel %s (%s)", row.channel_id, row.kind)
+            managed = self._repos.proactive_onboarding_repo.by_channel(row.channel_id) is not None
+            if managed:
+                logger.warning("Failed to register private onboarding channel %s", row.channel_id)
+            else:
+                logger.exception("Failed to register channel %s (%s)", row.channel_id, row.kind)
             await self._unregister(row.channel_id)
             self._set_runtime_status(
-                row.channel_id, connected=False, reason="error", detail=str(exc)
+                row.channel_id,
+                connected=False,
+                reason="error",
+                detail=None if managed else str(exc),
             )
 
     async def _register_channel(self, row: ChannelRow) -> None:
@@ -978,6 +991,16 @@ class Gateway:
         config = self._config_from_row(row)
         shared = self._shared_feishu_meetings
         channel_options: dict[str, Any] = {}
+        if "credential_ref" in config:
+            config = self._onboarding_credentials(row, config)
+            channel_options = {
+                "onboarding_dm_guard": lambda open_id, union_id, tenant: self._onboarding_dm(
+                    row.channel_id, open_id, union_id, tenant
+                ),
+                "onboarding_ws_ready": lambda: self._repos.proactive_onboarding_repo.mark_connected(
+                    row.channel_id, int(time.time())
+                ),
+            }
         if "shared_meeting_only" in config or (
             shared
             and (
@@ -1067,6 +1090,81 @@ class Gateway:
             )
 
         listener(_persist)
+
+    def _onboarding_credentials(self, row: ChannelRow, config: dict[str, Any]) -> dict[str, Any]:
+        ref = str(config["credential_ref"])
+        binding = self._repos.proactive_onboarding_repo.by_channel(row.channel_id)
+        connector = self._repos.connector_repo.get(ref)
+        if not (
+            row.kind == "feishu"
+            and binding
+            and binding["credential_ref"] == ref
+            and binding["user_id"] == row.user_id
+            and binding["hub_agent_id"] == row.agent_id
+            and connector
+            and connector.user_id == row.user_id
+            and not connector.shared
+            and connector.kind == "feishu-cli"
+            and connector.credential_blob
+        ):
+            raise OctopError.localized(ErrorCode.CHANNEL_INVALID_CREDENTIALS)
+        credentials = decrypt_credentials(self._repos.secret_repo, connector.credential_blob)
+        if credentials.get("app_id") != binding["app_id"] or not credentials.get("app_secret"):
+            raise OctopError.localized(ErrorCode.CHANNEL_INVALID_CREDENTIALS)
+        return {"app_id": binding["app_id"], "app_secret": credentials["app_secret"]}
+
+    def _onboarding_dm(self, channel_id: str, open_id: str, union_id: str, tenant: str) -> bool:
+        from octop.infra.proactive.onboarding import pilot_slot
+
+        binding = self._repos.proactive_onboarding_repo.by_channel(channel_id)
+        if not binding or not self._agent_manager:
+            return False
+        config = self._agent_manager.octop_config
+        user = self._repos.user_repo.get(binding["user_id"])
+        if not (
+            config.proactive_pilot_mode
+            and pilot_slot(config, binding["authority"], binding["subject"])
+            and union_id
+            and union_id == binding["union_id"]
+            and tenant
+            and tenant == binding["tenant_key"]
+            and open_id.startswith("ou_")
+            and open_id[3:].isalnum()
+            and len(open_id) <= 131
+            and user
+            and not user.disabled
+        ):
+            return False
+        if binding["status"] == "channel_bound":
+            self._repos.proactive_onboarding_repo.mark_dm(channel_id, open_id, int(time.time()))
+        return bool(
+            binding["status"] == "ready" and binding["enabled"] and binding["open_id"] == open_id
+        )
+
+    def _onboarding_channel(self, channel_id: str) -> Any:
+        return (
+            self._channel_manager.get_channel(channel_id)
+            if self._channel_manager and channel_id in self._held_channels
+            else None
+        )
+
+    def onboarding_connected(self, channel_id: str) -> bool:
+        return getattr(self._onboarding_channel(channel_id), "onboarding_connected", False) is True
+
+    def onboarding_connecting(self, channel_id: str) -> bool:
+        return getattr(self._onboarding_channel(channel_id), "onboarding_connecting", False) is True
+
+    async def send_onboarding_card(
+        self,
+        channel_id: str,
+        recipient: str,
+        card: dict[str, Any],
+        delivery_key: str,
+    ) -> str:
+        channel = self._onboarding_channel(channel_id)
+        if channel is None or not self.onboarding_connected(channel_id):
+            return ""
+        return str(await channel.send_onboarding_card(recipient, card, delivery_key=delivery_key))
 
     def _config_from_row(self, row: ChannelRow) -> dict[str, Any]:
         """Parse the stored JSON config; alias/normalize happens in ``Config.from_dict``."""

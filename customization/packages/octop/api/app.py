@@ -236,6 +236,7 @@ def build_app(server: OctopServer) -> FastAPI:
         plugins,
         preferences,
         proactive_care,
+        proactive_onboarding,
         providers,
         search,
         settings,
@@ -418,6 +419,25 @@ def build_app(server: OctopServer) -> FastAPI:
             _RouterMount(plugins.router, "/api", ["plugins"]),
         ],
     )
+
+    if cfg and cfg.enterprise_center_enabled:
+        app.include_router(
+            proactive_onboarding.router,
+            prefix="/api/enterprise/proactive/onboarding",
+            tags=["daily-briefs"],
+        )
+    elif cfg and cfg.proactive_pilot_mode:
+        app.include_router(
+            proactive_onboarding.router,
+            prefix=proactive_onboarding.INTERNAL_PREFIX,
+            tags=["daily-briefs"],
+        )
+    else:
+        app.include_router(
+            proactive_onboarding.router,
+            prefix=proactive_onboarding.LOCAL_PREFIX,
+            tags=["daily-briefs"],
+        )
 
     if enable_mobile:
         _mount_routers(

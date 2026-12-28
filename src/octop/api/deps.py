@@ -96,6 +96,12 @@ def is_jwt_exempt_request(request: Request) -> bool:
         r"/api/enterprise/mcp/gateway/[A-Za-z0-9_-]{1,64}", path
     ):
         return True
+    if request.method in {"GET", "POST"} and re.fullmatch(
+        r"/api/(?:enterprise|internal)/proactive/onboarding"
+        r"(?:/(?:bind|reminder|welcome|oauth/start|oauth/status/[0-9A-Z]{26}))?",
+        path,
+    ):
+        return True
     # These routes validate their own narrowly scoped capability credentials.
     if request.method in {"GET", "POST"} and path == SHARED_MEETING_INTAKE_PATH:
         return True

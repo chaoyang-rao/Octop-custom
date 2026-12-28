@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+from octop.infra.auth.enterprise import PROACTIVE_CENTER_PATH
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.mobile_access.service import TOKEN_PREFIX, DeviceSession, service_for
 from octop.infra.users.identity import User
@@ -86,6 +87,13 @@ def authorize_device_path(
                 )
             )
             or (
+                method == "GET"
+                and (
+                    path == PROACTIVE_CENTER_PATH
+                    or re.fullmatch(rf"{PROACTIVE_CENTER_PATH}/oauth/status/[0-9A-Z]{{26}}", path)
+                )
+            )
+            or (
                 method == "POST"
                 and (
                     re.fullmatch(
@@ -101,6 +109,10 @@ def authorize_device_path(
                 method == "POST"
                 and path
                 in {
+                    f"{PROACTIVE_CENTER_PATH}/bind",
+                    f"{PROACTIVE_CENTER_PATH}/reminder",
+                    f"{PROACTIVE_CENTER_PATH}/oauth/start",
+                    f"{PROACTIVE_CENTER_PATH}/welcome",
                     "/api/enterprise/session/revoke",
                     "/api/enterprise/im/feishu/verify",
                     "/api/enterprise/client-updates/report",
