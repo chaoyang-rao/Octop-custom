@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,6 +12,8 @@ import httpx
 import pytest
 from octop_gateway.channels.feishu import FeishuChannel
 
+from octop.infra.auth.enterprise import PROACTIVE_CENTER_PATH, center_for, record_company_identity
+from octop.infra.auth.sso.crypto import encrypt_secret
 from octop.infra.briefs.personal_feishu import (
     PERSONAL_FEISHU_SOURCES,
     PersonalFeishuCollector,
@@ -348,53 +351,111 @@ async def test_center_forwards_only_verified_member_identity(
 
     token_file = tmp_octop_home / "pilot-token"
     token_file.write_text(TOKEN)
+    company_app = "company-app"
+    owner_union_id = "on_verified"
+    owner_subject = hashlib.sha256(f"{company_app}:{owner_union_id}".encode()).hexdigest()
     write_octop_config(
         tmp_octop_home,
         enterprise_center_enabled=True,
         proactive_onboarding_enabled=True,
         proactive_authority=AUTHORITY,
-        proactive_allowlist={PILOT[0]: "08:30"},
+        proactive_allowlist={owner_subject: "08:30"},
         proactive_internal_token_file=str(token_file),
-    )
-
-    def member(token: str) -> tuple[str, str, str]:
-        subject = PILOT[0] if token == "pilot-device" else "9" * 64
-        return subject, "tenant", "on_verified"
-
-    monkeypatch.setattr(
-        router_module, "center_for", lambda srv: SimpleNamespace(proactive_member=member)
     )
     delegated = []
 
-    def node_request(request):
+    def node_request(request: httpx.Request) -> httpx.Response:
         delegated.append(request)
         return httpx.Response(200, json={"eligible": True, "auto_prompt": True})
 
-    async with octop_client(tmp_octop_home) as (client, _):
+    async with octop_client(tmp_octop_home) as (client, srv):
         await bootstrap_admin(client, tmp_octop_home)
+        services = srv.services
+        provider = services.sso_repo.upsert_by_kind(
+            "feishu",
+            enabled=True,
+            display_name="Company",
+            issuer="",
+            client_id=company_app,
+            client_secret_enc=encrypt_secret(services.secret_repo, "test-app-secret"),
+            scopes="",
+            dashboard_origin=None,
+        )
+        services.settings_repo.set("enterprise.tenant_key", "tenant")
+        center = center_for(srv)
+
+        async def pair(union_id: str) -> str:
+            user = await srv.user_manager.resolve_or_create_sso_user(
+                provider_id=provider.id, subject=union_id, claims={"name": union_id}
+            )
+            record_company_identity(services, user.id, company_app, union_id, "tenant")
+            device = await center.begin("Desktop", "test-network")
+            await center.approve(user, device["user_code"])
+            result = await center.exchange(device["pairing_secret"], "test-network")
+            token = result["access_token"]
+            assert token.startswith("octop_mobile_")
+            return token
+
+        pilot_grant = await pair(owner_union_id)
+        outside_grant = await pair("on_outside")
         original_client = httpx.AsyncClient
 
         def fake_async_client(**kwargs):
             return original_client(transport=httpx.MockTransport(node_request), **kwargs)
 
         monkeypatch.setattr(router_module.httpx, "AsyncClient", fake_async_client)
-        path = "/api/enterprise/proactive/onboarding"
-        spoof = {**headers(), "Authorization": "Bearer outside-device"}
-        assert (await client.get(path, headers=spoof)).json() == {
-            "eligible": False,
-            "auto_prompt": False,
-        }
+        endpoint = AUTHORITY + PROACTIVE_CENTER_PATH
+        outside_headers = {**headers(owner_subject), "Authorization": f"Bearer {outside_grant}"}
+        result = await client.get(endpoint, headers=outside_headers)
+        assert result.status_code == 200
+        assert result.json() == {"eligible": False, "auto_prompt": False}
+        denied = await client.post(
+            endpoint + "/reminder", headers=outside_headers, json={"mode": "snooze"}
+        )
+        assert denied.status_code == 403
         assert not delegated
-        spoof["Authorization"] = "Bearer pilot-device"
-        spoof["X-Octop-Proactive-Subject"] = "9" * 64
-        assert (await client.get(path, headers=spoof)).status_code == 200
-        assert len(delegated) == 1
-        target = delegated[0]
-        assert str(target.url) == "http://127.0.0.1:18288" + ENDPOINT
-        assert target.headers["X-Octop-Proactive-Subject"] == PILOT[0]
-        assert target.headers["X-Octop-Proactive-Union"] == "on_verified"
-        assert target.headers["X-Octop-Proactive-Token"] == TOKEN
-        assert "Authorization" not in target.headers
+
+        pilot_headers = {**headers("9" * 64), "Authorization": f"Bearer {pilot_grant}"}
+        attempt_path = "/oauth/status/" + "A" * 26
+        allowed = [
+            ("GET", "", None),
+            ("GET", attempt_path, None),
+            ("POST", "/bind", {"app_id": APP, "app_secret": BIND_SECRET}),
+            ("POST", "/reminder", {"mode": "snooze"}),
+            ("POST", "/oauth/start", None),
+            ("POST", "/welcome", None),
+        ]
+        for method, suffix, body in allowed:
+            response = await client.request(
+                method, endpoint + suffix, headers=pilot_headers, json=body
+            )
+            assert response.status_code == 200, (method, suffix, response.text)
+            assert response.json()["eligible"] is True
+        assert [(request.method, request.url.path) for request in delegated] == [
+            (method, ENDPOINT + suffix) for method, suffix, _ in allowed
+        ]
+        for target in delegated:
+            assert target.url.host == "127.0.0.1"
+            assert target.url.port == 18288
+            assert target.headers["X-Octop-Proactive-Subject"] == owner_subject
+            assert target.headers["X-Octop-Proactive-Union"] == owner_union_id
+            assert target.headers["X-Octop-Proactive-Token"] == TOKEN
+            assert "Authorization" not in target.headers
+
+        for method, path in [
+            ("GET", PROACTIVE_CENTER_PATH + "/bind"),
+            ("GET", PROACTIVE_CENTER_PATH + attempt_path + "/extra"),
+            ("POST", PROACTIVE_CENTER_PATH + attempt_path),
+            ("POST", PROACTIVE_CENTER_PATH),
+            ("POST", PROACTIVE_CENTER_PATH + "/welcome/extra"),
+            ("GET", ENDPOINT),
+            ("GET", "/api/briefs/proactive/onboarding"),
+            ("GET", "/api/users"),
+        ]:
+            response = await client.request(method, AUTHORITY + path, headers=pilot_headers)
+            assert response.status_code == 403, (method, path, response.text)
+            assert response.json()["error"]["code"] == "FORBIDDEN"
+        assert len(delegated) == len(allowed)
 
 
 @pytest.mark.asyncio
