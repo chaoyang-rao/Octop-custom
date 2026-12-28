@@ -9,7 +9,6 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
-from itertools import groupby
 from typing import Any, Literal
 
 from octop.i18n import tr
@@ -78,6 +77,43 @@ _HEADING = re.compile(r"^#{1,6}\s+")
 _LIST = re.compile(r"^(?:[-*+•]\s+|\d+[.)]\s+)")
 _METRIC = re.compile(r"^\*\*(.+?)\*\*(?:\s*[：:]\s*(.*))?$")
 _LEGACY_SECTION = re.compile(r"^【(异常关注|平稳追踪|异常)】\s*")
+_EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-])([A-Za-z0-9._%+-]*)(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
+_MOBILE_RE = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
+_PY_TRACEBACK = re.compile(
+    r"Traceback \(most recent call last\):[\s\S]*?(?=\n\s*\n|\Z)",
+    re.MULTILINE,
+)
+_JS_STACK_BLOCK = re.compile(
+    r"(?:^|\n)(?:Uncaught\s+)?(?:[A-Za-z]+Error|Exception):[^\n]*(?:\n[ \t]*at\s+[^\n]+)+",
+)
+_STACK_FRAME_LINE = re.compile(r'^\s*File "[^"]+", line \d+(?:, in .+)?$')
+_INLINE_STACK_FRAME = re.compile(r'File "[^"]+", line \d+(?:, in [A-Za-z0-9_.<>-]+)?')
+_JS_AT_LINE = re.compile(r"^\s*at\s+.+:\d+:\d+\)?\s*$")
+_UUID_TOKEN = re.compile(
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+    re.I,
+)
+_IDENT_TOKEN = re.compile(r"[A-Za-z0-9_]+")
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+_HEX_LETTERS = frozenset("abcdefABCDEF")
+_HASH_MACHINE_SUFFIX = re.compile(r"(?:\s*·\s*|\s*-\s*)[0-9a-f]{6,12}\b", re.I)
+_INTERNAL_ID_KV = re.compile(
+    r"\b(?:internal_id|raw_id|row_id|record_pk|sha256|md5)\s*[:=：]\s*[A-Za-z0-9_.-]{3,64}",
+    re.I,
+)
+_PERSONAL_SOURCE_ZH = {
+    "calendar": "日程",
+    "meetings": "会议",
+    "messages": "消息",
+    "tasks": "任务",
+    "日程": "日程",
+    "会议": "会议",
+    "消息": "消息",
+    "任务": "任务",
+}
+_PERSONAL_WATERMARK_PREFIX = re.compile(r"^(?:📅\s*)?(?:个人飞书|个人源)\s*[:：]")
+_COLLECTED_AT = re.compile(r"(?:截至\s*)?(?:\d{4}-)?(\d{1,2}-\d{1,2})(?:[ T](\d{1,2}:\d{2}))?")
+_LEGACY_PERSONAL_SOURCES = re.compile(r"(?:范围|个人源)\s*[:：]\s*([A-Za-z\u3400-\u9fff/、，,\s]+)")
 
 
 def plain_brief_line(text: str) -> str:
@@ -125,8 +161,116 @@ def _small_rate_change(text: str) -> bool:
     return bool(changes) and all(Decimal(value) <= Decimal("0.05") for value in changes)
 
 
+_REDACTION_MASK = re.compile(r"\*{3,4}")
+
+
 def safe_brief_markdown(text: str) -> str:
-    return text.translate(_MARKDOWN_ESCAPES)
+    parts: list[str] = []
+    last = 0
+    for match in _REDACTION_MASK.finditer(text):
+        parts.append(text[last : match.start()].translate(_MARKDOWN_ESCAPES))
+        parts.append(match.group(0))
+        last = match.end()
+    parts.append(text[last:].translate(_MARKDOWN_ESCAPES))
+    return "".join(parts)
+
+
+def _is_hex_hash_segment(seg: str, *, standalone: bool) -> bool:
+    if not seg or not all(ch in _HEX_CHARS for ch in seg):
+        return False
+    has_hex_letter = any(ch in _HEX_LETTERS for ch in seg)
+    if standalone:
+        return (16 <= len(seg) <= 64 and has_hex_letter) or (32 <= len(seg) <= 64)
+    return (8 <= len(seg) <= 64 and has_hex_letter) or (32 <= len(seg) <= 64)
+
+
+def _strip_internal_hash_token(match: re.Match[str]) -> str:
+    token = match.group(0)
+    if "_" not in token:
+        return "" if _is_hex_hash_segment(token, standalone=True) else token
+    parts = token.split("_")
+    if not any(_is_hex_hash_segment(part, standalone=False) for part in parts):
+        return token
+    kept = [part for part in parts if part and not _is_hex_hash_segment(part, standalone=False)]
+    if len(kept) <= 1 and all(part.isascii() for part in kept):
+        return ""
+    return "_".join(kept)
+
+
+def sanitize_visible_text(
+    text: str, *, preserve_markdown: bool = False, redact_pii: bool = True
+) -> str:
+    """Redact PII and strip hashes, tracebacks, and protocol tags from visible card text."""
+    if not text:
+        return ""
+    cleaned = _PY_TRACEBACK.sub("", str(text))
+    cleaned = _JS_STACK_BLOCK.sub("", cleaned)
+    cleaned = BRIEF_MARKER.sub("", cleaned)
+    lines: list[str] = []
+    for raw in cleaned.splitlines() or [cleaned]:
+        if _STACK_FRAME_LINE.match(raw) or _JS_AT_LINE.match(raw):
+            continue
+        line = _INLINE_STACK_FRAME.sub("", raw)
+        line = _INTERNAL_ID_KV.sub("", line)
+        line = _UUID_TOKEN.sub("", line)
+        line = _IDENT_TOKEN.sub(_strip_internal_hash_token, line)
+        line = _HASH_MACHINE_SUFFIX.sub("", line)
+        if not preserve_markdown:
+            line = plain_brief_line(line)
+        if redact_pii:
+            line = _EMAIL_RE.sub(r"\1***\3", line)
+            line = _MOBILE_RE.sub(r"\1****\2", line)
+        if line.strip():
+            lines.append(line if preserve_markdown else " ".join(line.split()))
+    joiner = "\n" if preserve_markdown else " "
+    return joiner.join(lines).strip()
+
+
+def compact_personal_cutoff(collected_at: str) -> str:
+    match = _COLLECTED_AT.search(collected_at or "")
+    if not match:
+        return ""
+    stamp = match.group(1)
+    if match.group(2):
+        stamp = f"{stamp} {match.group(2)}"
+    return stamp
+
+
+def format_personal_watermark(
+    *,
+    sources: Sequence[str] | None = None,
+    collected_at: str = "",
+) -> str:
+    labels = [
+        _PERSONAL_SOURCE_ZH.get(str(source).strip(), "")
+        for source in (sources or ())
+        if str(source).strip()
+    ]
+    labels = [label for label in labels if label]
+    stamp = compact_personal_cutoff(collected_at)
+    if labels and stamp:
+        return f"个人源：{'/'.join(labels)} · 截至 {stamp}"
+    if labels:
+        return f"个人源：{'/'.join(labels)}"
+    if stamp:
+        return f"个人源：截至 {stamp}"
+    return "个人源：日程/会议/消息/任务"
+
+
+def compact_personal_watermark_note(note: str) -> str:
+    text = " ".join((note or "").split())
+    if not _PERSONAL_WATERMARK_PREFIX.match(text):
+        return text
+    sources: list[str] = []
+    source_match = _LEGACY_PERSONAL_SOURCES.search(text)
+    raw_sources = source_match.group(1) if source_match else ""
+    if not raw_sources and "个人源：" in text:
+        raw_sources = text.split("个人源：", 1)[1].split("·", 1)[0]
+    for token in re.split(r"[/、，,\s]+", raw_sources):
+        label = _PERSONAL_SOURCE_ZH.get(token.strip())
+        if label and label not in sources:
+            sources.append(label)
+    return format_personal_watermark(sources=sources, collected_at=text)
 
 
 def clean_expert_display_name(name: str) -> str:
@@ -313,21 +457,90 @@ def _labels(
         state = tr("briefs.anomalyCount", locale, count=anomalies)
     title = f"📊 {tr('briefs.title', locale)}"
     if not brief.aggregate and brief.expert_name:
-        title += f" · {_clip(clean_expert_display_name(brief.expert_name), 100)}"
+        clean_name = sanitize_visible_text(clean_expert_display_name(brief.expert_name))
+        if clean_name:
+            title += f" · {_clip(clean_name, 100)}"
     subtitle = f"{biz_date} {weekdays[weekday]} · {state}"
     return title, subtitle, f"💬 {tr('briefs.followup', locale)}"
 
 
 def _plain_text(text: str) -> dict[str, str]:
-    return {"tag": "plain_text", "content": text}
+    return {"tag": "plain_text", "content": sanitize_visible_text(text, preserve_markdown=True)}
 
 
 def _rich_text(content: str) -> dict[str, Any]:
-    return {"tag": "div", "text": {"tag": "lark_md", "content": content}}
+    return {
+        "tag": "div",
+        "text": {
+            "tag": "lark_md",
+            "content": sanitize_visible_text(content, preserve_markdown=True),
+        },
+    }
 
 
 def _note(*lines: str) -> dict[str, Any]:
     return {"tag": "note", "elements": [_plain_text(line) for line in lines if line]}
+
+
+# JSON 1.0 column_set pale fills. Meeting-minutes cards use Card 2.0 custom tokens,
+# which cannot be patched through the existing JSON 1.0 header/elements callback path.
+COLOR_OVERVIEW = "blue-50"
+COLOR_ANOMALY = "red-50"
+COLOR_STABLE = "grey-50"
+COLOR_PERSONAL = "blue-50"
+COLOR_FINDINGS = "yellow-50"
+COLOR_SUCCESS = "green-50"
+COLOR_MUTED = "grey-50"
+COLOR_WARNING = "orange-50"
+COLOR_INFO = "wathet-50"
+COLOR_WEEKLY = "purple-50"
+COLOR_MEMORY = "indigo-50"
+COLOR_HEALTH = "turquoise-50"
+
+
+def feishu_color_box(elements: list[dict[str, Any]], background_style: str) -> dict[str, Any]:
+    """Wrap JSON 1.0 elements in a Feishu column_set color block."""
+    return {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "background_style": background_style,
+        "columns": [
+            {
+                "tag": "column",
+                "width": "weighted",
+                "weight": 1,
+                "elements": elements,
+            }
+        ],
+    }
+
+
+def iter_card_nodes(elements: Sequence[Any]) -> Iterable[dict[str, Any]]:
+    """Yield card elements, including those nested inside JSON 1.0 column_set boxes."""
+    for element in elements:
+        if not isinstance(element, dict):
+            continue
+        yield element
+        if element.get("tag") != "column_set":
+            continue
+        for column in element.get("columns") or []:
+            if isinstance(column, dict):
+                nested = column.get("elements") or []
+                if isinstance(nested, list):
+                    yield from iter_card_nodes(nested)
+
+
+def _box_elements(box: dict[str, Any]) -> list[dict[str, Any]]:
+    elements = box["columns"][0]["elements"]
+    if not isinstance(elements, list):
+        raise TypeError("color box elements must be a list")
+    return elements
+
+
+def _is_personal_metric(metric: BriefMetric) -> bool:
+    title = metric.title or ""
+    source = metric.source or ""
+    return title.startswith("个人飞书") or source.startswith("个人飞书")
 
 
 def _overview(brief: BriefPresentation, locale: Locale) -> str:
@@ -342,7 +555,11 @@ def _overview(brief: BriefPresentation, locale: Locale) -> str:
     if not sources:
         return ""
     anomalies, stable = _counts(brief)
-    names = ("、" if locale == "zh" else ", ").join(sources).translate(_MARKDOWN_ESCAPES)
+    names = (
+        ("、" if locale == "zh" else ", ")
+        .join(cleaned for source in sources if (cleaned := sanitize_visible_text(source)))
+        .translate(_MARKDOWN_ESCAPES)
+    )
     boards = tr("briefs.boards", locale, count=f"**{len(sources)}**", names=names)
     attention = tr("briefs.attention", locale, count=anomalies)
     stable_label = tr("briefs.stableCount", locale, count=stable)
@@ -350,8 +567,11 @@ def _overview(brief: BriefPresentation, locale: Locale) -> str:
 
 
 def _metric_content(metric: BriefMetric, kind: SectionKind) -> str:
-    title = safe_brief_markdown(metric.title)
-    lines = [safe_brief_markdown(line) for line in metric.lines]
+    title = safe_brief_markdown(sanitize_visible_text(metric.title, preserve_markdown=True))
+    lines = [
+        safe_brief_markdown(sanitize_visible_text(line, preserve_markdown=True))
+        for line in metric.lines
+    ]
     bullet = f"• **{title}**" if title else "•"
     if not lines:
         return f"• <font color='red'>**{title}**</font>" if kind == "anomaly" else bullet
@@ -383,12 +603,19 @@ def build_brief_card(
     title, subtitle, followup = _labels(brief, biz_date, has_anomaly, locale)
     footer: list[dict[str, Any]] = [{"tag": "hr"}] if brief.sections else []
     # Card 1.0 lays out elements within a note side by side.
-    footer.extend(_note(_clip(plain_brief_line(note), 45)) for note in brief.notes[:8])
+    footer.extend(
+        _note(_clip(compact_personal_watermark_note(plain_brief_line(note)), 45))
+        for note in brief.notes[:8]
+    )
     footer.append(_note(followup))
     more = _note(tr("briefs.truncated", locale))
     elements = [*footer, more]
     card = {
-        "config": {"wide_screen_mode": True, "enable_forward": False},
+        "config": {
+            "wide_screen_mode": True,
+            "update_multi": True,
+            "enable_forward": False,
+        },
         "header": {
             "template": "orange" if has_anomaly else "turquoise",
             "title": _plain_text(title),
@@ -409,27 +636,94 @@ def build_brief_card(
         elements[offset:offset] = block
         return True
 
+    def append_to_box(box: dict[str, Any], new_elements: list[dict[str, Any]]) -> bool:
+        inner = _box_elements(box)
+        inner.extend(new_elements)
+        if fits():
+            return True
+        del inner[-len(new_elements) :]
+        return False
+
+    def add_metric_box(
+        metrics: Sequence[BriefMetric],
+        *,
+        kind: SectionKind,
+        heading: str,
+        color: str,
+    ) -> bool:
+        if not metrics:
+            return True
+        box = feishu_color_box([_rich_text(heading)], color)
+        if not insert([box]):
+            return False
+        current_source: str | None = None
+        current_div: dict[str, Any] | None = None
+        started = False
+        for metric in metrics:
+            source = metric.source
+            if not started or source != current_source or current_div is None:
+                started = True
+                current_source = source
+                clean_source = sanitize_visible_text(source) if source else ""
+                source_heading = (
+                    f"**▸ {clean_source.translate(_MARKDOWN_ESCAPES)}**\n" if clean_source else ""
+                )
+                current_div = _rich_text(source_heading + _metric_content(metric, kind))
+                if not append_to_box(box, [current_div]):
+                    return False
+                continue
+            previous = current_div["text"]["content"]
+            current_div["text"]["content"] = previous + "\n" + _metric_content(metric, kind)
+            if not fits():
+                current_div["text"]["content"] = previous
+                return False
+        return True
+
     overview = _overview(brief, locale)
-    if overview and not insert([_rich_text(overview)]):
+    if overview and not insert([feishu_color_box([_rich_text(overview)], COLOR_OVERVIEW)]):
         return card
-    for index, section in enumerate(brief.sections):
-        label = tr(f"briefs.sections.{section.kind}", locale)
-        prefix = ([{"tag": "hr"}] if index else []) + [
-            _rich_text(f"{_STATUS_ICONS[section.kind]} **{label}**")
-        ]
-        for source, metrics in groupby(section.metrics, key=lambda metric: metric.source):
-            heading = f"**▸ {source.translate(_MARKDOWN_ESCAPES)}**\n" if source else ""
-            first, *remaining = metrics
-            block = _rich_text(heading + _metric_content(first, section.kind))
-            if not insert([*prefix, block]):
-                return card
-            prefix = []
-            for metric in remaining:
-                previous = block["text"]["content"]
-                block["text"]["content"] = previous + "\n" + _metric_content(metric, section.kind)
-                if not fits():
-                    block["text"]["content"] = previous
-                    return card
+    anomaly_metrics = [
+        metric
+        for section in brief.sections
+        if section.kind == "anomaly"
+        for metric in section.metrics
+        if not _is_personal_metric(metric)
+    ]
+    stable_metrics = [
+        metric
+        for section in brief.sections
+        if section.kind == "stable"
+        for metric in section.metrics
+        if not _is_personal_metric(metric)
+    ]
+    personal_metrics = [
+        metric
+        for section in brief.sections
+        for metric in section.metrics
+        if _is_personal_metric(metric)
+    ]
+    if not add_metric_box(
+        anomaly_metrics,
+        kind="anomaly",
+        heading=f"{_STATUS_ICONS['anomaly']} **{tr('briefs.sections.anomaly', locale)}**",
+        color=COLOR_ANOMALY,
+    ):
+        return card
+    if not add_metric_box(
+        stable_metrics,
+        kind="stable",
+        heading=f"{_STATUS_ICONS['stable']} **{tr('briefs.sections.stable', locale)}**",
+        color=COLOR_STABLE,
+    ):
+        return card
+    personal_heading = "📅 **个人飞书**" if locale == "zh" else "📅 **Personal Feishu**"
+    if not add_metric_box(
+        personal_metrics,
+        kind="stable",
+        heading=personal_heading,
+        color=COLOR_PERSONAL,
+    ):
+        return card
     elements.pop()
     if proactive_findings is not None:
         try:
@@ -441,14 +735,12 @@ def build_brief_card(
 
                 proactive_block = build_brief_proactive_elements(proactive_findings, locale=locale)
                 if proactive_block:
-                    prefix = [{"tag": "hr"}] if (overview or brief.sections) else []
                     offset = len(elements) - len(footer)
                     candidate = {
                         **card,
                         "elements": [
                             *elements[:offset],
-                            *prefix,
-                            *proactive_block,
+                            feishu_color_box(proactive_block, COLOR_FINDINGS),
                             *elements[offset:],
                         ],
                     }
@@ -480,7 +772,7 @@ def render_brief_fallback(
     )
     header = card["header"]
     blocks = [f"{header['title']['content']}\n{header['subtitle']['content']}"]
-    for element in card["elements"]:
+    for element in iter_card_nodes(card["elements"]):
         if element["tag"] == "div":
             blocks.append(
                 "\n".join(

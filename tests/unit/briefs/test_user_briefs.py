@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from octop.infra.agents.middleware.user_brief_preferences import UserBriefPreferenceMiddleware
+from octop.infra.briefs.card import iter_card_nodes
 from octop.infra.briefs.extractor import UserBriefExtractor
 from octop.infra.briefs.normalize import (
     extract_human_question,
@@ -1261,5 +1262,5 @@ async def test_p0_r1_r2_realistic_feishu_inbound_union_id_direct_and_p1_r1_histo
     assert card["header"]["template"] == "turquoise"
     assert any(
         f"本人的质退率为 **{u3}%**" in element.get("text", {}).get("content", "")
-        for element in card["elements"]
+        for element in iter_card_nodes(card["elements"])
     )

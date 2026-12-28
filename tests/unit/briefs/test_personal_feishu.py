@@ -553,7 +553,11 @@ async def test_collector_full_four_sources_dedup_sanitization_and_strict_attenda
     assert len(metrics) == 4
     assert "## 个人飞书全场景" in md
     assert "未开启录制或妙记未生成" in md
-    assert any("个人飞书：截至" in n for n in notes)
+    assert any(n.startswith("个人源：") and "截至" in n for n in notes)
+    assert all("Asia/Shanghai" not in n for n in notes)
+    assert all("calendar" not in n and "meetings" not in n for n in notes)
+    assert all("Asia/Shanghai" not in n for n in notes)
+    assert all("calendar" not in n and "meetings" not in n for n in notes)
 
 
 @pytest.mark.asyncio

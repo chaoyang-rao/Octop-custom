@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from octop.infra.briefs.card import clean_expert_display_name, plain_brief_line, safe_brief_markdown
+from octop.infra.briefs.card import (
+    COLOR_FINDINGS,
+    COLOR_MUTED,
+    COLOR_SUCCESS,
+    clean_expert_display_name,
+    feishu_color_box,
+    plain_brief_line,
+    safe_brief_markdown,
+)
 
 BRIEF_SUB_CONFIRM = "brief_sub_confirm"
 BRIEF_SUB_DISMISS = "brief_sub_dismiss"
@@ -78,8 +86,10 @@ def build_suggestion_card(
             "subtitle": _plain_text(f"{expert} · 近 {SUGGESTION_WINDOW_DAYS} 天已问 {hits} 次"),
         },
         "elements": [
-            _rich_text(f"**{title}**"),
-            _rich_text(hint),
+            feishu_color_box(
+                [_rich_text(f"**{title}**"), _rich_text(hint)],
+                COLOR_FINDINGS,
+            ),
             {
                 "tag": "action",
                 "actions": [
@@ -142,19 +152,23 @@ def build_suggestion_result_card(
         header = {"template": "green", "title": _plain_text("✅ 已生效 · 加入每日总早报")}
         timing = f"**{next_push}**" if next_push else "待确认"
         body = f"已添加：{topic}\n当前状态：总早报共生效 **{total_subscribed} 项**订阅 ｜ 下次推送：{timing}"
+        color = COLOR_SUCCESS
     elif confirmed and not brief_enabled:
         header = {"template": "green", "title": _plain_text(paused)}
         body = f"已订阅：{topic}"
+        color = COLOR_SUCCESS
     elif confirmed:
         header = {"template": "green", "title": _plain_text("✅ 已加入每日早报")}
         body = f"已添加：{topic}\n推送时间：**{schedule}**"
+        color = COLOR_SUCCESS
     else:
         header = {"template": "grey", "title": _plain_text("已忽略，后续不再推荐此项")}
         body = topic
+        color = COLOR_MUTED
     return {
         "config": {"wide_screen_mode": True, "update_multi": True, "enable_forward": False},
         "header": header,
-        "elements": [_rich_text(body)],
+        "elements": [feishu_color_box([_rich_text(body)], color)],
     }
 
 

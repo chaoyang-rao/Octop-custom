@@ -253,7 +253,10 @@ async def test_suggestion_falls_back_to_hub_channel_and_confirm_joins_hub(
     assert send.await_args.args[1] == "ch_hub"
     push = send.await_args.args[2]
     assert push.receive_id == "on_alice"
-    assert push.card["elements"][2]["actions"][0]["value"]["agent_id"] == profit
+    suggestion_actions = next(
+        elem["actions"] for elem in push.card["elements"] if elem.get("tag") == "action"
+    )
+    assert suggestion_actions[0]["value"]["agent_id"] == profit
 
     denied = svc.handle_feishu_card_action(
         {
@@ -282,7 +285,7 @@ async def test_suggestion_falls_back_to_hub_channel_and_confirm_joins_hub(
     assert "下次推送：**" in dumped and "08:30**" in dumped
     assert "319cce93" not in dumped
     replay = svc.handle_feishu_card_action(
-        push.card["elements"][2]["actions"][0]["value"]
+        suggestion_actions[0]["value"]
         | {
             "operator_union_id": "on_alice",
         }
