@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { URL as NodeURL } from "node:url";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   status: vi.fn(),
@@ -17,7 +17,7 @@ vi.mock("../../api/modules/auth", () => ({
   authApi: {
     getAuthStatus: mocks.status,
     getOauthStatus: mocks.oauth,
-    getCaptcha: () => Promise.resolve({ provider: "none" }),
+    getCaptcha: () => Promise.resolve({ provider: "slider" }),
     getLdapStatus: () => Promise.resolve({ enabled: false, display_name: "" }),
     getPasskeyLoginStatus: () => Promise.resolve({ passwordless_login: false }),
   },
@@ -26,7 +26,7 @@ vi.mock("../../utils/locale", () => ({
   applyGuestLocale: () => Promise.resolve(),
   applyUserLocale: () => Promise.resolve(),
 }));
-vi.mock("./CaptchaField", () => ({ default: () => null }));
+vi.mock("./SlideCaptcha", () => ({ default: () => null }));
 
 import LoginPage from "./index";
 
@@ -44,6 +44,10 @@ describe("login configuration discovery", () => {
     mocks.dark = false;
     mocks.status.mockResolvedValue({ setup_required: false });
     mocks.oauth.mockResolvedValue({ providers: [] });
+  });
+
+  afterEach(() => {
+    localStorage.removeItem("auth_token");
   });
 
   it("does not present password login while the login method is unknown", () => {
@@ -79,42 +83,35 @@ describe("login configuration discovery", () => {
     expect(
       await screen.findByRole("button", { name: "enterprise.signIn" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("https://company.example")).toBeInTheDocument();
+    expect(screen.queryByText("https://company.example")).toBeNull();
     expect(mocks.status).toHaveBeenCalledTimes(2);
     expect(screen.queryByPlaceholderText("login.username")).toBeNull();
   });
 
-  it("uses company sign-in when the backend enables enterprise login", async () => {
-    mocks.status.mockResolvedValue({
-      setup_required: false,
-      enterprise_login: true,
-      enterprise_authority_url: "https://120.79.0.171:18443",
-      enterprise_login_url: "https://octop.yongdeshang.cn",
-    });
-    renderLogin();
-    expect(
-      await screen.findByRole("button", { name: "enterprise.signIn" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("https://octop.yongdeshang.cn"),
-    ).toBeInTheDocument();
-    expect(mocks.oauth).not.toHaveBeenCalled();
-    expect(screen.queryByPlaceholderText("login.username")).toBeNull();
-  });
-
-  it("keeps the existing local-account verification flow explicit", async () => {
-    mocks.status.mockResolvedValue({
-      setup_required: false,
-      enterprise_login: true,
-      enterprise_authority_url: "https://company.example",
-      enterprise_local_login: true,
-    });
-    renderLogin("/login?local_link=1");
-    expect(await screen.findByPlaceholderText("login.username")).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "enterprise.signIn" }),
-    ).toBeNull();
-  });
+  it.each([
+    "/login",
+    "/login?local_link=1",
+    "/login?enterprise=1&admin_login=1",
+  ])(
+    "only offers Feishu on a company desktop at %s even with an existing session",
+    async (url) => {
+      localStorage.setItem("auth_token", "previous-session");
+      mocks.status.mockResolvedValue({
+        setup_required: false,
+        enterprise_login: true,
+        enterprise_authority_url: "https://company.example",
+        enterprise_local_login: true,
+      });
+      const { container } = renderLogin(url);
+      const signIn = await screen.findByRole("button", {
+        name: "enterprise.signIn",
+      });
+      expect(screen.getAllByRole("button", { hidden: true })).toEqual([signIn]);
+      expect(container.querySelector("input, details, a")).toBeNull();
+      expect(screen.queryByText("https://company.example")).toBeNull();
+      expect(mocks.oauth).not.toHaveBeenCalled();
+    },
+  );
 
   it("guides company employees to Feishu while keeping administrator login optional", async () => {
     mocks.status.mockResolvedValue({

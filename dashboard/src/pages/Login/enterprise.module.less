@@ -27,15 +27,6 @@
 .content {
   width: 100%;
 }
-.authority {
-  display: block;
-  overflow-wrap: anywhere;
-}
-.code {
-  font-family: monospace;
-  font-size: 30px;
-  letter-spacing: 0.12em;
-}
 .details {
   width: 100%;
   color: var(--fn-text-secondary);
@@ -67,4 +58,30 @@
     color: var(--fn-text-secondary);
     line-height: 1.6;
   }
+}
+
+.loginCard {
+  composes: centerCard;
+  width: min(100%, 400px);
+  gap: 20px;
+  padding: 36px 32px;
+  > img {
+    align-self: center;
+    margin-bottom: 8px;
+  }
+  @media (max-width: 420px) {
+    padding: 28px 18px;
+  }
+}
+.waiting,
+.loginActions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--fn-text-secondary);
+}
+.loginActions {
+  flex-wrap: wrap;
+  gap: 4px;
 }

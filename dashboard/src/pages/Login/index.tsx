@@ -125,18 +125,13 @@ export default function LoginPage() {
     "loading" | "ready" | "error"
   >("loading");
   const [configurationAttempt, setConfigurationAttempt] = useState(0);
-  const [enterpriseAuthority, setEnterpriseAuthority] = useState<string | null>(
-    null,
-  );
+  const [enterpriseLogin, setEnterpriseLogin] = useState(false);
   const [enterpriseCenter, setEnterpriseCenter] = useState(false);
   const [oauthStatusReady, setOauthStatusReady] = useState(false);
-  const [enterpriseLocalLogin, setEnterpriseLocalLogin] = useState(false);
-  const localLink = searchParams.get("local_link") === "1";
-  const loginTarget = localLink
-    ? "/login"
-    : enterpriseCenter || searchParams.get("enterprise") === "1"
-    ? enterpriseApprovalPath(searchParams.get("device_code"))
-    : "/chat";
+  const loginTarget =
+    enterpriseCenter || searchParams.get("enterprise") === "1"
+      ? enterpriseApprovalPath(searchParams.get("device_code"))
+      : "/chat";
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(true);
@@ -186,13 +181,8 @@ export default function LoginPage() {
       .then((status) => {
         if (cancelled) return;
         setConfigurationState("ready");
-        if (status.enterprise_login && status.enterprise_authority_url) {
-          setEnterpriseAuthority(
-            status.enterprise_login_url ?? status.enterprise_authority_url,
-          );
-          setEnterpriseLocalLogin(status.enterprise_local_login === true);
-          if (!localLink) return;
-        }
+        setEnterpriseLogin(status.enterprise_login === true);
+        if (status.enterprise_login) return;
         setEnterpriseCenter(status.enterprise_center === true);
         if (status.setup_required) {
           clearAuthToken();
@@ -240,7 +230,7 @@ export default function LoginPage() {
     return () => {
       cancelled = true;
     };
-  }, [navigate, localLink, configurationAttempt]);
+  }, [navigate, configurationAttempt]);
 
   useEffect(() => {
     const code = searchParams.get("oidc_error");
@@ -533,7 +523,7 @@ export default function LoginPage() {
       style={{
         height: 48,
         width: "auto",
-        maxWidth: 260,
+        maxWidth: "min(100%, 260px)",
         objectFit: "contain",
         display: "block",
       }}
@@ -579,16 +569,8 @@ export default function LoginPage() {
     );
   }
 
-  if (enterpriseAuthority && !localLink) {
-    return (
-      <EnterpriseLogin
-        authority={enterpriseAuthority}
-        localLoginAvailable={enterpriseLocalLogin}
-        onSuccess={finishEnterpriseLogin}
-        remember={remember}
-        onRememberChange={setRemember}
-      />
-    );
+  if (enterpriseLogin) {
+    return <EnterpriseLogin logo={logo} onSuccess={finishEnterpriseLogin} />;
   }
 
   if (mfaChallenge) {
