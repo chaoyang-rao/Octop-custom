@@ -1,3 +1,5 @@
-
-# Derived from the checksummed Vosk model in desktop-companion/build
-/public/offline-voice/
+# Only the pinned web model and its redistribution notices ship with the dashboard.
+/public/offline-voice/*
+!/public/offline-voice/vosk-cn-0.22.tar.gz
+!/public/offline-voice/LICENSE.txt
+!/public/offline-voice/NOTICE.txt

@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 def load_script(name):
@@ -181,16 +182,25 @@ class DashboardAssetSafetyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing local dashboard resource"):
             dashboard_freeze.verify(self.dashboard)
 
-    def test_release_requires_login_logos_and_the_complete_service_worker(self):
+    def test_release_requires_login_logos_service_worker_and_offline_voice(self):
+        model = "offline-voice/vosk-cn-0.22.tar.gz"
+        (self.dashboard / "offline-voice").mkdir()
+        digest = hashlib.sha256(b"synthetic voice").hexdigest()
+        model_pin = patch.object(dashboard_freeze, "VOICE_MODEL_SHA256", digest)
+        model_pin.start()
+        self.addCleanup(model_pin.stop)
         required = {
             "sw.js": 'define(["./workbox-12345678"], () => {});',
             "workbox-12345678.js": "export {};",
             "logo_horizontal_dark_mono.png": "synthetic dark logo",
             "logo_horizontal_white_mono.png": "synthetic light logo",
+            model: "synthetic voice",
+            "offline-voice/LICENSE.txt": "synthetic license",
+            "offline-voice/NOTICE.txt": "synthetic notice",
         }
         for name, content in required.items():
             (self.dashboard / name).write_text(content)
-        self.assertEqual(len(dashboard_freeze.verify_release(self.dashboard)), 6)
+        self.assertEqual(len(dashboard_freeze.verify_release(self.dashboard)), 9)
         for name, content in required.items():
             with self.subTest(missing=name):
                 (self.dashboard / name).unlink()
@@ -198,6 +208,10 @@ class DashboardAssetSafetyTests(unittest.TestCase):
                     dashboard_freeze.verify_release(self.dashboard)
                 self.assertIn(name, str(error.exception))
                 (self.dashboard / name).write_text(content)
+
+        (self.dashboard / model).write_bytes(b"truncated")
+        with self.assertRaisesRegex(ValueError, "vosk-cn-0.22"):
+            dashboard_freeze.verify_release(self.dashboard)
 
     def test_missing_named_import_is_refused(self):
         self.main.write_text('import { value } from "./missing-12345678.js";')

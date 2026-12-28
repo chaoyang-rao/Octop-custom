@@ -6,3 +6,4 @@
 # Build and workflow scripts use the same line endings on every runner.
 /scripts/custom/** text eol=lf
 /.github/workflows/** text eol=lf
+/dashboard/public/offline-voice/** -text
