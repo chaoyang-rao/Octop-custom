@@ -7,16 +7,48 @@ import pytest
 
 from octop.infra.briefs.card import (
     CARD_MAX_BYTES,
+    COLOR_ANOMALY,
+    COLOR_OVERVIEW,
+    COLOR_PERSONAL,
+    COLOR_STABLE,
     BriefMetric,
     BriefPresentation,
     BriefSection,
     build_brief_card,
     clean_expert_display_name,
+    format_personal_watermark,
+    iter_card_nodes,
     present_brief,
     render_brief_fallback,
+    sanitize_visible_text,
 )
 from octop.infra.briefs.runner import detect_anomaly_status
 from octop.infra.gateway.feishu_delivery import FeishuCardPush, send_feishu_card
+
+
+def _div_texts(card: dict) -> list[str]:
+    return [
+        element["text"]["content"]
+        for element in iter_card_nodes(card["elements"])
+        if element.get("tag") == "div"
+    ]
+
+
+def _note_texts(card: dict) -> list[str]:
+    return [
+        element["elements"][0]["content"]
+        for element in iter_card_nodes(card["elements"])
+        if element.get("tag") == "note" and element.get("elements")
+    ]
+
+
+def _box_styles(card: dict) -> list[str]:
+    return [
+        element["background_style"]
+        for element in card["elements"]
+        if element.get("tag") == "column_set"
+    ]
+
 
 _BIZ_DATE = "2026-12-28"
 
@@ -52,28 +84,32 @@ def test_feishu_card_structure(has_anomaly: bool, template: str) -> None:
 
     card = build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=detected)
     assert json.loads(json.dumps(card, ensure_ascii=False)) == card
+    assert "schema" not in card
     assert card["config"]["wide_screen_mode"] is True
+    assert card["config"]["update_multi"] is True
     assert card["config"]["enable_forward"] is False
     assert card["header"]["template"] == template
     assert card["header"]["title"]["content"] == "📊 每日早报 · 售后质量"
     status = "发现 1 项需关注" if has_anomaly else "核心指标平稳"
     assert card["header"]["subtitle"]["content"] == f"2026-12-28 周一 · {status}"
     elements = card["elements"]
-    assert elements[0]["text"]["content"].startswith("📌 汇总 **1** 个板块（售后质量）")
-    assert sum(element["tag"] == "hr" for element in elements) == (2 if has_anomaly else 1)
-    assert elements[-2] == {
-        "tag": "note",
-        "elements": [{"tag": "plain_text", "content": "📅 售后质量：截至 12 月 27 日，数据齐全"}],
-    }
-    assert elements[-1]["elements"][0]["content"] == "💬 直接回复本消息可追问任意指标明细"
+    divs = _div_texts(card)
+    notes = _note_texts(card)
+    styles = _box_styles(card)
+    assert divs[0].startswith("📌 汇总 **1** 个板块（售后质量）")
+    assert styles[0] == COLOR_OVERVIEW
+    assert sum(element["tag"] == "hr" for element in elements) == 1
+    assert notes[-2] == "📅 售后质量：截至 12 月 27 日，数据齐全"
+    assert notes[-1] == "💬 直接回复本消息可追问任意指标明细"
     if has_anomaly:
-        assert elements[1]["text"]["content"] == "🔴 **异常关注**"
-        assert elements[2]["text"] == {
-            "tag": "lark_md",
-            "content": "• **交付时效**　<font color='red'>**2.1 天**</font>\n环比多 0.4 天。",
-        }
+        assert "🔴 **异常关注**" in divs
+        assert COLOR_ANOMALY in styles
+        assert "• **交付时效**　<font color='red'>**2.1 天**</font>\n环比多 0.4 天。" in divs
+        assert COLOR_STABLE in styles
     else:
-        assert elements[1]["text"]["content"] == "🟢 **平稳追踪**"
+        assert "🟢 **平稳追踪**" in divs
+        assert COLOR_STABLE in styles
+        assert COLOR_ANOMALY not in styles
     serialized = json.dumps(card, ensure_ascii=False)
     assert "偏好已应用" not in serialized
     assert "口径：" not in serialized
@@ -176,7 +212,7 @@ def test_aggregate_groups_metrics_and_keeps_each_stable_item_on_one_line() -> No
     )
     card = build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=True)
     assert card["header"]["title"]["content"] == "📊 每日早报"
-    divs = [element["text"]["content"] for element in card["elements"] if element["tag"] == "div"]
+    divs = _div_texts(card)
     assert divs[0] == (
         "📌 汇总 **3** 个板块（一线生产看板、售后质量、供应商绩效）｜ **1 项需关注** · **3 项平稳**"
     )
@@ -185,12 +221,17 @@ def test_aggregate_groups_metrics_and_keeps_each_stable_item_on_one_line() -> No
         in divs
     )
     assert "**▸ 供应商绩效**\n• **交付时效**：**2 天**，环比持平" in divs
-    footnotes = [element["elements"] for element in card["elements"] if element["tag"] == "note"]
+    footnotes = [
+        element["elements"]
+        for element in iter_card_nodes(card["elements"])
+        if element["tag"] == "note"
+    ]
     assert [parts[0]["content"] for parts in footnotes] == [
         *brief.notes,
         "💬 直接回复本消息可追问任意指标明细",
     ]
     assert all(len(parts) == 1 for parts in footnotes)
+    assert _box_styles(card) == [COLOR_OVERVIEW, COLOR_ANOMALY, COLOR_STABLE]
 
 
 def test_dirty_entries_and_unitless_metrics_do_not_contribute_to_anomaly_count() -> None:
@@ -391,3 +432,252 @@ async def test_send_feishu_card_rejects_replaced_adapter_after_rate_wait() -> No
     with pytest.raises(RuntimeError, match="lease lost"):
         await send_feishu_card(manager, "ch1", FeishuCardPush("on_verified", {}, None))
     first._send_message.assert_not_awaited()
+
+
+def test_personal_feishu_metrics_use_independent_pale_blue_block() -> None:
+    brief = BriefPresentation(
+        expert_name="小通",
+        preference="",
+        sections=[
+            BriefSection(
+                "stable",
+                [
+                    BriefMetric("返修率", ["0.8%，环比持平"], "售后质量"),
+                    BriefMetric("个人飞书 · 今日日程", ["10:00 质量周会"]),
+                    BriefMetric("个人飞书 · 重要消息", ["@我 请确认返修口径"]),
+                ],
+            )
+        ],
+        notes=["📅 售后质量：截至 12-27"],
+        aggregate=True,
+    )
+    card = build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=False)
+    styles = _box_styles(card)
+    divs = _div_texts(card)
+    assert styles == [COLOR_OVERVIEW, COLOR_STABLE, COLOR_PERSONAL]
+    assert "🟢 **平稳追踪**" in divs
+    assert "📅 **个人飞书**" in divs
+    assert "• **个人飞书 · 今日日程**：10:00 质量周会" in "\n".join(divs)
+    assert "🟢 **平稳追踪**" not in "".join(
+        element["text"]["content"]
+        for box in card["elements"]
+        if box.get("background_style") == COLOR_PERSONAL
+        for element in box["columns"][0]["elements"]
+        if element.get("tag") == "div"
+    )
+    fallback = render_brief_fallback(brief, biz_date=_BIZ_DATE, has_anomaly=False)
+    assert "个人飞书 · 今日日程" in fallback
+    assert "质量周会" in fallback
+
+
+def _box_div_text(card: dict, color: str) -> str:
+    return "\n".join(
+        element["text"]["content"]
+        for box in card["elements"]
+        if box.get("background_style") == color
+        for element in box["columns"][0]["elements"]
+        if element.get("tag") == "div"
+    )
+
+
+def test_personal_prefix_anomaly_is_not_duplicated_in_business_block() -> None:
+    brief = BriefPresentation(
+        expert_name="小通",
+        preference="",
+        sections=[
+            BriefSection(
+                "anomaly",
+                [
+                    BriefMetric("交付时效", ["2.1 天，环比多 0.4 天"], "售后质量"),
+                    BriefMetric("个人飞书 · 授权提醒", ["个人授权已过期"], "个人飞书"),
+                ],
+            ),
+            BriefSection(
+                "stable",
+                [
+                    BriefMetric("返修率", ["0.8%，环比持平"], "售后质量"),
+                    BriefMetric("个人飞书 · 今日日程", ["10:00 质量周会"]),
+                ],
+            ),
+        ],
+        notes=["📅 售后质量：截至 12-27"],
+        aggregate=True,
+    )
+    card = build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=True)
+    anomaly_text = _box_div_text(card, COLOR_ANOMALY)
+    stable_text = _box_div_text(card, COLOR_STABLE)
+    personal_text = _box_div_text(card, COLOR_PERSONAL)
+    assert "交付时效" in anomaly_text
+    assert "个人飞书" not in anomaly_text
+    assert "个人飞书" not in stable_text
+    assert personal_text.count("个人飞书 · 授权提醒") == 1
+    assert personal_text.count("个人飞书 · 今日日程") == 1
+    serialized = json.dumps(card, ensure_ascii=False)
+    assert serialized.count("个人飞书 · 授权提醒") == 1
+    assert serialized.count("个人授权已过期") == 1
+
+
+def test_personal_watermark_footnote_is_compact_chinese() -> None:
+    watermark = format_personal_watermark(
+        sources=("calendar", "meetings", "messages", "tasks"),
+        collected_at="2026-12-28 08:30",
+    )
+    assert watermark == "个人源：日程/会议/消息/任务 · 截至 12-28 08:30"
+    brief = BriefPresentation(
+        expert_name="小通",
+        preference="",
+        sections=[
+            BriefSection(
+                "stable",
+                [BriefMetric("个人飞书 · 今日日程", ["10:00 质量周会"])],
+            )
+        ],
+        notes=[
+            "个人飞书：截至 2026-12-28 08:30（Asia/Shanghai），范围：calendar/meetings/messages/tasks"
+        ],
+        aggregate=True,
+    )
+    card = build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=False)
+    notes = _note_texts(card)
+    serialized = json.dumps(card, ensure_ascii=False)
+    assert "个人源：日程/会议/消息/任务 · 截至 12-28 08:30" in notes
+    assert "Asia/Shanghai" not in serialized
+    assert "calendar" not in serialized
+    assert "meetings" not in serialized
+
+
+_PROBE_EMAIL = "alice.probe@example.com"
+_PROBE_PHONE = "13812345678"
+_PROBE_HASH = "deadbeef1234567890abcd"
+_PROBE_UUID = "550e8400-e29b-41d4-a716-446655440000"
+_PROBE_TRACEBACK = (
+    "Traceback (most recent call last):\n"
+    '  File "/srv/secret.py", line 10, in boom\n'
+    "RuntimeError: leak\n"
+    "TypeError: js leak\n"
+    "    at foo (/app/secret.js:12:3)"
+)
+
+
+def test_morning_brief_visible_text_sanitizes_probe_secrets() -> None:
+    dirty = f"{_PROBE_EMAIL} {_PROBE_PHONE} {_PROBE_HASH} {_PROBE_UUID}\n{_PROBE_TRACEBACK}"
+    brief = BriefPresentation(
+        expert_name=f"售后质量 {dirty}",
+        preference="",
+        sections=[
+            BriefSection(
+                "anomaly",
+                [BriefMetric(f"交付时效 {dirty}", [f"2.1 天 {dirty}", f"环比多 0.4 天 {dirty}"])],
+            )
+        ],
+        notes=[f"📅 截至说明 {dirty}"],
+    )
+    card = build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=True)
+    fallback = render_brief_fallback(brief, biz_date=_BIZ_DATE, has_anomaly=True)
+    for payload in (json.dumps(card, ensure_ascii=False), fallback):
+        for forbidden in (
+            _PROBE_EMAIL,
+            _PROBE_PHONE,
+            _PROBE_HASH,
+            _PROBE_UUID,
+            "Traceback",
+            "secret.py",
+            "secret.js",
+            "[ANOMALY]",
+        ):
+            assert forbidden not in payload
+    cleaned = sanitize_visible_text(
+        f"[ANOMALY] {_PROBE_EMAIL} {_PROBE_PHONE} {_PROBE_HASH}\n{_PROBE_TRACEBACK}"
+    )
+    assert _PROBE_EMAIL not in cleaned
+    assert _PROBE_PHONE not in cleaned
+    assert _PROBE_HASH not in cleaned
+    assert "Traceback" not in cleaned
+
+
+def test_sanitize_redacts_email_and_sha256_adjacent_to_chinese() -> None:
+    email_text = "联系foo@bar.com查看"
+    hash_text = "哈希sha256=deadbeef1234567890abcd结束"
+    cleaned_email = sanitize_visible_text(email_text, preserve_markdown=True)
+    cleaned_hash = sanitize_visible_text(hash_text, preserve_markdown=True)
+    assert "foo@bar.com" not in cleaned_email
+    assert "f***@bar.com" in cleaned_email
+    assert cleaned_email.startswith("联系") and cleaned_email.endswith("查看")
+    assert "sha256" not in cleaned_hash.lower()
+    assert "deadbeef1234567890abcd" not in cleaned_hash
+    brief = BriefPresentation(
+        expert_name="售后质量",
+        preference="",
+        sections=[
+            BriefSection(
+                "anomaly",
+                [BriefMetric("交付时效", [email_text, hash_text])],
+            )
+        ],
+        notes=["📅 截至 12-27"],
+    )
+    serialized = json.dumps(
+        build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=True),
+        ensure_ascii=False,
+    )
+    assert "foo@bar.com" not in serialized
+    assert "deadbeef1234567890abcd" not in serialized
+    assert "sha256=" not in serialized.lower()
+
+
+def test_sanitize_keeps_decimal_negative_amounts() -> None:
+    samples = ("金额 -123456 元", "波动 -98765432", "环比 -123456 元，仍需关注")
+    for sample in samples:
+        cleaned = sanitize_visible_text(sample, preserve_markdown=True)
+        assert sample in cleaned or cleaned == sample
+        if "-123456" in sample:
+            assert "-123456" in cleaned
+        if "-98765432" in sample:
+            assert "-98765432" in cleaned
+    brief = BriefPresentation(
+        expert_name="售后质量",
+        preference="",
+        sections=[
+            BriefSection(
+                "stable",
+                [
+                    BriefMetric("利润", ["金额 -123456 元"]),
+                    BriefMetric("波动", ["差值 -98765432 元"]),
+                ],
+            )
+        ],
+        notes=["📅 截至 12-27"],
+    )
+    serialized = json.dumps(
+        build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=False),
+        ensure_ascii=False,
+    )
+    assert "123456" in serialized and "元" in serialized
+    assert "-**123456 元**" in serialized or "-123456 元" in serialized
+    assert "98765432" in serialized
+    assert "金额" in serialized
+    assert sanitize_visible_text("专家 · 2a48f3dd", preserve_markdown=True) == "专家"
+
+
+def test_sanitize_redacts_email_before_sentence_period() -> None:
+    text = "请联系alice@example.com."
+    cleaned = sanitize_visible_text(text, preserve_markdown=True)
+    assert "alice@example.com" not in cleaned
+    assert cleaned == "请联系a***@example.com."
+    brief = BriefPresentation(
+        expert_name="售后质量",
+        preference="",
+        sections=[
+            BriefSection(
+                "anomaly",
+                [BriefMetric("交付时效", [text])],
+            )
+        ],
+        notes=["📅 截至 12-27"],
+    )
+    serialized = json.dumps(
+        build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=True),
+        ensure_ascii=False,
+    )
+    assert "alice@example.com" not in serialized
+    assert "a***@example.com." in serialized

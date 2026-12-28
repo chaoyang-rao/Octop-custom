@@ -2,8 +2,8 @@
   "schema_version": 1,
   "upstream_tag": "v1.0.3b3",
   "upstream_commit": "4811eb45996169e86006db1b6451264ff4758223",
-  "program_files": 2752,
-  "changed_program_files": 895,
+  "program_files": 2753,
+  "changed_program_files": 896,
   "files": [
     {
       "path": "octop/__init__.py",
@@ -10585,25 +10585,31 @@
     },
     {
       "path": "octop/infra/briefs/card.py",
-      "sha256": "fc0e39ae5e8f8abdfa8b80bc2b594273a9b8772d77796a71551a97162eb7bb9b",
+      "sha256": "898c0a37d2631699c9454571dbd4a7deb355a8bca3be7e03392b12f95f6e4311",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
     {
       "path": "octop/infra/briefs/personal_feishu.py",
-      "sha256": "76160628cf021dae87e6d6d29335c4a2f9c3a346dd3fbcf715a7412278e47a81",
+      "sha256": "b989eb6583ad7d0a5e59242427bc8c97fb44b184b04dfcf780156dd75ff51917",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
     {
       "path": "octop/infra/briefs/proactive_card.py",
-      "sha256": "83a5ced48381bbdb766027a7ac6b42baa92824ea6d6b050c8ba2d00bfc77925a",
+      "sha256": "a7ac31851056ef8216a7448f7d21f7927115eb182221767a5ad2ed41f5b48058",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
     {
       "path": "octop/infra/briefs/runner.py",
-      "sha256": "4b485bf239f0a9af53a2bf098a562448bf885ab43e5dbf9dd07914197c2a9aec",
+      "sha256": "ea5ff1d61d4ec9055cae8e164371cbb72414c06f2b79573e6b31a7d476af23af",
+      "upstream_program_sha256": null,
+      "changed_from_saved_original": true
+    },
+    {
+      "path": "octop/infra/briefs/suggestion.py",
+      "sha256": "dff3797bf5f37fc927a8d6f8118f30cb711ab668e1cf723df4352aabcbea8997",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },

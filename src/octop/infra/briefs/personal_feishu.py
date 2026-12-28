@@ -26,7 +26,7 @@ from langchain_core.tools import StructuredTool
 from langgraph.config import get_config
 from pydantic import BaseModel, Field
 
-from octop.infra.briefs.card import BriefMetric
+from octop.infra.briefs.card import BriefMetric, format_personal_watermark
 from octop.infra.connectors.accounts.actor import current_vault_actor
 from octop.infra.connectors.crypto import decrypt_credentials
 from octop.infra.connectors.gateway.cli_dirs import resolve_cli_config_key
@@ -2032,12 +2032,12 @@ def personal_feishu_to_brief_metrics(
     """Convert a ``PersonalFeishuDigest`` into card-ready metrics, markdown text, and watermarks."""
     metrics: list[BriefMetric] = []
     md_lines: list[str] = ["## 个人飞书全场景"]
-    watermark = (
-        f"个人飞书：截至 {digest.collected_at}（{digest.timezone}），"
-        f"范围：{'/'.join(digest.requested_sources)}"
+    watermark = format_personal_watermark(
+        sources=digest.requested_sources,
+        collected_at=digest.collected_at,
     )
     if digest.deduplicated_count:
-        watermark += f"（任务与会议待办已去重 {digest.deduplicated_count} 条）"
+        watermark += f" · 已去重 {digest.deduplicated_count} 条"
 
     if not digest.auth_ok:
         notice = digest.auth_message or AUTH_DEGRADED_MESSAGE

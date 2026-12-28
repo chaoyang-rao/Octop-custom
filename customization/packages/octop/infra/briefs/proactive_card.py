@@ -15,11 +15,24 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from octop.infra.briefs.card import (
+    _HASH_MACHINE_SUFFIX,
     BRIEF_MARKER,
+    COLOR_ANOMALY,
+    COLOR_FINDINGS,
+    COLOR_HEALTH,
+    COLOR_INFO,
+    COLOR_MEMORY,
+    COLOR_MUTED,
+    COLOR_SUCCESS,
+    COLOR_WARNING,
+    COLOR_WEEKLY,
     clean_expert_display_name,
     clean_generated_brief,
+    feishu_color_box,
+    iter_card_nodes,
     plain_brief_line,
     safe_brief_markdown,
+    sanitize_visible_text,
 )
 from octop.infra.briefs.personal_feishu import sanitize_personal_text
 from octop.infra.utils.locale import Locale
@@ -127,7 +140,6 @@ _UUID_TOKEN = re.compile(
 _IDENT_TOKEN = re.compile(r"[A-Za-z0-9_]+")
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 _HEX_LETTERS = frozenset("abcdefABCDEF")
-_MACHINE_SUFFIX = re.compile(r"(?:\s*·\s*|\s*-\s*)[0-9a-f]{6,12}\b", re.I)
 _INTERNAL_ID_KV = re.compile(
     r"\b(?:internal_id|raw_id|row_id|record_pk|sha256|md5)\s*[:=：]\s*[A-Za-z0-9_.-]{3,64}",
     re.I,
@@ -289,7 +301,7 @@ def sanitize_proactive_text(text: str, *, preserve_markdown: bool = False) -> st
         line = _INTERNAL_ID_KV.sub("", line)
         line = _UUID_TOKEN.sub("", line)
         line = _IDENT_TOKEN.sub(_strip_internal_hash_token, line)
-        line = _MACHINE_SUFFIX.sub("", line)
+        line = _HASH_MACHINE_SUFFIX.sub("", line)
         if not preserve_markdown:
             line = plain_brief_line(line)
         else:
@@ -298,7 +310,7 @@ def sanitize_proactive_text(text: str, *, preserve_markdown: bool = False) -> st
         if not line or _BARE_NUMBER_LINE.match(line):
             continue
         lines.append(" ".join(line.split()) if not preserve_markdown else line)
-    return "\n".join(lines).strip()
+    return sanitize_visible_text("\n".join(lines).strip(), preserve_markdown=preserve_markdown)
 
 
 def _card_config() -> dict[str, Any]:
@@ -310,11 +322,17 @@ def _card_config() -> dict[str, Any]:
 
 
 def _plain_text(text: str) -> dict[str, str]:
-    return {"tag": "plain_text", "content": text}
+    return {"tag": "plain_text", "content": sanitize_visible_text(text, preserve_markdown=True)}
 
 
 def _rich_text(content: str) -> dict[str, Any]:
-    return {"tag": "div", "text": {"tag": "lark_md", "content": content}}
+    return {
+        "tag": "div",
+        "text": {
+            "tag": "lark_md",
+            "content": sanitize_visible_text(content, preserve_markdown=True),
+        },
+    }
 
 
 def _note(*lines: str) -> dict[str, Any]:
@@ -715,6 +733,40 @@ def _card_byte_len(card: dict[str, Any]) -> int:
     return len(json.dumps(card, ensure_ascii=False).encode("utf-8"))
 
 
+def _finding_box_color(view: _FindingView) -> str:
+    if view.scenario_code in _MEMORY_CHECK_SCENARIOS:
+        return COLOR_MEMORY
+    if view.scenario_code in _PRE_MEETING_SCENARIOS:
+        return COLOR_INFO
+    if view.scenario_code == "O5":
+        return COLOR_WEEKLY
+    if view.scenario_code in _WEEKLY_REVIEW_SCENARIOS:
+        return COLOR_INFO
+    if view.scenario_code in _UNFINISHED_SCENARIOS:
+        return COLOR_FINDINGS
+    if view.scenario_code in _NEW_MCP_SCENARIOS:
+        return COLOR_HEALTH
+    if view.priority == "P0" or view.scenario_code in _RISK_SCENARIOS:
+        return COLOR_ANOMALY
+    return COLOR_WARNING
+
+
+def _wrap_body(elements: list[dict[str, Any]], color: str) -> list[dict[str, Any]]:
+    body = [elem for elem in elements if elem.get("tag") not in {"hr", "note", "action"}]
+    rest = [elem for elem in elements if elem.get("tag") in {"hr", "note", "action"}]
+    if not body:
+        return elements
+    return [feishu_color_box(body, color), *rest]
+
+
+def _card_divs(card: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        elem
+        for elem in iter_card_nodes(card.get("elements", []))
+        if elem.get("tag") == "div" and isinstance(elem.get("text"), dict)
+    ]
+
+
 def _trim_div_to_fit(card: dict[str, Any], div: dict[str, Any], *, max_bytes: int) -> None:
     if not isinstance(div.get("text"), dict):
         return
@@ -745,11 +797,7 @@ def _enforce_card_byte_limit(
     if trimmable_div is not None:
         _trim_div_to_fit(card, trimmable_div, max_bytes=max_bytes)
     if _card_byte_len(card) > max_bytes:
-        divs = [
-            elem
-            for elem in card.get("elements", [])
-            if elem.get("tag") == "div" and elem is not trimmable_div
-        ]
+        divs = [elem for elem in _card_divs(card) if elem is not trimmable_div]
         divs.sort(key=lambda d: len(str(d.get("text", {}).get("content") or "")), reverse=True)
         for div in divs:
             if _card_byte_len(card) <= max_bytes:
@@ -766,7 +814,7 @@ def _enforce_card_byte_limit(
         if not removed:
             break
     if _card_byte_len(card) > max_bytes:
-        for elem in card.get("elements", []):
+        for elem in iter_card_nodes(card.get("elements", [])):
             if elem.get("tag") == "note":
                 for part in elem.get("elements", []):
                     if isinstance(part, dict) and isinstance(part.get("content"), str):
@@ -885,7 +933,7 @@ def build_proactive_card(
     card: dict[str, Any] = {
         "config": _card_config(),
         "header": _header_for_finding(view),
-        "elements": elements,
+        "elements": _wrap_body(elements, _finding_box_color(view)),
     }
     return _enforce_card_byte_limit(card, trimmable_div=trimmable_div)
 
@@ -953,10 +1001,11 @@ def build_proactive_action_result_card(
         card: dict[str, Any] = {
             "config": _card_config(),
             "header": _header_for_finding(view),
-            "elements": elements,
+            "elements": _wrap_body(elements, _finding_box_color(view)),
         }
         return _enforce_card_byte_limit(card, trimmable_div=draft_div)
 
+    result_color = COLOR_SUCCESS
     if action == PROACTIVE_ACTION_DONE:
         header = {
             "template": "green",
@@ -964,6 +1013,7 @@ def build_proactive_action_result_card(
         }
         body = f"**{safe_brief_markdown(clean_title)}**（{safe_brief_markdown(source)}）"
     elif action == PROACTIVE_ACTION_MUTE_CATEGORY:
+        result_color = COLOR_MUTED
         category_label = _CATEGORY_LABELS.get(view.category, "此类")
         header = {
             "template": "grey",
@@ -974,6 +1024,7 @@ def build_proactive_action_result_card(
             f"关联发现：{safe_brief_markdown(clean_title)}"
         )
     elif action == PROACTIVE_ACTION_MUTE_SOURCE:
+        result_color = COLOR_MUTED
         header = {
             "template": "grey",
             "title": _plain_text("🚫 已排除该业务源的主动提醒"),
@@ -992,6 +1043,7 @@ def build_proactive_action_result_card(
             "已刷新最后核验时间，相关记忆将继续参与正常召回。"
         )
     elif action == PROACTIVE_ACTION_MEMORY_DISABLE:
+        result_color = COLOR_MUTED
         header = {
             "template": "grey",
             "title": _plain_text("🗑️ 已停用过期记忆，不再参与召回"),
@@ -1014,7 +1066,7 @@ def build_proactive_action_result_card(
         {
             "config": _card_config(),
             "header": header,
-            "elements": [_rich_text(body), *footer_notes],
+            "elements": _wrap_body([_rich_text(body), *footer_notes], result_color),
         }
     )
 
@@ -1075,7 +1127,7 @@ def render_proactive_fallback(finding: Mapping[str, Any] | Any) -> str:
     parts = [header["title"]["content"]]
     if subtitle := header.get("subtitle", {}).get("content"):
         parts.append(subtitle)
-    for elem in card["elements"]:
+    for elem in iter_card_nodes(card["elements"]):
         if elem.get("tag") == "div":
             parts.append(plain_brief_line(elem["text"]["content"]))
         elif elem.get("tag") == "note":

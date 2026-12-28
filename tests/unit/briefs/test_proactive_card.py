@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -16,10 +16,19 @@ from octop.api.deps import current_user, get_server
 from octop.api.routers import user_briefs as user_briefs_router
 from octop.infra.briefs.card import (
     CARD_MAX_BYTES,
+    COLOR_ANOMALY,
+    COLOR_FINDINGS,
+    COLOR_HEALTH,
+    COLOR_INFO,
+    COLOR_MEMORY,
+    COLOR_MUTED,
+    COLOR_SUCCESS,
+    COLOR_WEEKLY,
     BriefMetric,
     BriefPresentation,
     BriefSection,
     build_brief_card,
+    iter_card_nodes,
     render_brief_fallback,
 )
 from octop.infra.briefs.proactive_card import (
@@ -40,6 +49,7 @@ from octop.infra.briefs.proactive_card import (
     render_proactive_fallback,
     sanitize_proactive_text,
 )
+from octop.infra.briefs.runner import DailyBriefService
 
 _BIZ_DATE = "2026-12-28"
 
@@ -85,18 +95,21 @@ def _base_brief() -> BriefPresentation:
 
 def _assert_feishu_json10_card(card: dict[str, Any]) -> None:
     assert json.loads(json.dumps(card, ensure_ascii=False)) == card
+    assert "schema" not in card
     assert card["config"]["wide_screen_mode"] is True
     assert card["config"]["update_multi"] is True
     assert card["config"]["enable_forward"] is False
     assert card["header"]["title"]["tag"] == "plain_text"
     assert isinstance(card["elements"], list) and card["elements"]
+    boxes = [elem for elem in card["elements"] if elem.get("tag") == "column_set"]
+    assert boxes and all(box.get("background_style") for box in boxes)
     raw_bytes = len(json.dumps(card, ensure_ascii=False).encode("utf-8"))
     assert raw_bytes <= PROACTIVE_CARD_MAX_BYTES
 
 
 def _extract_actions(card: dict[str, Any]) -> list[dict[str, Any]]:
     actions: list[dict[str, Any]] = []
-    for elem in card["elements"]:
+    for elem in iter_card_nodes(card["elements"]):
         if elem.get("tag") == "action":
             actions.extend(elem.get("actions", []))
     return actions
@@ -137,6 +150,7 @@ def test_risk_outage_auth_card_layout_and_button_contract(
     card = build_proactive_card(finding, action_tokens=_ALL_TOKENS)
     _assert_feishu_json10_card(card)
     assert card["header"]["template"] == expected_template
+    assert card["elements"][0]["background_style"] == COLOR_ANOMALY
     serialized = json.dumps(card, ensure_ascii=False)
     assert "2a48f3dd" not in serialized
     assert "外部新 MCP（口径待核）" in serialized
@@ -209,6 +223,7 @@ def test_unfinished_c7_card_layout_accepts_dataclass() -> None:
     card = build_proactive_card(finding, action_tokens=_ALL_TOKENS)
     _assert_feishu_json10_card(card)
     assert card["header"]["template"] == "blue"
+    assert card["elements"][0]["background_style"] == COLOR_FINDINGS
     serialized = json.dumps(card, ensure_ascii=False)
     assert "上午这件事停在这里" in serialized
     assert "草稿预览" in serialized
@@ -241,6 +256,7 @@ def test_r6_vs_e3_day_one_health_check_only_e3_shows_accept_source() -> None:
     )
     _assert_feishu_json10_card(e3_card)
     assert e3_card["header"]["template"] == "turquoise"
+    assert e3_card["elements"][0]["background_style"] == COLOR_HEALTH
     serialized_e3 = json.dumps(e3_card, ensure_ascii=False)
     assert "只读工具占比" in serialized_e3
     assert "水位线支持" in serialized_e3
@@ -263,6 +279,7 @@ def test_r6_vs_e3_day_one_health_check_only_e3_shows_accept_source() -> None:
     )
     _assert_feishu_json10_card(r6_card)
     assert r6_card["header"]["template"] == "turquoise"
+    assert r6_card["elements"][0]["background_style"] == COLOR_HEALTH
     assert "只读工具占比" in json.dumps(r6_card, ensure_ascii=False)
     r6_actions = [b["value"]["action"] for b in _extract_actions(r6_card)]
     assert PROACTIVE_ACTION_ACCEPT_SOURCE not in r6_actions
@@ -321,12 +338,14 @@ def test_post_action_cards_and_24kb_truncation_cap() -> None:
     done_card = build_proactive_action_result_card(finding, action=PROACTIVE_ACTION_DONE)
     _assert_feishu_json10_card(done_card)
     assert done_card["header"]["template"] == "green"
+    assert done_card["elements"][0]["background_style"] == COLOR_SUCCESS
     assert done_card["header"]["title"]["content"] == "✅ 已标记搞定，不再追问"
     assert _extract_actions(done_card) == []
 
     mute_cat = build_proactive_action_result_card(finding, action=PROACTIVE_ACTION_MUTE_CATEGORY)
     _assert_feishu_json10_card(mute_cat)
     assert mute_cat["header"]["template"] == "grey"
+    assert mute_cat["elements"][0]["background_style"] == COLOR_MUTED
     assert mute_cat["header"]["title"]["content"] == "🔕 已静音此类提醒，可随时在面板恢复"
     assert _extract_actions(mute_cat) == []
 
@@ -523,7 +542,7 @@ def test_daily_brief_embeds_top3_proactive_findings_and_degrades_cleanly() -> No
         sections=[
             BriefSection(
                 "stable",
-                [BriefMetric(f"指标{i}", ["数据正常 " + ("稳" * 180)]) for i in range(40)],
+                [BriefMetric(f"指标{i}", ["数据正常 " + ("稳" * 184)]) for i in range(39)],
             )
         ],
         notes=["📅 售后质量：截至 12-27"],
@@ -637,6 +656,7 @@ def test_e5_memory_health_card_and_memory_action_result_cards() -> None:
     card = build_proactive_card(finding, action_tokens=_ALL_TOKENS)
     _assert_feishu_json10_card(card)
     assert card["header"]["template"] == "indigo"
+    assert card["elements"][0]["background_style"] == COLOR_MEMORY
     serialized = json.dumps(card, ensure_ascii=False)
     assert "华东仓结案量 128 单" in serialized
     assert "🧠 本条参考了 2 条记忆" in serialized
@@ -699,6 +719,7 @@ def test_c5_pre_meeting_and_o5_e4_weekly_cards_with_memory_footer() -> None:
     c5_card = build_proactive_card(c5, action_tokens=_ALL_TOKENS)
     _assert_feishu_json10_card(c5_card)
     assert c5_card["header"]["template"] == "wathet"
+    assert c5_card["elements"][0]["background_style"] == COLOR_INFO
     assert "会前要点速览" in json.dumps(c5_card, ensure_ascii=False)
     assert "🧠 本条参考了 1 条记忆" in json.dumps(c5_card, ensure_ascii=False)
     assert _extract_actions(c5_card)[0]["text"]["content"] == "📄 展开备忘"
@@ -722,6 +743,9 @@ def test_c5_pre_meeting_and_o5_e4_weekly_cards_with_memory_footer() -> None:
         w_card = build_proactive_card(weekly, action_tokens=_ALL_TOKENS)
         _assert_feishu_json10_card(w_card)
         assert w_card["header"]["template"] == expected_template
+        assert w_card["elements"][0]["background_style"] == (
+            COLOR_WEEKLY if code == "O5" else COLOR_INFO
+        )
         assert expected_preview in json.dumps(w_card, ensure_ascii=False)
         assert _extract_actions(w_card)[0]["text"]["content"] == "📄 展开完整草稿"
 
@@ -787,3 +811,225 @@ def test_e5_expanded_card_body_redacts_plaintext_pii() -> None:
         assert "13900001111" not in raw
         assert "b***@example.com" in raw
         assert "139****1111" in raw
+
+
+def test_proactive_card_visible_paths_sanitize_probe_secrets() -> None:
+    dirty = (
+        "alice.probe@example.com 13812345678 deadbeef1234567890abcd "
+        "550e8400-e29b-41d4-a716-446655440000\n"
+        "Traceback (most recent call last):\n"
+        '  File "/srv/secret.py", line 10, in boom\n'
+        "RuntimeError: leak\n"
+        "TypeError: js leak\n"
+        "    at foo (/app/secret.js:12:3)"
+    )
+    finding = {
+        "finding_id": "pf_probe_sanitize",
+        "scenario_code": "R1",
+        "category": "risk",
+        "priority": "P1",
+        "source_id": "mcp_spms",
+        "source_name": f"售后质量 {dirty}",
+        "title": f"退货率波动 {dirty}",
+        "summary": f"华东仓退货率上升 0.6pp。{dirty}",
+        "draft_markdown": f"建议复核重点 SKU。{dirty}",
+        "evidence_meta": {
+            "watermark": dirty,
+            "collected_at": dirty,
+            "memory_refs": [dirty],
+        },
+    }
+    cards = [
+        build_proactive_card(finding, action_tokens=_ALL_TOKENS),
+        build_proactive_action_result_card(
+            finding, action=PROACTIVE_ACTION_EXPAND, action_tokens=_ALL_TOKENS
+        ),
+        build_brief_card(
+            BriefPresentation(
+                expert_name="售后质量",
+                preference="",
+                sections=[BriefSection("stable", [BriefMetric("返修率", ["0.8%，环比持平"])])],
+                notes=["📅 售后质量：截至 12-27"],
+            ),
+            biz_date=_BIZ_DATE,
+            has_anomaly=False,
+            proactive_findings=[finding],
+        ),
+    ]
+    forbidden = (
+        "alice.probe@example.com",
+        "13812345678",
+        "deadbeef1234567890abcd",
+        "550e8400-e29b-41d4-a716-446655440000",
+        "Traceback",
+        "secret.py",
+        "secret.js",
+        "[ANOMALY]",
+    )
+    for card in cards:
+        raw = json.dumps(card, ensure_ascii=False)
+        for token in forbidden:
+            assert token not in raw
+    fallback = render_proactive_fallback(finding)
+    for token in forbidden:
+        assert token not in fallback
+
+
+def test_sentence_period_email_is_redacted_on_proactive_expand_and_top3() -> None:
+    finding = {
+        "finding_id": "pf_email_period",
+        "scenario_code": "R1",
+        "category": "risk",
+        "priority": "P1",
+        "source_id": "mcp_spms",
+        "source_name": "售后质量",
+        "title": "请联系alice@example.com.",
+        "summary": "对接人邮箱 alice@example.com.",
+        "draft_markdown": "请回复 alice@example.com.",
+        "evidence_meta": {"watermark": "2026-12-28 08:00"},
+    }
+    cards = [
+        build_proactive_card(finding, action_tokens=_ALL_TOKENS),
+        build_proactive_action_result_card(
+            finding, action=PROACTIVE_ACTION_EXPAND, action_tokens=_ALL_TOKENS
+        ),
+        build_brief_card(
+            _base_brief(),
+            biz_date=_BIZ_DATE,
+            has_anomaly=False,
+            proactive_findings=[finding],
+        ),
+    ]
+    for card in cards:
+        raw = json.dumps(card, ensure_ascii=False)
+        assert "alice@example.com" not in raw
+        assert "a***@example.com." in raw
+
+
+def test_proactive_expand_and_top3_keep_decimal_negative_amounts() -> None:
+    finding = {
+        "finding_id": "pf_neg_amount",
+        "scenario_code": "R1",
+        "category": "risk",
+        "priority": "P1",
+        "source_id": "mcp_spms",
+        "source_name": "售后质量",
+        "title": "利润波动提醒",
+        "summary": "金额 -123456 元，差值 -98765432 元",
+        "draft_markdown": "金额 -123456 元，差值 -98765432 元",
+        "evidence_meta": {"watermark": "2026-12-28 08:00"},
+    }
+    cards = [
+        build_proactive_card(finding, action_tokens=_ALL_TOKENS),
+        build_proactive_action_result_card(
+            finding, action=PROACTIVE_ACTION_EXPAND, action_tokens=_ALL_TOKENS
+        ),
+        build_brief_card(
+            _base_brief(),
+            biz_date=_BIZ_DATE,
+            has_anomaly=False,
+            proactive_findings=[finding],
+        ),
+    ]
+    for card in cards:
+        raw = json.dumps(card, ensure_ascii=False)
+        assert "-123456 元" in raw
+        assert "-98765432 元" in raw
+        assert sanitize_proactive_text("金额 -123456 元") == "金额 -123456 元"
+        assert sanitize_proactive_text("差值 -98765432 元") == "差值 -98765432 元"
+
+
+def test_morning_overlay_budget_or_illegal_chars_falls_back_without_retry() -> None:
+    brief = BriefPresentation(
+        expert_name="售后质量",
+        preference="",
+        sections=[
+            BriefSection(
+                "stable",
+                [BriefMetric(f"指标{i}", ["数据正常 " + ("稳" * 184)]) for i in range(39)],
+            )
+        ],
+        notes=["📅 售后质量：截至 12-27"],
+    )
+    base = build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=False)
+    overflow_findings = [
+        {
+            "finding_id": f"pf_ov_{i}",
+            "priority": "P0",
+            "source_name": f"超长业务源{i}",
+            "title": "超预算发现" * 15,
+            "summary": "详细说明" * 30,
+        }
+        for i in range(3)
+    ]
+    engine = MagicMock()
+    engine.select_morning_brief_findings.return_value = overflow_findings
+    engine.reserve_delivery.return_value = "morning-base"
+    svc = DailyBriefService(repos=MagicMock(), proactive_engine=engine)
+    with patch("octop.infra.briefs.runner.build_brief_card", wraps=build_brief_card) as build_card:
+        card, reservation, includes_findings = svc._build_morning_card(
+            brief,
+            user_id=1,
+            hub_agent_id="hub",
+            biz_date=_BIZ_DATE,
+            has_anomaly=False,
+            locale="zh",
+            now=1,
+        )
+    overlay_calls = [
+        call for call in build_card.call_args_list if call.kwargs.get("proactive_findings")
+    ]
+    assert includes_findings is False
+    assert reservation == "morning-base"
+    assert card == base
+    assert len(overlay_calls) == 1
+    reserved_ids = [
+        call.kwargs.get("finding_ids") for call in engine.reserve_delivery.call_args_list
+    ]
+    assert reserved_ids == [None]
+
+    surrogate_engine = MagicMock()
+    surrogate_engine.select_morning_brief_findings.return_value = [
+        {
+            "finding_id": "pf_bad_u",
+            "priority": "P0",
+            "source_name": "异常源\ud800",
+            "title": "含孤立代理项\udfff",
+            "summary": "测试回滚",
+        },
+        {
+            "finding_id": "pf_ok",
+            "priority": "P1",
+            "source_name": "售后质量",
+            "title": "正常发现",
+            "summary": "可展示摘要",
+        },
+    ]
+    surrogate_engine.reserve_delivery.return_value = "morning-base"
+    surrogate_svc = DailyBriefService(repos=MagicMock(), proactive_engine=surrogate_engine)
+    clean_brief = BriefPresentation(
+        expert_name="售后质量",
+        preference="",
+        sections=[BriefSection("stable", [BriefMetric("返修率", ["0.8%，环比持平"])])],
+        notes=["📅 售后质量：截至 12-27"],
+    )
+    clean_base = build_brief_card(clean_brief, biz_date=_BIZ_DATE, has_anomaly=False)
+    with patch("octop.infra.briefs.runner.build_brief_card", wraps=build_brief_card) as build_card:
+        card, reservation, includes_findings = surrogate_svc._build_morning_card(
+            clean_brief,
+            user_id=1,
+            hub_agent_id="hub",
+            biz_date=_BIZ_DATE,
+            has_anomaly=False,
+            locale="zh",
+            now=1,
+        )
+    overlay_calls = [
+        call for call in build_card.call_args_list if call.kwargs.get("proactive_findings")
+    ]
+    assert includes_findings is False
+    assert card == clean_base
+    assert len(overlay_calls) == 1
+    assert [
+        call.kwargs.get("finding_ids") for call in surrogate_engine.reserve_delivery.call_args_list
+    ] == [None]

@@ -780,8 +780,8 @@ class DailyBriefService:
                     proactive_findings=findings,
                 )
                 if candidate == base:
-                    findings = findings[:-1]
-                    continue
+                    # Illegal characters or the 24 KB overlay budget failed: keep the original brief.
+                    break
                 reservation = engine.reserve_delivery(
                     user_id,
                     hub_agent_id,

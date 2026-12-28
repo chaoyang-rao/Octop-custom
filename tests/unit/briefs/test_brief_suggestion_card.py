@@ -128,13 +128,15 @@ def test_suggestion_card_json_has_confirm_and_dismiss_actions() -> None:
     assert card["config"]["wide_screen_mode"] is True
     assert card["config"]["update_multi"] is True
     assert card["header"]["template"] == "turquoise"
+    assert card["elements"][0]["tag"] == "column_set"
+    assert card["elements"][0]["background_style"] == "yellow-50"
     assert card["header"]["title"]["content"] == "💡 发现你最近常关注这个问题"
     assert "近 14 天已问 5 次" in card["header"]["subtitle"]["content"]
     dumped = json.dumps(card, ensure_ascii=False)
     assert "B/C端质退率" in dumped
     assert "✅ 加入每日早报（工作日 08:30）" in dumped
     assert "暂不需要" in dumped
-    actions = card["elements"][2]["actions"]
+    actions = next(elem["actions"] for elem in card["elements"] if elem.get("tag") == "action")
     assert actions[0]["value"]["action"] == BRIEF_SUB_CONFIRM
     assert actions[1]["value"]["action"] == BRIEF_SUB_DISMISS
     confirmed = build_suggestion_result_card(confirmed=True, template_title="B/C端质退率")
@@ -186,7 +188,10 @@ async def test_push_suggestion_card_daytime_once_per_user(repos: RepoBundle) -> 
     assert push.allow_text_fallback is False
     assert push.delivery_key == f"brief_sug:{sub_id}:2026-12-28"
     assert push.card["config"]["update_multi"] is True
-    assert push.card["elements"][2]["actions"][0]["value"]["subscription_id"] == sub_id
+    suggestion_actions = next(
+        elem["actions"] for elem in push.card["elements"] if elem.get("tag") == "action"
+    )
+    assert suggestion_actions[0]["value"]["subscription_id"] == sub_id
     row = repos.user_brief_repo.get_subscription(u1, agent_id, sub_id)
     assert row is not None and row.suggestion_card_sent_at is not None
     other = repos.user_brief_repo.get_subscription_by_template(u1, agent_id, "tpl_b")
