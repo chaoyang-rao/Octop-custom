@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261228.2"
+        default: "custom-1.0.3b3-20261228.3"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261228.2' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261228.3' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -532,12 +532,11 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 122802 / 哆啦 0.10.32
+          Octop Custom 122803 / 哆啦 0.10.33
 
-          - 员工端只需点击“飞书登录”，在飞书确认后自动进入聊天。同一飞书账号继续使用原有专家和会话，登录时不再询问本机账号。
-          - 支持订阅飞书早报、查看分组卡片和处理待跟进事项。个人飞书信息按本人授权读取。
-          - 增加会议纪要关联视图和记忆管理操作。修复短暂断连引起的 MCP 授权过期误报。
-          - 恢复内置离线中文语音识别模型，安装后无需另行下载。
+          - 桌面端新增个人飞书主动提醒三步开通。企业试点成员可启用云端 24×7 托管，其他成员可启用本机运行。
+          - 支持飞书早报色块卡与原卡验收，多个个人飞书应用使用独立的长连接事件循环。
+          - 保护托管飞书连接器，防止普通连接器授权流程覆盖已有配置。
 
           EOF
             gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft --prerelease --title "Octop Custom $RELEASE_TAG" --notes-file release-notes.md
