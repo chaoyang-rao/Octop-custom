@@ -1,1 +1,0 @@
-import{r as reactExports}from"./vendor-react.CadHpxUq.js";import{t as useIsMobile}from"./index.BJI4hDhD.js";function useCardTableView(defaultMode="table"){const isMobile=useIsMobile(),[viewMode,setViewMode]=reactExports.useState(defaultMode);return{isMobile,viewMode,setViewMode,showCardView:viewMode==="card"}}export{useCardTableView as u};

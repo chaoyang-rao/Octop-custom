@@ -55,6 +55,7 @@ import { LocalOptions } from "./VoiceStage/LocalOptions";
 import { supportsQwen } from "./VoiceStage/qwen";
 import FeedbackLauncher from "./feedback/FeedbackLauncher";
 import { useDesktopChromeStyle } from "../hooks/useDesktopChrome";
+import { useProactiveOnboarding } from "../context/ProactiveOnboardingContext";
 import styles from "./AvatarDropdown.module.less";
 
 const GITHUB_URL = "https://github.com/TencentCloud/Octop";
@@ -101,6 +102,7 @@ export default function AvatarDropdown({
   onCustomizeNav,
 }: AvatarDropdownProps) {
   const { t, i18n } = useTranslation();
+  const proactiveOnboarding = useProactiveOnboarding();
   const navigate = useNavigate();
   const role = useUserRole();
   const isMobile = useIsMobile();
@@ -594,6 +596,34 @@ export default function AvatarDropdown({
       </section>
 
       <Divider className={styles.settingsDivider} />
+
+      {proactiveOnboarding && (
+        <>
+          <section className={styles.settingsSection}>
+            <div className={styles.settingsSectionHead}>
+              <h3 className={styles.settingsSectionTitle}>
+                {t("proactiveOnboarding.title")}
+              </h3>
+              <p className={styles.settingsSectionDesc}>
+                {t("proactiveOnboarding.settingsHint")}
+              </p>
+            </div>
+            <Button
+              onClick={() => {
+                closeSettings();
+                deferOpen(proactiveOnboarding.open);
+              }}
+            >
+              {t(
+                proactiveOnboarding.migrationAvailable
+                  ? "proactiveOnboarding.migrate"
+                  : "proactiveOnboarding.manage",
+              )}
+            </Button>
+          </section>
+          <Divider className={styles.settingsDivider} />
+        </>
+      )}
 
       {!desktopChrome && (
         <>

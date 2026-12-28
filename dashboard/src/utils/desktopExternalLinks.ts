@@ -119,3 +119,33 @@ export function installDesktopExternalLinks(): () => void {
     uninstall?.();
   };
 }
+
+/** Validate an onboarding URL before rendering or copying it. */
+export function trustedFeishuOnboardingURL(
+  raw: string | null | undefined,
+  type: "console" | "authorization",
+): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password) return undefined;
+    if (type === "authorization") {
+      if (
+        url.origin === "https://accounts.feishu.cn" ||
+        url.origin === "https://open.feishu.cn"
+      )
+        return url.href;
+      return undefined;
+    }
+    if (
+      url.origin === "https://open.feishu.cn" &&
+      !url.search &&
+      !url.hash &&
+      /^\/app(?:\/cli_[a-f0-9]{16}\/(?:auth|event))?$/.test(url.pathname)
+    )
+      return url.href;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}

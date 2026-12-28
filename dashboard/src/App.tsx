@@ -31,6 +31,7 @@ import DesktopCompanionManage from "./pages/DesktopCompanionManage";
 import SetupPage from "./pages/Setup";
 import InvitePage from "./pages/Invite";
 import AuthGuard from "./components/AuthGuard";
+import { ProactiveOnboardingHost } from "./components/ProactiveOnboardingModal";
 import OctopSpinner from "./components/OctopSpinner";
 import { AntdAppProvider } from "./components/AntdAppProvider";
 import GlobalErrorBoundary from "./components/ErrorBoundary";
@@ -235,7 +236,9 @@ function ThemedApp() {
                     <AgentProvider>
                       <LayoutModeProvider>
                         <VoiceOutputProvider>
-                          <MainLayout />
+                          <ProactiveOnboardingHost>
+                            <MainLayout />
+                          </ProactiveOnboardingHost>
                         </VoiceOutputProvider>
                       </LayoutModeProvider>
                     </AgentProvider>
