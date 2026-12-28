@@ -12,6 +12,8 @@ from octop.config import OctopConfig
 from octop.infra.briefs.personal_feishu import PersonalFeishuDigest, SourceFetchStatus
 from octop.infra.briefs.runner import DailyBriefService
 from octop.infra.connectors.enterprise_catalog import build_snapshot
+from octop.infra.connectors.enterprise_mcp_store import EnterpriseMcpStore
+from octop.infra.connectors.proactive_discovery import ProbeRoundAborted
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.repos.thread_messages import ThreadMessageInput
@@ -286,14 +288,9 @@ async def test_intraday_preflight_revalidates_and_delivers_to_verified_open_id(
     assert advisor._private_target(uid, HUB) == (CHANNEL, "on_owner")
 
 
-@pytest.mark.asyncio
-async def test_enterprise_grant_recovery_clears_warning_and_retries_same_day(
-    delivery: AdvisorFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    advisor, send = delivery.advisor, delivery.send
-    uid = seed_hub(advisor, verified_id="on_owner", last_active=NOW - 3600)
-    repos = advisor._repos
-    hub = repos.user_brief_repo.get_preference(uid, HUB)
+def configure_enterprise_quality(
+    advisor: ProactiveAdvisorService, uid: int, monkeypatch: pytest.MonkeyPatch
+) -> EnterpriseMcpStore:
     monkeypatch.setattr(
         advisor._connectors,
         "_config",
@@ -317,9 +314,20 @@ async def test_enterprise_grant_recovery_clears_warning_and_retries_same_day(
     )
     store.receive(uid, "member", snapshot)
     name = store.server_name("quality", user_id=uid)
-    repos.agent_repo.update_config(HUB, mcp_servers=f'["{name}"]')
+    advisor._repos.agent_repo.update_config(HUB, mcp_servers=f'["{name}"]')
     before = store.activate_pending(uid)
     store.finish_apply(uid, before)
+    return store
+
+
+@pytest.mark.asyncio
+async def test_enterprise_grant_recovery_clears_warning_and_retries_same_day(
+    delivery: AdvisorFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    advisor, send = delivery.advisor, delivery.send
+    uid = seed_hub(advisor, verified_id="on_owner", last_active=NOW - 3600)
+    hub = advisor._repos.user_brief_repo.get_preference(uid, HUB)
+    store = configure_enterprise_quality(advisor, uid, monkeypatch)
 
     runtime = MagicMock()
     runtime.aclose = AsyncMock()
@@ -368,3 +376,95 @@ async def test_enterprise_grant_recovery_clears_warning_and_retries_same_day(
         uid, HUB, biz_date="2026-12-28", now=NOW + 2700
     )
     assert all(item["scenario_code"] != "R7" for item in pending)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ProbeRoundAborted("enterprise MCP authorization could not be revalidated"),
+        ConnectionError("temporary gateway failure"),
+    ],
+    ids=["enterprise-revalidation", "connection-drop"],
+)
+@pytest.mark.asyncio
+async def test_transient_enterprise_failure_publishes_no_findings_and_recovery_retires_old_ones(
+    delivery: AdvisorFixture, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    advisor = delivery.advisor
+    uid = seed_hub(advisor, verified_id="on_owner", last_active=NOW - 3600)
+    repos = advisor._repos
+    hub = repos.user_brief_repo.get_preference(uid, HUB)
+    store = configure_enterprise_quality(advisor, uid, monkeypatch)
+    store.stage_credentials(uid, store.desired_entry(uid, "quality"), {"token": "valid"})
+    before = store.activate_pending(uid)
+    store.finish_apply(uid, before)
+    repo = advisor.engine.repo
+    runtime = MagicMock(
+        aclose=AsyncMock(),
+        list_tools=AsyncMock(
+            side_effect=[
+                failure,
+                [
+                    {
+                        "name": "health",
+                        "readOnlyHint": True,
+                        "inputSchema": {"type": "object", "properties": {}},
+                    }
+                ],
+            ]
+        ),
+        call_tool=AsyncMock(return_value={"ok": True}),
+    )
+    monkeypatch.setattr(
+        "octop.infra.proactive.service.build_http_probe_runtime",
+        AsyncMock(return_value=runtime),
+    )
+
+    visible, _ = await advisor._scan_business_sources(hub, NOW)
+    [source] = visible.values()
+    assert repo.list_findings(uid, HUB) == []
+    assert repo.list_pending_findings(uid, HUB, biz_date="2026-12-28", now=NOW) == []
+    runtime.call_tool.assert_not_awaited()
+
+    legacy_source = replace(source, trust_state="candidate_unverified").to_dict()
+    legacy_reports = [
+        {"source": legacy_source, "recommended_action": "candidate_manual_review"},
+        {"source": legacy_source, "recommended_action": "auth_expired"},
+    ]
+    legacy = advisor.engine.discover(
+        uid, HUB, ScanInput(source_health_reports=legacy_reports), now=NOW
+    )
+    old_ids = {row["finding_id"] for row in legacy}
+    assert {row["scenario_code"] for row in legacy} == {"R6", "R7"}
+    old_slot = f"health:2026-12-28:day:{source.source_id}:{source.config_fingerprint}"
+    old_claim = repo.claim_run(uid, HUB, old_slot, now=NOW, lease_seconds=540)
+    assert old_claim is not None
+    assert repo.finish_run(uid, HUB, old_claim, now=NOW, succeeded=True)
+    [other] = advisor.engine.discover(
+        uid,
+        HUB,
+        ScanInput(
+            source_health_reports=[
+                {
+                    "source": {**legacy_source, "source_id": "corp:other"},
+                    "recommended_action": "candidate_manual_review",
+                }
+            ]
+        ),
+        now=NOW,
+    )
+
+    recovered_at = NOW + 900
+    recovered, _ = await advisor._scan_business_sources(hub, recovered_at)
+    assert recovered[source.source_id].trust_state == "trusted_readonly"
+    runtime.call_tool.assert_awaited_once()
+    await advisor._scan_business_sources(hub, recovered_at + 900)
+    assert runtime.list_tools.await_count == 2
+    pending = repo.list_pending_findings(uid, HUB, biz_date="2026-12-28", now=recovered_at + 900)
+    pending_ids = {row["finding_id"] for row in pending}
+    assert old_ids.isdisjoint(pending_ids)
+    assert other["finding_id"] in pending_ids
+    assert {row["scenario_code"] for row in pending if row["source_id"] == source.source_id} == {
+        "R6",
+        "E3",
+    }

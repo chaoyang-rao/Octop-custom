@@ -829,7 +829,8 @@ class ProactiveAdvisorService:
             ):
                 # A previous authorization warning can outlive its probe's daily lease.
                 repo.invalidate_source_findings(uid, hub_id, source.source_id, "R7", now=now)
-            key = f"health:{date}:{phase}:{source.source_id}:{source.config_fingerprint}"
+            # Refresh sources whose earlier daily check could leave stale findings behind.
+            key = f"health:v2:{date}:{phase}:{source.source_id}:{source.config_fingerprint}"
             lease_start = int(self.engine.clock())
             claim = repo.claim_run(uid, hub_id, key, now=lease_start, lease_seconds=540)
             if claim is None:
@@ -844,13 +845,19 @@ class ProactiveAdvisorService:
                     enterprise_sync=self.enterprise_sync,
                 )
                 report = await run_first_day_health_check(source, runtime=runtime)
+                if report.retryable and report.recommended_action != "auth_expired":
+                    continue
+                authorized = source_still_authorized(self._connectors, source, user_id=uid)
+                if not report.retryable and authorized:
+                    for code in ("R6", "R7"):
+                        repo.invalidate_source_findings(
+                            uid, hub_id, source.source_id, code, now=now
+                        )
                 if phase == "day":
                     self.engine.discover(
                         uid, hub_id, ScanInput(source_health_reports=[report]), now=now
                     )
-                if report.verified_snapshots and source_still_authorized(
-                    self._connectors, source, user_id=uid
-                ):
+                if report.verified_snapshots and authorized:
                     reports.append(report)
                 success = not report.retryable
             except Exception:
