@@ -11,6 +11,8 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
+VOICE_MODEL = "offline-voice/vosk-cn-0.22.tar.gz"
+VOICE_MODEL_SHA256 = "8c223bf3f38cd48fc7bc0e3e0b78880e4de6ad44386fdf670002ea9c0713d044"
 _ASSET_PATH = re.compile(
     r"""["'](/?assets/[^"'\s]+\.(?:js|css|woff2?|ttf|svg|png|webp))(?:\?[^"']*)?["']"""
 )
@@ -70,9 +72,18 @@ def verify(directory: Path) -> dict[str, str]:
 
 def verify_release(directory: Path) -> dict[str, str]:
     files = verify(directory)
-    for name in ("sw.js", "logo_horizontal_dark_mono.png", "logo_horizontal_white_mono.png"):
+    for name in (
+        "sw.js",
+        "logo_horizontal_dark_mono.png",
+        "logo_horizontal_white_mono.png",
+        VOICE_MODEL,
+        "offline-voice/LICENSE.txt",
+        "offline-voice/NOTICE.txt",
+    ):
         if name not in files:
             raise ValueError(f"Incomplete production dashboard: missing {name}")
+    if files[VOICE_MODEL] != VOICE_MODEL_SHA256:
+        raise ValueError(f"Offline voice model checksum mismatch: {VOICE_MODEL}")
     worker = (directory / "sw.js").read_text(encoding="utf-8")
     for module in re.findall(r"""["'](?:\./)?(workbox-[\w-]+)(?:\.js)?["']""", worker):
         if module + ".js" not in files:

@@ -2,8 +2,8 @@
   "schema_version": 1,
   "upstream_tag": "v1.0.3b3",
   "upstream_commit": "4811eb45996169e86006db1b6451264ff4758223",
-  "program_files": 2762,
-  "changed_program_files": 908,
+  "program_files": 2765,
+  "changed_program_files": 911,
   "files": [
     {
       "path": "octop/__init__.py",
@@ -775,7 +775,7 @@
     },
     {
       "path": "octop/api/routers/health.py",
-      "sha256": "0cd912bb423da5044036eb8848a99ad666916422434e292937ce2c47bf1431ca",
+      "sha256": "1061d4d64b0043b98f38292cd625b9d904ef64ced0c6a0ee1f34db1ac819884f",
       "upstream_program_sha256": "663f856556eb5222d6d5f5bf3e97ca96f1acb2d2584d47b6070877699a1f751b",
       "changed_from_saved_original": true
     },
@@ -6382,6 +6382,24 @@
       "sha256": "3886acacea3eb29d23e3310218bbf6aeb4b38c80ee8df8fd7cf742e99ac0232d",
       "upstream_program_sha256": "3886acacea3eb29d23e3310218bbf6aeb4b38c80ee8df8fd7cf742e99ac0232d",
       "changed_from_saved_original": false
+    },
+    {
+      "path": "octop/dashboard/offline-voice/LICENSE.txt",
+      "sha256": "bb618af833c817ab01c1564bd3ec75ba4b4f9cf30910a4a2168e30a674ee8cc6",
+      "upstream_program_sha256": null,
+      "changed_from_saved_original": true
+    },
+    {
+      "path": "octop/dashboard/offline-voice/NOTICE.txt",
+      "sha256": "0e143d840de9bb3f61ad37d228d34cb4edde9ec9141ae6a8879920c329a2d97c",
+      "upstream_program_sha256": null,
+      "changed_from_saved_original": true
+    },
+    {
+      "path": "octop/dashboard/offline-voice/vosk-cn-0.22.tar.gz",
+      "sha256": "8c223bf3f38cd48fc7bc0e3e0b78880e4de6ad44386fdf670002ea9c0713d044",
+      "upstream_program_sha256": null,
+      "changed_from_saved_original": true
     },
     {
       "path": "octop/dashboard/offline.html",

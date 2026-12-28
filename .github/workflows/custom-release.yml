@@ -7,7 +7,7 @@ on:
     inputs:
       release_tag:
         description: "New immutable release tag; increase the final revision for later releases"
-        default: "custom-1.0.3b3-20261228.1"
+        default: "custom-1.0.3b3-20261228.2"
         required: true
         type: string
       publish_release:
@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261228.1' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'custom-1.0.3b3-20261228.2' }}
   ENTERPRISE_AUTHORITY_URL: ${{ inputs.enterprise_authority_url || 'https://120.79.0.171:18443' }}
 
 jobs:
@@ -532,11 +532,12 @@ jobs:
             fi
           else
             cat > release-notes.md <<'EOF'
-          Octop Custom 122801 / 哆啦 0.10.31
+          Octop Custom 122802 / 哆啦 0.10.32
 
           - 员工端只需点击“飞书登录”，在飞书确认后自动进入聊天。同一飞书账号继续使用原有专家和会话，登录时不再询问本机账号。
           - 支持订阅飞书早报、查看分组卡片和处理待跟进事项。个人飞书信息按本人授权读取。
           - 增加会议纪要关联视图和记忆管理操作。修复短暂断连引起的 MCP 授权过期误报。
+          - 恢复内置离线中文语音识别模型，安装后无需另行下载。
 
           EOF
             gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft --prerelease --title "Octop Custom $RELEASE_TAG" --notes-file release-notes.md
