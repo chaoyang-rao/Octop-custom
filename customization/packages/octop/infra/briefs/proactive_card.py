@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from octop.infra.briefs.card import (
+    _HASH_MACHINE_SUFFIX,
     BRIEF_MARKER,
     COLOR_ANOMALY,
     COLOR_FINDINGS,
@@ -139,7 +140,6 @@ _UUID_TOKEN = re.compile(
 _IDENT_TOKEN = re.compile(r"[A-Za-z0-9_]+")
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 _HEX_LETTERS = frozenset("abcdefABCDEF")
-_MACHINE_SUFFIX = re.compile(r"(?:\s*·\s*|\s*-\s*)[0-9a-f]{6,12}\b", re.I)
 _INTERNAL_ID_KV = re.compile(
     r"\b(?:internal_id|raw_id|row_id|record_pk|sha256|md5)\s*[:=：]\s*[A-Za-z0-9_.-]{3,64}",
     re.I,
@@ -301,7 +301,7 @@ def sanitize_proactive_text(text: str, *, preserve_markdown: bool = False) -> st
         line = _INTERNAL_ID_KV.sub("", line)
         line = _UUID_TOKEN.sub("", line)
         line = _IDENT_TOKEN.sub(_strip_internal_hash_token, line)
-        line = _MACHINE_SUFFIX.sub("", line)
+        line = _HASH_MACHINE_SUFFIX.sub("", line)
         if not preserve_markdown:
             line = plain_brief_line(line)
         else:

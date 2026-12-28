@@ -79,7 +79,7 @@ _METRIC = re.compile(r"^\*\*(.+?)\*\*(?:\s*[：:]\s*(.*))?$")
 _LEGACY_SECTION = re.compile(r"^【(异常关注|平稳追踪|异常)】\s*")
 _EMAIL_RE = re.compile(
     r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-])([A-Za-z0-9._%+-]*)(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})"
-    r"(?![A-Za-z0-9._%+-])"
+    r"(?!(?:\.[A-Za-z0-9]|[A-Za-z0-9-]))"
 )
 _MOBILE_RE = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
 _PY_TRACEBACK = re.compile(

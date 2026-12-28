@@ -657,3 +657,27 @@ def test_sanitize_keeps_decimal_negative_amounts() -> None:
     assert "98765432" in serialized
     assert "金额" in serialized
     assert sanitize_visible_text("专家 · 2a48f3dd", preserve_markdown=True) == "专家"
+
+
+def test_sanitize_redacts_email_before_sentence_period() -> None:
+    text = "请联系alice@example.com."
+    cleaned = sanitize_visible_text(text, preserve_markdown=True)
+    assert "alice@example.com" not in cleaned
+    assert cleaned == "请联系a***@example.com."
+    brief = BriefPresentation(
+        expert_name="售后质量",
+        preference="",
+        sections=[
+            BriefSection(
+                "anomaly",
+                [BriefMetric("交付时效", [text])],
+            )
+        ],
+        notes=["📅 截至 12-27"],
+    )
+    serialized = json.dumps(
+        build_brief_card(brief, biz_date=_BIZ_DATE, has_anomaly=True),
+        ensure_ascii=False,
+    )
+    assert "alice@example.com" not in serialized
+    assert "a***@example.com." in serialized

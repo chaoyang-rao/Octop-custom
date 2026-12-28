@@ -875,6 +875,70 @@ def test_proactive_card_visible_paths_sanitize_probe_secrets() -> None:
         assert token not in fallback
 
 
+def test_sentence_period_email_is_redacted_on_proactive_expand_and_top3() -> None:
+    finding = {
+        "finding_id": "pf_email_period",
+        "scenario_code": "R1",
+        "category": "risk",
+        "priority": "P1",
+        "source_id": "mcp_spms",
+        "source_name": "售后质量",
+        "title": "请联系alice@example.com.",
+        "summary": "对接人邮箱 alice@example.com.",
+        "draft_markdown": "请回复 alice@example.com.",
+        "evidence_meta": {"watermark": "2026-12-28 08:00"},
+    }
+    cards = [
+        build_proactive_card(finding, action_tokens=_ALL_TOKENS),
+        build_proactive_action_result_card(
+            finding, action=PROACTIVE_ACTION_EXPAND, action_tokens=_ALL_TOKENS
+        ),
+        build_brief_card(
+            _base_brief(),
+            biz_date=_BIZ_DATE,
+            has_anomaly=False,
+            proactive_findings=[finding],
+        ),
+    ]
+    for card in cards:
+        raw = json.dumps(card, ensure_ascii=False)
+        assert "alice@example.com" not in raw
+        assert "a***@example.com." in raw
+
+
+def test_proactive_expand_and_top3_keep_decimal_negative_amounts() -> None:
+    finding = {
+        "finding_id": "pf_neg_amount",
+        "scenario_code": "R1",
+        "category": "risk",
+        "priority": "P1",
+        "source_id": "mcp_spms",
+        "source_name": "售后质量",
+        "title": "利润波动提醒",
+        "summary": "金额 -123456 元，差值 -98765432 元",
+        "draft_markdown": "金额 -123456 元，差值 -98765432 元",
+        "evidence_meta": {"watermark": "2026-12-28 08:00"},
+    }
+    cards = [
+        build_proactive_card(finding, action_tokens=_ALL_TOKENS),
+        build_proactive_action_result_card(
+            finding, action=PROACTIVE_ACTION_EXPAND, action_tokens=_ALL_TOKENS
+        ),
+        build_brief_card(
+            _base_brief(),
+            biz_date=_BIZ_DATE,
+            has_anomaly=False,
+            proactive_findings=[finding],
+        ),
+    ]
+    for card in cards:
+        raw = json.dumps(card, ensure_ascii=False)
+        assert "-123456 元" in raw
+        assert "-98765432 元" in raw
+        assert sanitize_proactive_text("金额 -123456 元") == "金额 -123456 元"
+        assert sanitize_proactive_text("差值 -98765432 元") == "差值 -98765432 元"
+
+
 def test_morning_overlay_budget_or_illegal_chars_falls_back_without_retry() -> None:
     brief = BriefPresentation(
         expert_name="售后质量",
