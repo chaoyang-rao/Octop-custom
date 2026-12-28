@@ -1,4 +1,12 @@
 {
+  "proactiveOnboarding": {
+    "hubName": "Personal Feishu assistant",
+    "connectorName": "Personal Feishu read-only authorization",
+    "cardWelcome": "Verify your personal Feishu reminders",
+    "cardReady": "Personal reminders enabled",
+    "cardSources": "Read-only access to your calendar, meetings, messages and tasks has been verified.",
+    "cardConfirm": "✅ Confirm and enable"
+  },
   "boards": {
     "calculation": "Snapshot calculation · {source} · {scope} · {stamp} · {rows} rows · {formula} = {value}",
     "noCalculation": "[insufficient evidence]",

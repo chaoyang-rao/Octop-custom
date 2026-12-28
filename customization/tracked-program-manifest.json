@@ -2,8 +2,8 @@
   "schema_version": 1,
   "upstream_tag": "v1.0.3b3",
   "upstream_commit": "4811eb45996169e86006db1b6451264ff4758223",
-  "program_files": 2753,
-  "changed_program_files": 896,
+  "program_files": 2758,
+  "changed_program_files": 901,
   "files": [
     {
       "path": "octop/__init__.py",
@@ -277,7 +277,7 @@
     },
     {
       "path": "octop/api/app.py",
-      "sha256": "13d9a3f39da39dde48da0343a59d9506b8d9ef333d770a90e29818e34e3dc505",
+      "sha256": "4f031eb5ec38bd626c4ae1602a933906c5c2718b8a1416dfec2612d54de44e89",
       "upstream_program_sha256": "3bb2745d79f4c153c69a3fe30e9e8a5bb2cc511399c887667d9135046b585545",
       "changed_from_saved_original": true
     },
@@ -379,7 +379,7 @@
     },
     {
       "path": "octop/api/deps.py",
-      "sha256": "cf8972ed420e60028d28168a8c32120136b828409bf9e48950cc7d2174c33f2b",
+      "sha256": "883153909f233800f2d706b19e60a94f8bf44195309719dbd1d0e2bc937aee0a",
       "upstream_program_sha256": "992b4a016d057e50e6e3183c803b9b595c3e0fdb5c967afd26010b7a2433f2d8",
       "changed_from_saved_original": true
     },
@@ -577,7 +577,7 @@
     },
     {
       "path": "octop/api/routers/channels.py",
-      "sha256": "f52a38128009ef485ad35a21c0c7b0568cbbc7a93b63a5bf92e4bb6611775830",
+      "sha256": "b34983ad630adcf125bd7dd54bfde4a011ab3215afa9ce387dbd8fe1bfffdfaf",
       "upstream_program_sha256": "46eb355604b42264f07eba73d952cecb36d913b8ef496c1454182761cdd2f8f0",
       "changed_from_saved_original": true
     },
@@ -934,6 +934,12 @@
       "sha256": "c4cdd46160b38cac37d878bb0caa81c8d4368b9508ab17b47f954e16debcd631",
       "upstream_program_sha256": "c4cdd46160b38cac37d878bb0caa81c8d4368b9508ab17b47f954e16debcd631",
       "changed_from_saved_original": false
+    },
+    {
+      "path": "octop/api/routers/proactive_onboarding.py",
+      "sha256": "13f9508c68927edea3c4ebda91414c6d77740c622482fbaccd85cc77e695a2bd",
+      "upstream_program_sha256": null,
+      "changed_from_saved_original": true
     },
     {
       "path": "octop/api/routers/providers.py",
@@ -1375,7 +1381,7 @@
     },
     {
       "path": "octop/config.py",
-      "sha256": "ea5802c1e2a463648b208efca00dbdd68a45b762ca53cc5f804147b77d7a41cc",
+      "sha256": "29e2d12b5bcf24dcd20d9b01f3b35135d1646ba29016cb10037f7ab341b46e22",
       "upstream_program_sha256": "20f64594185dfcac81549e8fab43744aa077892c083e03501b1ac009b3b82d02",
       "changed_from_saved_original": true
     },
@@ -6499,7 +6505,7 @@
     },
     {
       "path": "octop/i18n/en.json",
-      "sha256": "3b1327f739db7849d54b755a5f92ece99ff1c79796cfb6b7820320de5d3afb56",
+      "sha256": "45bd615ab87e060861e513c92d0091bc7af1a6cdb092286e6070304a7413723a",
       "upstream_program_sha256": "e2d96a5cdb9d22efa59f3b73824e8510fc87490d1c5a32926c5041796895d9b1",
       "changed_from_saved_original": true
     },
@@ -6511,7 +6517,7 @@
     },
     {
       "path": "octop/i18n/zh.json",
-      "sha256": "ecd6fbf0494bd41cd0aba1045ab3ea62a27117497445e18ceb967647981acdb5",
+      "sha256": "737096a3fc9801049d70dbf87078deffca21841745429f7836fca52a1f897f63",
       "upstream_program_sha256": "c358a60eb6adbd6163e7dfb50f28a31cf53041f6c14d78b349e229c9d7f3566d",
       "changed_from_saved_original": true
     },
@@ -10207,7 +10213,7 @@
     },
     {
       "path": "octop/infra/auth/enterprise.py",
-      "sha256": "187ffb5bf4eb62ebfc6af8bc498f8114d8ca8b9b8e03ced08aa07bc14d55fc39",
+      "sha256": "bedfe6c37f6b29980d13e85948114060f4ba19e4f34358d0ab28aef31dcd6791",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
@@ -10597,13 +10603,13 @@
     },
     {
       "path": "octop/infra/briefs/proactive_card.py",
-      "sha256": "a7ac31851056ef8216a7448f7d21f7927115eb182221767a5ad2ed41f5b48058",
+      "sha256": "e04a2a91330e26bda925f2fa9e7564bff0093b8ad3b70f70760ac8e6f5d37f1e",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
     {
       "path": "octop/infra/briefs/runner.py",
-      "sha256": "ea5ff1d61d4ec9055cae8e164371cbb72414c06f2b79573e6b31a7d476af23af",
+      "sha256": "d7cc6b85b052b76e55f0301e30fe9f78328442317b78d2b8da6b4713cf1b1e46",
       "upstream_program_sha256": null,
       "changed_from_saved_original": true
     },
@@ -11041,7 +11047,7 @@
     },
     {
       "path": "octop/infra/connectors/gateway/feishu_user_auth.py",
-      "sha256": "6a99215c05dbbd3783efcd2bd1e31639e2514f4f0e3cff9748435aecadddd853",
+      "sha256": "1b01c961136695623207df40bfd246c5628ec302936e7ac815b9e89aa612c943",
       "upstream_program_sha256": "10097dc2d52972a84457667e7d9209000ed22a4bb9c97f04b906d32499286b1a",
       "changed_from_saved_original": true
     },
@@ -11149,7 +11155,7 @@
     },
     {
       "path": "octop/infra/connectors/service.py",
-      "sha256": "3d0c7cd61fcf48f766992fea7826f0e68fe7f81ef6553bde36958aff5c2d50b4",
+      "sha256": "3ec9730e918b95d0bd076e1974e711063671d97598fabdfb1aec3a12535651b8",
       "upstream_program_sha256": "bbe736a10e7ba51f5d038bdc2dc64e99c7069191069e0b724a5e9ec9019f8ecf",
       "changed_from_saved_original": true
     },
@@ -11449,7 +11455,7 @@
     },
     {
       "path": "octop/infra/db/migrate.py",
-      "sha256": "e592c9b02a60cbeb7c67dada75e717bf27c962c500206370458acb912d56985d",
+      "sha256": "f9538f3eddef057998148fcb0d4912fa65a6118f9722ae9d2519bde44c692810",
       "upstream_program_sha256": "3a6dacad9a2c5e598d363a68af527676365d9ec14a27a6947e1310c54b13e033",
       "changed_from_saved_original": true
     },
@@ -11886,6 +11892,18 @@
       "changed_from_saved_original": true
     },
     {
+      "path": "octop/infra/db/migrations/039_proactive_onboarding.pg.sql",
+      "sha256": "4cb4a3e526bc18a10435140f927f1bd7785f047cb569680ca59723b4d60d63fb",
+      "upstream_program_sha256": null,
+      "changed_from_saved_original": true
+    },
+    {
+      "path": "octop/infra/db/migrations/039_proactive_onboarding.sql",
+      "sha256": "6dd375eaf6f2a5999b1f6f94ef273acf78ac704a9450a9ecfc1c040e7c40a4ef",
+      "upstream_program_sha256": null,
+      "changed_from_saved_original": true
+    },
+    {
       "path": "octop/infra/db/pool.py",
       "sha256": "cf9cfda6868fc7d3663cf1da4ba271d93008eeed3bc59439143e1d372752f703",
       "upstream_program_sha256": "ab0a629ea6ad51ffcb90172141b01e5e3cf1c828338f9667aa2425366914d827",
@@ -12028,6 +12046,12 @@
       "sha256": "aaca2d9eb5c9018999e2e503a2ac0010c1974be0e00477abe449e91bb6da6307",
       "upstream_program_sha256": "aaca2d9eb5c9018999e2e503a2ac0010c1974be0e00477abe449e91bb6da6307",
       "changed_from_saved_original": false
+    },
+    {
+      "path": "octop/infra/db/repos/proactive_onboarding.py",
+      "sha256": "93dbc9065bc79eb610a060320b3462367decb8e84e4d0d4fdf8d3d02c53b29e6",
+      "upstream_program_sha256": null,
+      "changed_from_saved_original": true
     },
     {
       "path": "octop/infra/db/repos/profile_avatars.py",
@@ -12181,7 +12205,7 @@
     },
     {
       "path": "octop/infra/db/services.py",
-      "sha256": "9bedf99244ace48f7391d0d9d6418e6f6d3da4b935caa86ada2d3013a83e2085",
+      "sha256": "69e27e53c443d43beed63ffb85613694466783e394afdfb175d41426e2629752",
       "upstream_program_sha256": "4d5cc371165960143d4736bd4734ee976adbe488fb13fa0cab8e4815eafece76",
       "changed_from_saved_original": true
     },
@@ -12421,7 +12445,7 @@
     },
     {
       "path": "octop/infra/gateway/gateway.py",
-      "sha256": "f722895d343d2e1f7ef149b6d42d8f0f94a3097926e0b662edb7827e47c5a2bc",
+      "sha256": "f2862548fab1c78692194c00321f4413966c91df3ad2b8a6b8dd61ab899f5ebc",
       "upstream_program_sha256": "6ec8a3e27e5a518d36d26c9f9529dd3ce8827e2a9ab388a2b5a15c4c4af169a7",
       "changed_from_saved_original": true
     },
@@ -13200,6 +13224,12 @@
       "changed_from_saved_original": true
     },
     {
+      "path": "octop/infra/proactive/onboarding.py",
+      "sha256": "2a88502f60be0f6be1726777be0869efa52c4100080dbe8343bc1916a4a9eb7a",
+      "upstream_program_sha256": null,
+      "changed_from_saved_original": true
+    },
+    {
       "path": "octop/infra/proactive/open_loops.py",
       "sha256": "0b39e127f95427f102695195847bb7071c79bba8844881cad8fb068e1667b386",
       "upstream_program_sha256": null,
@@ -13231,13 +13261,13 @@
     },
     {
       "path": "octop/infra/proactive/service.py",
-      "sha256": "9d05b27be9d5f24ec4d66fda797857c5c7102a23ad3c9d7232aefa8d4f50dabc",
+      "sha256": "450fd85bd3437d09a558099d91c55a3c051577b6d910273ec983df3f41283d9c",
       "upstream_program_sha256": "ad755ed70f3908c702cd5cdbe7ea37d2a1bfa30260ddac96d15a686b0638e1ed",
       "changed_from_saved_original": true
     },
     {
       "path": "octop/infra/server.py",
-      "sha256": "67d0abb26afa1e61300ca2414a16dbf0b63275601536699347733b649b9ef6d5",
+      "sha256": "8e8e5486fe6086450e1a8c1c1f63ac7caba9f8e9e269959cb2ad09000861d175",
       "upstream_program_sha256": "ae1cd8c6188e1b6f36a7d7775bba79ec16c67f60e20af3b2d100c285bd73bc65",
       "changed_from_saved_original": true
     },
@@ -13945,7 +13975,7 @@
     },
     {
       "path": "octop_gateway/channels/feishu.py",
-      "sha256": "9bee6ac573e439327f83c296f4d3e0a9de06d3d401e656d76b57e3577b0a1051",
+      "sha256": "1e614100398b59fe2580c8474d12958aa508f2d7364b0dbc1e3b3a114efdf604",
       "upstream_program_sha256": "1b97a536fd7db489fd8c966a17ad348b260c7a1d6e6cd89920f03324709e1965",
       "changed_from_saved_original": true
     },

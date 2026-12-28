@@ -931,6 +931,7 @@ class ConnectorService:
         device_code: str,
         cli_config_key: str | None = None,
         check_search_docs: bool | None = None,
+        timeout_s: float = 120.0,
     ) -> dict[str, Any]:
         """Finish device login and persist ``default_as=user`` on the instance."""
         _inst, creds = self._require_feishu_cli_instance(instance_id, user_id)
@@ -968,6 +969,7 @@ class ConnectorService:
             app_secret=app_secret,
             device_code=device_code,
             check_search_docs=should_check,
+            timeout_s=timeout_s,
         )
         creds["default_as"] = "user"
         creds["cli_config_key"] = cli_key

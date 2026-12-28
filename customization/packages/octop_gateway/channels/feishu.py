@@ -70,6 +70,7 @@ PROACTIVE_CARD_ACTIONS = frozenset(
         "proactive_accept_source",
         "proactive_memory_keep",
         "proactive_memory_disable",
+        "proactive_onboarding_confirm",
     }
 )
 _PROACTIVE_TERMINAL_STATUSES = frozenset(
@@ -141,6 +142,8 @@ class FeishuChannel(BaseChannel):
         debounce_seconds: float = 0.0,
         constraints: Any = None,
         shared_meeting_options: SharedMeetingOptions | None = None,
+        onboarding_dm_guard: Callable[[str, str, str], bool] | None = None,
+        onboarding_ws_ready: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(
             processor,
@@ -151,6 +154,9 @@ class FeishuChannel(BaseChannel):
             config=config,
         )
         self._config = config
+        self._onboarding_dm_guard = onboarding_dm_guard
+        self._onboarding_ws_ready = onboarding_ws_ready
+        self._onboarding_ws_connected = False
         self._tenant_token: str = ""
         self._token_expires_at: float = 0.0
         self._token_lock = asyncio.Lock()
@@ -209,6 +215,30 @@ class FeishuChannel(BaseChannel):
             name=f"feishu-ws-watchdog-{self.channel_id}",
         )
         logger.info("FeishuChannel started (app_id=%s)", self._config.app_id)
+
+    @property
+    def onboarding_connected(self) -> bool:
+        return self._running and self._onboarding_ws_connected
+
+    @property
+    def onboarding_connecting(self) -> bool:
+        return bool(self._running and self._ws_thread and self._ws_thread.is_alive())
+
+    async def send_onboarding_card(
+        self,
+        recipient: str,
+        card: dict[str, Any],
+        *,
+        delivery_key: str,
+    ) -> str:
+        result = await self._send_message(
+            recipient,
+            "open_id",
+            "interactive",
+            json.dumps(card, ensure_ascii=False),
+            delivery_key=delivery_key,
+        )
+        return str((result.get("data") or result).get("message_id") or "")
 
     async def stop(self) -> None:
         """Stop the Feishu channel: disconnect and cleanup."""
@@ -280,6 +310,8 @@ class FeishuChannel(BaseChannel):
                 async with http.post(url, json=payload) as resp:
                     data = await resp.json()
                     if data.get("code") != 0:
+                        if self._onboarding_dm_guard is not None:
+                            raise RuntimeError("Feishu application credentials were rejected")
                         raise RuntimeError(
                             f"Feishu token refresh failed: {data.get('msg', 'unknown error')}"
                         )
@@ -297,6 +329,9 @@ class FeishuChannel(BaseChannel):
                 KeyError,
                 RuntimeError,
             ):
+                if self._onboarding_dm_guard is not None:
+                    logger.warning("Failed to refresh personal Feishu tenant token")
+                    raise RuntimeError("Feishu application credentials are unavailable") from None
                 logger.exception("Failed to refresh Feishu tenant token")
                 raise
 
@@ -424,6 +459,7 @@ class FeishuChannel(BaseChannel):
                 if not client._auto_reconnect:
                     raise
                 await client._reconnect()
+            self._mark_onboarding_connected()
             await client._ping_loop()
 
         connection = asyncio.create_task(connect_and_ping())
@@ -433,6 +469,7 @@ class FeishuChannel(BaseChannel):
             if connection in done:
                 connection.result()
         finally:
+            self._onboarding_ws_connected = False
             # Stop receive, dispatch, heartbeat and cache tasks before closing
             # the socket so that a transport close cannot start a reconnect.
             pending = asyncio.all_tasks() - {asyncio.current_task()}
@@ -445,12 +482,18 @@ class FeishuChannel(BaseChannel):
             await asyncio.gather(*pending, return_exceptions=True)
             await client._disconnect()
 
+    def _mark_onboarding_connected(self) -> None:
+        if self._onboarding_ws_ready is not None:
+            self._onboarding_ws_ready()
+            self._onboarding_ws_connected = True
+
     def _mark_ws_activity(self) -> None:
         """Record that the WS transport recently did something observable."""
         self._last_ws_activity_at = time.time()
 
     def _on_ws_reconnecting(self) -> None:
         """Called by lark-oapi when the socket drops and reconnect starts."""
+        self._onboarding_ws_connected = False
         self._ws_reconnecting_since = time.time()
         self._mark_ws_activity()
         logger.warning("Feishu WebSocket reconnecting...")
@@ -460,6 +503,7 @@ class FeishuChannel(BaseChannel):
         self._ws_reconnecting_since = None
         self._ws_session_id = str(uuid.uuid4())
         self._mark_ws_activity()
+        self._mark_onboarding_connected()
         logger.info("Feishu WebSocket reconnected (session=%s)", self._ws_session_id)
 
     async def _cancel_watchdog(self) -> None:
@@ -640,6 +684,18 @@ class FeishuChannel(BaseChannel):
             if sender_id_obj and getattr(sender_id_obj, "open_id", None):
                 sender_id = str(sender_id_obj.open_id).strip()
 
+            if self._onboarding_dm_guard is not None and (
+                sender_type != "user"
+                or message.chat_type != "p2p"
+                or getattr(data.header, "app_id", None) != self._config.app_id
+                or not self._onboarding_dm_guard(
+                    sender_id,
+                    str(getattr(sender_id_obj, "union_id", "") or ""),
+                    str(getattr(sender, "tenant_key", "") or ""),
+                )
+            ):
+                return
+
             mentions = self._normalize_mentions(getattr(message, "mentions", None))
 
             # Build raw payload dict for parse_inbound
@@ -669,7 +725,7 @@ class FeishuChannel(BaseChannel):
             self._mark_ws_activity()
 
             # Add "Typing" reaction to acknowledge receipt (non-blocking)
-            if self._shared_meetings is None:
+            if self._shared_meetings is None and self._onboarding_dm_guard is None:
                 self._add_reaction_async(message_id, "Typing")
 
             # Enqueue for processing
@@ -1604,8 +1660,10 @@ class FeishuChannel(BaseChannel):
         memory_action = action_name in ("proactive_memory_keep", "proactive_memory_disable")
         if memory_action and status not in ("applied", "memory_kept", "memory_disabled"):
             return
-        is_terminal = memory_action or (status in _PROACTIVE_TERMINAL_STATUSES) or (
-            not status and action_name != "proactive_expand"
+        is_terminal = (
+            memory_action
+            or (status in _PROACTIVE_TERMINAL_STATUSES)
+            or (not status and action_name != "proactive_expand")
         )
 
         patch_card = dict(card)

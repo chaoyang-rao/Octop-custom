@@ -44,7 +44,7 @@ def test_migration_v36_upgrade_and_sql_reentry(tmp_path: Path) -> None:
     with pool.connect() as conn:
         before = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     migrate.run_migrations(pool)
-    assert migrate._current_version(pool) == 38
+    assert migrate._current_version(pool) == 39
     sql = (migrate._MIGRATIONS_DIR / "037_proactive.sql").read_text()
     with pool.connect() as conn:
         conn.executescript(sql)
@@ -52,6 +52,7 @@ def test_migration_v36_upgrade_and_sql_reentry(tmp_path: Path) -> None:
         after = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
     assert after - before == {
+        "proactive_onboarding",
         "proactive_findings",
         "proactive_rules",
         "proactive_open_loops",

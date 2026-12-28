@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 CLIENT_PATH = "/api/auth/enterprise"
 CENTER_PATH = "/api/enterprise"
+PROACTIVE_CENTER_PATH = CENTER_PATH + "/proactive/onboarding"
 BOARD_TEMPLATES_PATH = CENTER_PATH + "/resources/board-templates"
 FEISHU_SENDER_PATH = CENTER_PATH + "/im/feishu/verify"
 SHARED_MEETING_INTAKE_PATH = CENTER_PATH + "/meeting-knowledge/shared-intake"
@@ -273,6 +274,28 @@ class EnterpriseCenter:
         session = await asyncio.to_thread(self.devices.authenticate, token)
         await self.devices.revoke(user_id=session.user_id, device_id=session.device_id)
 
+    def proactive_member(self, token: str) -> tuple[str, str, str]:
+        """Return only the authenticated device's verified Feishu identity."""
+        self.require_enabled()
+        session = self.devices.authenticate(token)
+        if session.scopes != ("enterprise",):
+            raise enterprise_error(ErrorCode.ENTERPRISE_ACCESS_DENIED)
+        user = self.server.user_manager.get_by_id(session.user_id)
+        if user is None:
+            raise enterprise_error(ErrorCode.ENTERPRISE_ACCESS_DENIED)
+        subject = self.require_employee(user)
+        identity = json.loads(
+            self.server.services.settings_repo.get(f"enterprise.feishu.{user.id}") or "{}"
+        )
+        if (
+            hashlib.sha256(
+                f"{identity.get('client_id')}:{identity.get('subject')}".encode()
+            ).hexdigest()
+            != subject
+        ):
+            raise enterprise_error(ErrorCode.ENTERPRISE_FEISHU_REQUIRED)
+        return subject, str(identity["tenant_key"]), str(identity["subject"])
+
     def _verify_tenant_feishu_member(self, union_id: str, tenant_key: str) -> Any | None:
         if not union_id or not tenant_key:
             return None
@@ -421,7 +444,8 @@ class EnterpriseClient:
             if path == CENTER_PATH + "/mcp/catalog":
                 headers["X-Octop-MCP-Protocols"] = "http,https"
                 headers["X-Octop-MCP-Gateway"] = "1"
-            async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+            timeout = 75 if route.startswith(PROACTIVE_CENTER_PATH) and method == "POST" else 10
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
                 for origin in origins:
                     can_retry = origin != origins[-1]
                     try:
@@ -430,7 +454,7 @@ class EnterpriseClient:
                             origin + path,
                             headers=headers,
                             json=body,
-                            timeout=httpx.Timeout(10, connect=3) if can_retry else 10,
+                            timeout=httpx.Timeout(10, connect=3) if can_retry else timeout,
                         )
                     except httpx.TransportError:
                         if can_retry:
@@ -448,6 +472,13 @@ class EnterpriseClient:
                 }
                 if response.status_code in codes:
                     raise enterprise_error(codes[response.status_code])
+            if route.startswith(PROACTIVE_CENTER_PATH):
+                if response.status_code == 404:
+                    raise enterprise_error(ErrorCode.NOT_FOUND)
+                if response.status_code == 409:
+                    raise OctopError.localized(ErrorCode.CHANNEL_BOT_ALREADY_BOUND, status=409)
+                if response.status_code == 400:
+                    raise enterprise_error(ErrorCode.CHANNEL_INVALID_CREDENTIALS)
             response.raise_for_status()
             if response.status_code == 204:
                 return origin, {}
@@ -737,6 +768,21 @@ class EnterpriseClient:
                 if decrypt_json(repo, _SECRET_PURPOSE, raw) == payload:
                     return
         repo.set(key, encrypt_json(repo, _SECRET_PURPOSE, payload))
+
+    async def proactive_request(
+        self,
+        user_id: int,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        state = await asyncio.to_thread(self._state, user_id)
+        return await self._remote(
+            method,
+            PROACTIVE_CENTER_PATH + path,
+            token=state["token"],
+            body=body,
+        )
 
     async def board_recipient(self, user_id: int, subject: str) -> str | None:
         """Get only the grant owner's verified Feishu union ID for a private bot push."""

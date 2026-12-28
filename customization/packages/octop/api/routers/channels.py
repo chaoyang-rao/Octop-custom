@@ -31,6 +31,7 @@ from octop.infra.utils.subprocess_io import parse_subprocess_json_lines
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+_FEISHU_SECRET_MASK = "********"
 
 
 def _validate_channel_kind(value: str) -> str:
@@ -122,6 +123,11 @@ def _row_to_detail(
     detail = _row_to_dict(r, gateway=gateway, locale=locale)
     try:
         detail["config"] = json.loads(r.config_json or "{}")
+        if r.kind == "feishu":
+            configured = detail["config"].pop("app_secret", None)
+            detail["config"].pop("credential_ref", None)
+            if configured:
+                detail["config"]["app_secret"] = _FEISHU_SECRET_MASK
     except json.JSONDecodeError:
         detail["config"] = {}
     return detail
@@ -184,6 +190,10 @@ async def create_channel(
     from octop.infra.gateway.gateway import ChannelCreateSpec  # noqa: PLC0415
     from octop.infra.utils.ulid import new_ulid as _new_ulid  # noqa: PLC0415
 
+    if "credential_ref" in body.config:
+        raise OctopError.localized(ErrorCode.FORBIDDEN)
+    if body.kind == "feishu" and body.config.get("app_secret") == _FEISHU_SECRET_MASK:
+        raise OctopError.localized(ErrorCode.CHANNEL_INVALID_CREDENTIALS)
     spec = ChannelCreateSpec(
         channel_id=_new_ulid(),
         agent_id=agent_id,
@@ -230,11 +240,20 @@ async def patch_channel(
     existing = server.app_runtime.gateway.get_channel(channel_id)
     if existing is None or existing.agent_id != agent_id:
         raise OctopError(ErrorCode.NOT_FOUND, "channel not found")
+    config = body.config
+    if config is not None and existing.kind == "feishu":
+        prior = json.loads(existing.config_json or "{}")
+        if "credential_ref" in prior or "credential_ref" in config:
+            raise OctopError.localized(ErrorCode.FORBIDDEN)
+        if config.get("app_secret") in (None, "", _FEISHU_SECRET_MASK) and prior.get("app_secret"):
+            if config.get("app_id", prior.get("app_id")) != prior.get("app_id"):
+                raise OctopError.localized(ErrorCode.CHANNEL_INVALID_CREDENTIALS)
+            config = {**config, "app_secret": prior["app_secret"]}
     row = await server.app_runtime.gateway.update_channel(
         channel_id,
         kind=str(body.kind) if body.kind is not None else None,
         name=body.name,
-        config_json=json.dumps(body.config) if body.config is not None else None,
+        config_json=json.dumps(config) if config is not None else None,
         enabled=int(body.enabled) if body.enabled is not None else None,
     )
     return _row_to_dict(
@@ -271,6 +290,8 @@ async def test_channel(
     existing = server.app_runtime.gateway.get_channel(channel_id)
     if existing is None or existing.agent_id != agent_id:
         raise OctopError(ErrorCode.NOT_FOUND, "channel not found")
+    if existing.kind == "feishu" and "credential_ref" in json.loads(existing.config_json or "{}"):
+        return {"ok": server.app_runtime.gateway.onboarding_connected(channel_id)}
     return cast(
         dict[str, Any],
         await server.app_runtime.gateway.probe_channel(
@@ -290,12 +311,23 @@ async def probe_channel_config(
 ) -> dict[str, Any]:
     """Probe channel credentials from a draft config (no save required)."""
     _require_agent_access(agent_id, user=user, as_user=as_user, server=server)
+    config = body.config
+    if body.kind == "feishu" and config.get("app_secret") == _FEISHU_SECRET_MASK:
+        for channel in server.app_runtime.gateway.list_channels(agent_id):
+            if channel.kind != "feishu":
+                continue
+            saved = json.loads(channel.config_json or "{}")
+            if saved.get("app_id") == config.get("app_id") and saved.get("app_secret"):
+                config = {**config, "app_secret": saved["app_secret"]}
+                break
+        else:
+            raise OctopError.localized(ErrorCode.CHANNEL_INVALID_CREDENTIALS)
     return cast(
         dict[str, Any],
         await server.app_runtime.gateway.probe_config(
             agent_id=agent_id,
             kind=str(body.kind),
-            config=body.config,
+            config=config,
             locale=resolve_request_locale(request),
         ),
     )

@@ -2658,6 +2658,16 @@ def _ensure_proactive_p3b_schema(db: DatabasePool) -> None:
             conn.execute("UPDATE _schema_version SET version = 38 WHERE version < 38")
 
 
+def _ensure_proactive_onboarding_schema(db: DatabasePool) -> None:
+    """Repair imported databases whose watermark skipped migration 039."""
+    suffix = ".pg.sql" if db.dialect == "postgresql" else ".sql"
+    sql = (_MIGRATIONS_DIR / ("039_proactive_onboarding" + suffix)).read_text(encoding="utf-8")
+    with db.transaction() as conn:
+        for statement in _split_pg_sql(sql):
+            if statement.upper().startswith("CREATE TABLE"):
+                conn.execute(statement)
+
+
 def run_migrations(db: DatabasePool) -> None:
     if db.dialect == "sqlite":
         _repair_legacy_schema(db)
@@ -2749,6 +2759,8 @@ def run_migrations(db: DatabasePool) -> None:
     _ensure_user_brief_schema(db)
     if _current_version(db) >= 38:
         _ensure_proactive_p3b_schema(db)
+    if _current_version(db) >= 39:
+        _ensure_proactive_onboarding_schema(db)
     _grant_default_nav_permissions(db)
     _grant_personalization_tab_permissions(db)
     _grant_bridge_permission(db)
