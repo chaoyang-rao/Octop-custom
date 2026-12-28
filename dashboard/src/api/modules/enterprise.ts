@@ -12,8 +12,6 @@ export interface EnterpriseChallenge {
 
 export interface EnterpriseLoginResult {
   status: "pending" | "approved" | "expired" | "confirm";
-  company_name?: string;
-  local_name?: string;
   access_token?: string;
   user?: OctopUser;
 }
@@ -25,15 +23,15 @@ export interface CompanyDevice {
 }
 
 export const enterpriseApi = {
-  begin: (name: string, bind_current = false) =>
+  begin: (name: string) =>
     request<EnterpriseChallenge>("/auth/enterprise/start", {
       method: "POST",
-      body: JSON.stringify({ name, bind_current }),
+      body: JSON.stringify({ name, bind_current: false }),
     }),
-  poll: (login_id: string, confirmed = false) =>
+  poll: (login_id: string) =>
     request<EnterpriseLoginResult>("/auth/enterprise/poll", {
       method: "POST",
-      body: JSON.stringify({ login_id, confirmed }),
+      body: JSON.stringify({ login_id, confirmed: false }),
     }),
   inspect: (code: string) =>
     request<{ name: string }>("/enterprise/pairings/inspect", {
