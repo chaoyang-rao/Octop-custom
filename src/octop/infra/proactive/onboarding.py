@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 FEISHU_CONSOLE = "https://open.feishu.cn/app"
 PUBLIC_MEETING_APP = "cli_a971a06844b81cb0"
 EXISTING_PRIVATE_APP = "cli_ab9bb766ef389bfa"
+LOCAL_AUTHORITY = "local"
 PILOT_STATUS_OFF = {"eligible": False, "auto_prompt": False}
 ONBOARDING_VERSION = 1
 _APP_ID = re.compile(r"cli_[a-f0-9]{16}")
@@ -52,6 +53,10 @@ class PilotIdentity:
     tenant_key: str = field(repr=False)
     union_id: str = field(repr=False)
 
+    @classmethod
+    def local(cls, user_id: int) -> PilotIdentity:
+        return cls(LOCAL_AUTHORITY, str(user_id), "", "")
+
 
 def pilot_slot(config: OctopConfig, authority: str, subject: str) -> str | None:
     if (
@@ -63,10 +68,81 @@ def pilot_slot(config: OctopConfig, authority: str, subject: str) -> str | None:
     return config.proactive_allowlist.get(subject)
 
 
-def pilot_delivery_allowed(config: OctopConfig, repos: RepoBundle, user_id: int) -> bool:
-    if not config.proactive_pilot_mode:
-        return True
+def local_onboarding_enabled(config: OctopConfig) -> bool:
+    return (
+        config.local_proactive_onboarding_enabled
+        and not config.enterprise_center_enabled
+        and not config.proactive_pilot_mode
+        and not config.proactive_allowlist
+        and config.database.is_sqlite
+        and config.bind_host in {"127.0.0.1", "::1", "localhost"}
+    )
+
+
+def onboarding_slot(config: OctopConfig, authority: str, subject: str) -> str | None:
+    if config.proactive_pilot_mode:
+        return pilot_slot(config, authority, subject)
+    if authority == LOCAL_AUTHORITY and local_onboarding_enabled(config):
+        return "08:30"
+    return None
+
+
+def existing_private_hub(
+    repos: RepoBundle,
+    user_id: int,
+    *,
+    only_app_id: str | None = None,
+    include_disabled: bool = False,
+) -> str | None:
+    from octop.infra.briefs.runner import authorized_proactive_hubs
+
+    for hub in authorized_proactive_hubs(repos, user_id):
+        connector_id = hub.preferences.get("personal_feishu_connector_id")
+        connector = repos.connector_repo.get(connector_id) if connector_id else None
+        if not (
+            connector
+            and connector.user_id == user_id
+            and connector.kind == "feishu-cli"
+            and connector.status == "active"
+            and not connector.shared
+            and connector.credential_blob
+        ):
+            continue
+        for channel in repos.channel_repo.list_by_agent(
+            hub.agent_id, include_disabled=include_disabled
+        ):
+            if channel.kind != "feishu" or channel.user_id != user_id:
+                continue
+            channel_config = json.loads(channel.config_json or "{}")
+            app_id = channel_config.get("app_id") if isinstance(channel_config, dict) else None
+            if (
+                isinstance(app_id, str)
+                and _APP_ID.fullmatch(app_id)
+                and app_id != PUBLIC_MEETING_APP
+                and (only_app_id is None or app_id == only_app_id)
+            ):
+                return hub.agent_id
+    return None
+
+
+def pilot_delivery_allowed(
+    config: OctopConfig, repos: RepoBundle, user_id: int, agent_id: str | None = None
+) -> bool:
+    local = local_onboarding_enabled(config)
     row = repos.proactive_onboarding_repo.by_user(user_id)
+    if not config.proactive_pilot_mode and not local:
+        # Managed local briefs must stay under the onboarding gate when the
+        # same SQLite database is later opened with the desktop feature off.
+        return not (
+            row
+            and row["authority"] == LOCAL_AUTHORITY
+            and (row["app_id"] or row["status"] == "paused")
+        )
+    if local and (row is None or not row["app_id"]):
+        if row and row["status"] == "paused":
+            return False
+        hub_id = existing_private_hub(repos, user_id)
+        return hub_id is not None and (agent_id is None or hub_id == agent_id)
     user = repos.user_repo.get(user_id)
     return bool(
         user
@@ -74,7 +150,8 @@ def pilot_delivery_allowed(config: OctopConfig, repos: RepoBundle, user_id: int)
         and row
         and row["status"] == "ready"
         and row["enabled"]
-        and pilot_slot(config, row["authority"], row["subject"])
+        and onboarding_slot(config, row["authority"], row["subject"])
+        and (not local or agent_id is None or row["hub_agent_id"] == agent_id)
     )
 
 
@@ -161,9 +238,7 @@ class ProactiveOnboarding:
         return onboarding_services(self.server).config
 
     def _slot(self, actor: PilotIdentity) -> str | None:
-        if not self.config.proactive_pilot_mode:
-            return None
-        return pilot_slot(self.config, actor.authority, actor.subject)
+        return onboarding_slot(self.config, actor.authority, actor.subject)
 
     def _require_slot(self, actor: PilotIdentity) -> str:
         slot = self._slot(actor)
@@ -175,6 +250,7 @@ class ProactiveOnboarding:
         row = self.repos.proactive_onboarding_repo.get(actor.authority, actor.subject)
         if (
             row
+            and actor.authority != LOCAL_AUTHORITY
             and row["union_id"]
             and (row["union_id"] != actor.union_id or row["tenant_key"] != actor.tenant_key)
         ):
@@ -186,19 +262,19 @@ class ProactiveOnboarding:
         repo = self.repos.proactive_onboarding_repo
         row = self._registered(actor)
         if row is None:
-            username = (
-                "proactive_"
-                + hashlib.sha256(f"{actor.authority}:{actor.subject}".encode()).hexdigest()[:40]
-            )
-            existing = self.repos.user_repo.get_by_username(username)
-            uid = (
-                existing.id
-                if existing is not None
-                else self.repos.user_repo.create(
-                    username=username,
-                    role="user",
+            if actor.authority == LOCAL_AUTHORITY:
+                uid = int(actor.subject)
+            else:
+                username = (
+                    "proactive_"
+                    + hashlib.sha256(f"{actor.authority}:{actor.subject}".encode()).hexdigest()[:40]
                 )
-            )
+                existing = self.repos.user_repo.get_by_username(username)
+                uid = (
+                    existing.id
+                    if existing is not None
+                    else self.repos.user_repo.create(username=username, role="user")
+                )
             repo.create(actor.authority, actor.subject, uid, slot)
             row = self._registered(actor)
         if row is None:
@@ -226,11 +302,20 @@ class ProactiveOnboarding:
             return dict(PILOT_STATUS_OFF)
         row = self._registered(actor) or {}
         status = row.get("status", "not_started")
+        local = actor.authority == LOCAL_AUTHORITY
+        if (
+            local
+            and not row.get("app_id")
+            and status == "not_started"
+            and existing_private_hub(self.repos, int(actor.subject))
+        ):
+            status = "already_onboarded_local"
         now = int(time.time())
         channel_id = row.get("channel_id")
         connected = bool(channel_id and self.runtime.gateway.onboarding_connected(channel_id))
         return {
             "eligible": True,
+            "mode": "local" if local else "cloud",
             "auto_prompt": (
                 status not in {"ready", "already_onboarded_local", "paused"}
                 and not row.get("dismissed")
@@ -255,7 +340,16 @@ class ProactiveOnboarding:
             row = self._provision(actor)
             if mode in {"pause", "resume"}:
                 self.repos.proactive_onboarding_repo.set_paused(
-                    row["user_id"], pause=mode == "pause"
+                    row["user_id"],
+                    pause=mode == "pause",
+                    legacy=(
+                        actor.authority == LOCAL_AUTHORITY
+                        and not row["app_id"]
+                        and (
+                            mode == "resume"
+                            or existing_private_hub(self.repos, row["user_id"]) is not None
+                        )
+                    ),
                 )
             self.repos.proactive_onboarding_repo.set_reminder(
                 row["user_id"],
@@ -468,6 +562,8 @@ class ProactiveOnboarding:
                 or identity.get("open_id") != row["open_id"]
                 or (identity.get("tenant_key") and identity["tenant_key"] != row["tenant_key"])
             ):
+                if attempt.actor.authority == LOCAL_AUTHORITY:
+                    self.repos.proactive_onboarding_repo.reset_local_dm(row["channel_id"])
                 attempt.state = "identity_mismatch"
                 return
             digest = await PersonalFeishuCollector(repos=self.repos).collect(
@@ -529,7 +625,7 @@ class ProactiveOnboarding:
         return self.status(actor)
 
     async def _send_welcome(self, row: DbRow) -> None:
-        if not pilot_slot(self.config, row["authority"], row["subject"]):
+        if not onboarding_slot(self.config, row["authority"], row["subject"]):
             return
         uid = row["user_id"]
         repo = self.repos.proactive_onboarding_repo
@@ -576,9 +672,8 @@ def confirm_onboarding(
     channel_id = str(payload.get("channel_id") or "")
     row = repos.proactive_onboarding_repo.by_channel(channel_id)
     if (
-        not config.proactive_pilot_mode
-        or row is None
-        or not pilot_slot(config, row["authority"], row["subject"])
+        row is None
+        or not onboarding_slot(config, row["authority"], row["subject"])
         or not row["welcome_message_id"]
         or payload.get("open_message_id") != row["welcome_message_id"]
         or payload.get("finding_id") != row["welcome_delivery_key"]

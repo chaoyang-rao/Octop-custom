@@ -1,6 +1,16 @@
 {
   "proactiveOnboarding": {
     "title": "Personal Feishu reminders",
+    "mode": {
+      "cloud": {
+        "label": "☁️ 24×7 cloud hosting",
+        "description": "Feishu mobile receives reminders on time even when your computer is off."
+      },
+      "local": {
+        "label": "💻 Runs on this computer",
+        "description": "Octop sends alerts while it’s running on this computer. Start Octop within two hours of 08:30 on a workday to receive the morning brief."
+      }
+    },
     "settingsHint": "Manage your bot, four reminder sources, and delivery status.",
     "manage": "Manage reminders",
     "stepBuild": "Create bot",
@@ -28,6 +38,7 @@
     "copyEventsLink": "Copy events page link",
     "authorizationDescription": "Use your own Feishu account to grant 15 permissions. Octop will check your calendar, meetings, messages, and tasks.",
     "startAuthorization": "Request 15 read-only permissions",
+    "localIdentityMismatch": "The authorized account differs from the account that messaged the bot. Go back, message the bot from your own account, and refresh the connection before retrying.",
     "retryAuthorization": "Start authorization again",
     "openAuthorization": "Confirm in Feishu",
     "copyCode": "Copy user code",

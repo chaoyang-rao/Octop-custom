@@ -73,6 +73,7 @@ func startOctop(root string, port int) (*exec.Cmd, error) {
 		"OCTOP_HOME":           octopHome(),
 		"OCTOP_GREEN_PACKAGES": filepath.Join(root, "packages"),
 		"OCTOP_CUSTOM_BUILD":   "1",
+		"OCTOP_DESKTOP":        "1",
 		"OCTOP_PORT":           strconv.Itoa(port),
 		"PYTHONNOUSERSITE":     "1",
 		"PYTHONPATH":           "",
@@ -86,7 +87,7 @@ func startOctop(root string, port int) (*exec.Cmd, error) {
 			program, rootErr := clientupdate.ProgramRoot(executable)
 			if rootErr == nil {
 				mustEnv(cmd, overlayMap(cmd.Env, map[string]string{
-					"OCTOP_DESKTOP": "1", "OCTOP_DESKTOP_CLIENT_VERSION": build.Version,
+					"OCTOP_DESKTOP_CLIENT_VERSION": build.Version,
 					"OCTOP_DESKTOP_UPDATER_PROTOCOL": "1", "OCTOP_DESKTOP_PROGRAM_ROOT": program,
 					"OCTOP_CLIENT_UPDATE_PENDING": managedClientUpdateID,
 				}))

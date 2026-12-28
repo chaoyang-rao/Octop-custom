@@ -155,6 +155,7 @@ class OctopConfig:
     enterprise_center_enabled: bool = False
     enterprise_authority_url: str = ""
     proactive_onboarding_enabled: bool = False
+    local_proactive_onboarding_enabled: bool = False
     proactive_pilot_mode: bool = False
     proactive_authority: str = ""
     proactive_allowlist: dict[str, str] = field(default_factory=dict)
@@ -177,6 +178,8 @@ class OctopConfig:
 def _defaults_for_file() -> dict[str, Any]:
     data = asdict(OctopConfig())
     data.pop("database_in_file", None)
+    # A generated config must not pin the runtime-dependent desktop default.
+    data.pop("local_proactive_onboarding_enabled", None)
     db = dict(data["database"])
     db.pop("password", None)
     db.pop("url", None)
@@ -706,6 +709,14 @@ def load_config(path: Path) -> OctopConfig:
             "OCTOP_PROACTIVE_ONBOARDING_ENABLED",
             os.getenv(
                 "OCTOP_PROACTIVE_ONBOARDING_ENABLED", str(merged["proactive_onboarding_enabled"])
+            ),
+            False,
+        ),
+        local_proactive_onboarding_enabled=_coerce_bool(
+            "OCTOP_LOCAL_PROACTIVE_ONBOARDING_ENABLED",
+            os.environ.get(
+                "OCTOP_LOCAL_PROACTIVE_ONBOARDING_ENABLED",
+                str(raw.get("local_proactive_onboarding_enabled", os.getenv("OCTOP_DESKTOP", "0"))),
             ),
             False,
         ),

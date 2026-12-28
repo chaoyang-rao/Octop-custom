@@ -12,6 +12,7 @@ import httpx
 import pytest
 from octop_gateway.channels.feishu import FeishuChannel
 
+from octop.api.routers import proactive_onboarding as router_module
 from octop.infra.auth.enterprise import PROACTIVE_CENTER_PATH, center_for, record_company_identity
 from octop.infra.auth.sso.crypto import encrypt_secret
 from octop.infra.briefs.personal_feishu import (
@@ -32,6 +33,7 @@ TOKEN = "internal-test-token-only-" + "x" * 18
 BIND_SECRET = "mock-feishu-secret-no-network"
 APP = "cli_0123456789abcdef"
 ENDPOINT = "/api/internal/proactive/onboarding"
+DESKTOP_ENDPOINT = "/api/briefs/proactive/onboarding"
 
 
 def headers(subject: str = PILOT[0], union: str = "on_owner") -> dict[str, str]:
@@ -44,17 +46,25 @@ def headers(subject: str = PILOT[0], union: str = "on_owner") -> dict[str, str]:
 
 
 @pytest.fixture
-async def pilot_server(tmp_octop_home: Path, monkeypatch: pytest.MonkeyPatch):
-    token_file = tmp_octop_home / "pilot-token"
-    token_file.write_text(TOKEN)
-    write_octop_config(
-        tmp_octop_home,
-        proactive_pilot_mode=True,
-        proactive_onboarding_enabled=True,
-        proactive_authority=AUTHORITY,
-        proactive_allowlist=dict(zip(PILOT, ("08:30", "08:32", "08:34", "08:36"), strict=True)),
-        proactive_internal_token_file=str(token_file),
-    )
+async def pilot_server(tmp_octop_home: Path, monkeypatch: pytest.MonkeyPatch, request):
+    mode = getattr(request, "param", "cloud")
+    monkeypatch.setenv("OCTOP_DESKTOP", "1")
+    if mode == "cloud":
+        token_file = tmp_octop_home / "pilot-token"
+        token_file.write_text(TOKEN)
+        write_octop_config(
+            tmp_octop_home,
+            proactive_pilot_mode=True,
+            proactive_onboarding_enabled=True,
+            proactive_authority=AUTHORITY,
+            proactive_allowlist=dict(zip(PILOT, ("08:30", "08:32", "08:34", "08:36"), strict=True)),
+            proactive_internal_token_file=str(token_file),
+        )
+    if mode == "enterprise_local":
+        remote = AsyncMock(return_value=dict(onboarding.PILOT_STATUS_OFF))
+        monkeypatch.setattr(
+            router_module, "client_for", lambda srv: SimpleNamespace(proactive_request=remote)
+        )
     probe = AsyncMock()
     monkeypatch.setattr(onboarding.ProactiveOnboarding, "_probe_credentials", probe)
 
@@ -135,12 +145,28 @@ def dm(channel: FeishuChannel, message_id: str, open_id: str, union_id: str) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pilot_server", ["cloud", "local", "enterprise_local"], indirect=True)
 async def test_binding_device_authorization_and_one_welcome(pilot_server, monkeypatch) -> None:
     client, srv, auth, send, probe = pilot_server
+    local = not srv.services.config.proactive_pilot_mode
+    mode = "local" if local else "cloud"
+    endpoint = DESKTOP_ENDPOINT if local else ENDPOINT
+    actor_headers = {**auth, "X-Octop-Onboarding-Mode": mode} if local else headers()
+    uid = srv.services.user_repo.get_by_username("admin").id if local else None
+    actor = (
+        onboarding.PilotIdentity.local(uid)
+        if local
+        else onboarding.PilotIdentity(AUTHORITY, PILOT[0], "tenant", "on_owner")
+    )
+    initial = (await client.get(endpoint, headers=actor_headers)).json()
+    assert initial["eligible"] and initial["auto_prompt"] and initial["mode"] == mode
+    assert initial["permissions"] == onboarding.permission_manifest()
+    assert initial["push_time"] == "08:30"
+    assert srv.services.repos.proactive_onboarding_repo.get(actor.authority, actor.subject) is None
     base = {"app_id": APP, "app_secret": BIND_SECRET}
     public_app = await client.post(
-        ENDPOINT + "/bind",
-        headers=headers(),
+        endpoint + "/bind",
+        headers=actor_headers,
         json={
             **base,
             "app_id": onboarding.PUBLIC_MEETING_APP,
@@ -148,22 +174,27 @@ async def test_binding_device_authorization_and_one_welcome(pilot_server, monkey
     )
     assert public_app.status_code == 403
     malformed = await client.post(
-        ENDPOINT + "/bind", headers=headers(), json={**base, "user_id": 6}
+        endpoint + "/bind", headers=actor_headers, json={**base, "user_id": 6}
     )
     assert malformed.status_code == 400
     assert BIND_SECRET not in malformed.text
-    result = await client.post(ENDPOINT + "/bind", headers=headers(), json=base)
+    result = await client.post(endpoint + "/bind", headers=actor_headers, json=base)
     assert result.status_code == 200, result.text
     assert result.json()["status"] == "channel_bound"
     assert result.json()["ws_connected"] is True
     assert BIND_SECRET not in result.text
     assert result.headers["cache-control"] == "no-store"
-    other = await client.post(ENDPOINT + "/bind", headers=headers(PILOT[1], "on_other"), json=base)
-    assert other.status_code == 409
+    if not local:
+        other = await client.post(
+            endpoint + "/bind", headers=headers(PILOT[1], "on_other"), json=base
+        )
+        assert other.status_code == 409
     probe.assert_awaited_once_with(APP, BIND_SECRET)
 
     repos = srv.services.repos
-    entry = repos.proactive_onboarding_repo.get(AUTHORITY, PILOT[0])
+    entry = repos.proactive_onboarding_repo.get(actor.authority, actor.subject)
+    if local:
+        assert entry["user_id"] == uid and not entry["union_id"]
     uid, cid, aid = entry["user_id"], entry["channel_id"], entry["hub_agent_id"]
     stored = repos.channel_repo.get(cid)
     assert "app_secret" not in json.loads(stored.config_json)
@@ -178,10 +209,15 @@ async def test_binding_device_authorization_and_one_welcome(pilot_server, monkey
 
     gateway = srv.app_runtime.gateway
     channel = gateway._channel_manager.get_channel(cid)
-    dm(channel, "wrong", "ou_wrong", "on_other")
-    assert repos.proactive_onboarding_repo.by_channel(cid)["dm_verified_at"] is None
+    if not local:
+        dm(channel, "wrong", "ou_wrong", "on_other")
+        assert repos.proactive_onboarding_repo.by_channel(cid)["dm_verified_at"] is None
     dm(channel, "owner", "ou_owner", "on_owner")
-    assert repos.proactive_onboarding_repo.by_channel(cid)["status"] == "events_verified"
+    if local:
+        dm(channel, "wrong", "ou_wrong", "on_other")
+    verified = repos.proactive_onboarding_repo.by_channel(cid)
+    assert verified["status"] == "events_verified"
+    assert verified["union_id"] == "on_owner" and verified["open_id"] == "ou_owner"
     assert srv.app_runtime.proactive_advisor._scoped_hubs() == []
 
     start = AsyncMock(
@@ -200,14 +236,11 @@ async def test_binding_device_authorization_and_one_welcome(pilot_server, monkey
 
     monkeypatch.setattr(ConnectorService, "start_feishu_user_auth_for_instance", start)
     monkeypatch.setattr(ConnectorService, "complete_feishu_user_auth_for_instance", complete)
+    oauth_identity = {"open_id": "ou_owner", "union_id": "on_owner", "tenant_key": "tenant"}
     monkeypatch.setattr(
         onboarding,
         "verify_personal_user_grant",
-        lambda **kwargs: {
-            "open_id": "ou_owner",
-            "union_id": "on_owner",
-            "tenant_key": "tenant",
-        },
+        lambda **kwargs: oauth_identity,
     )
     monkeypatch.setattr(
         PersonalFeishuCollector,
@@ -226,8 +259,23 @@ async def test_binding_device_authorization_and_one_welcome(pilot_server, monkey
             )
         ),
     )
+    if local:
+        oauth_identity.update(open_id="ou_wrong", union_id="on_wrong")
+        wrong = await client.post(endpoint + "/oauth/start", headers=actor_headers)
+        release.set()
+        await onboarding.onboarding_for(srv)._attempts[actor.subject].task
+        wrong_poll = endpoint + "/oauth/status/" + wrong.json()["attempt_id"]
+        assert (await client.get(wrong_poll, headers=actor_headers)).json()["status"] == (
+            "identity_mismatch"
+        )
+        assert repos.proactive_onboarding_repo.by_channel(cid)["status"] == "channel_bound"
+        send.assert_not_awaited()
+        oauth_identity.update(open_id="ou_owner", union_id="on_owner")
+        dm(channel, "owner-retry", "ou_owner", "on_owner")
+        release.clear()
+        start.reset_mock()
     responses = await asyncio.gather(
-        *[client.post(ENDPOINT + "/oauth/start", headers=headers()) for _ in range(2)]
+        *[client.post(endpoint + "/oauth/start", headers=actor_headers) for _ in range(2)]
     )
     assert all(r.status_code == 200 for r in responses)
     started = responses[0].json()
@@ -237,12 +285,15 @@ async def test_binding_device_authorization_and_one_welcome(pilot_server, monkey
     start.assert_awaited_once_with(
         entry["connector_id"], uid, domains=[], scopes=list(PERSONAL_FEISHU_MIN_SCOPES)
     )
-    poll_path = ENDPOINT + "/oauth/status/" + started["attempt_id"]
-    assert (await client.get(poll_path, headers=headers(PILOT[1], "on_other"))).status_code == 404
+    poll_path = endpoint + "/oauth/status/" + started["attempt_id"]
+    if not local:
+        assert (
+            await client.get(poll_path, headers=headers(PILOT[1], "on_other"))
+        ).status_code == 404
     release.set()
-    await onboarding.onboarding_for(srv)._attempts[PILOT[0]].task
+    await onboarding.onboarding_for(srv)._attempts[actor.subject].task
     for _ in range(2):
-        receipt = await client.post(ENDPOINT + "/welcome", headers=headers())
+        receipt = await client.post(endpoint + "/welcome", headers=actor_headers)
         assert receipt.json()["welcome_sent"] is True
     send.assert_awaited_once()
     recipient, card = send.await_args.args
@@ -255,6 +306,9 @@ async def test_binding_device_authorization_and_one_welcome(pilot_server, monkey
     assert repos.user_brief_repo.get_preference(uid, aid).preferences[
         "personal_feishu_sources"
     ] == list(PERSONAL_FEISHU_SOURCES)
+    briefs = srv.app_runtime.daily_brief_service
+    catchup = datetime(2026, 12, 28, 2, 29, tzinfo=UTC)
+    assert await briefs.run_due_briefs(now_utc=catchup) == []
 
     advisor = srv.app_runtime.proactive_advisor
     callback = {
@@ -269,33 +323,73 @@ async def test_binding_device_authorization_and_one_welcome(pilot_server, monkey
     response = advisor.handle_feishu_card_action(callback)
     assert response["status"] == "accepted"
     assert response["card"]["data"]["header"]["template"] == "green"
-    assert (await client.get(poll_path, headers=headers())).json()["status"] == "ready"
+    assert (await client.get(poll_path, headers=actor_headers)).json()["status"] == "ready"
     assert len(advisor._scoped_hubs()) == 1
     assert repos.user_brief_repo.latest_push_log(uid, aid) is None
+    if local:
+        assert repos.proactive_onboarding_repo.by_channel(cid)["enabled"] == 1
+        send_brief = AsyncMock(return_value={"code": 0})
+        monkeypatch.setattr("octop.infra.briefs.runner.send_feishu_card", send_brief)
+        assert await briefs.run_due_briefs(now_utc=catchup.replace(minute=31)) == []
+        pause = await client.post(
+            endpoint + "/reminder", headers=actor_headers, json={"mode": "pause"}
+        )
+        assert pause.json()["status"] == "paused"
+        assert advisor._scoped_hubs() == []
+        assert await briefs.run_due_briefs(now_utc=catchup) == []
+        send_brief.assert_not_awaited()
+        resume = await client.post(
+            endpoint + "/reminder", headers=actor_headers, json={"mode": "resume"}
+        )
+        assert resume.json()["status"] == "ready"
+        scan = AsyncMock()
+        monkeypatch.setattr(advisor, "scan_hub", scan)
+        scan_time = int(datetime(2026, 12, 28, 3, uid % 15, tzinfo=UTC).timestamp())
+        await advisor.tick(now=scan_time)
+        assert scan.await_args.args[0].agent_id == aid
+        delivered = await briefs.run_due_briefs(now_utc=catchup, use_live_agent=False)
+        assert [result.delivered for result in delivered] == [True]
+        assert send_brief.await_args.args[1] == cid
+        assert send_brief.await_args.args[2].receive_id == "ou_owner"
+        enterprise = router_module.client_for(srv)
+        if enterprise is not None:
+            assert enterprise.proactive_request.await_args_list
+            assert all(
+                call.args == (uid, "GET", "", None)
+                for call in enterprise.proactive_request.await_args_list
+            )
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pilot_server", ["cloud", "local"], indirect=True)
 async def test_snooze_dismiss_and_resume(pilot_server) -> None:
-    client, _, _, _, _ = pilot_server
+    client, srv, auth, _, _ = pilot_server
+    cloud = srv.services.config.proactive_pilot_mode
+    endpoint = ENDPOINT if cloud else DESKTOP_ENDPOINT
+    actor_headers = headers() if cloud else auth
     for mode, visible in (("snooze", False), ("dismiss", False), ("resume", True)):
-        result = await client.post(ENDPOINT + "/reminder", headers=headers(), json={"mode": mode})
+        result = await client.post(
+            endpoint + "/reminder", headers=actor_headers, json={"mode": mode}
+        )
         assert result.status_code == 200
         assert result.json()["auto_prompt"] is visible
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["cloud", "local"])
 async def test_existing_local_private_hub_is_quiet(
     tmp_octop_home: Path,
     monkeypatch: pytest.MonkeyPatch,
+    mode: str,
 ) -> None:
-    from octop.api.routers import proactive_onboarding as router_module
-
-    remote = AsyncMock(
-        return_value={"eligible": True, "auto_prompt": True, "status": "not_started"}
-    )
-    monkeypatch.setattr(
-        router_module, "client_for", lambda srv: SimpleNamespace(proactive_request=remote)
-    )
+    monkeypatch.setenv("OCTOP_DESKTOP", "1")
+    if mode == "cloud":
+        remote = AsyncMock(
+            return_value={"eligible": True, "auto_prompt": True, "status": "not_started"}
+        )
+        monkeypatch.setattr(
+            router_module, "client_for", lambda srv: SimpleNamespace(proactive_request=remote)
+        )
     async with octop_client(tmp_octop_home) as (client, srv):
         await bootstrap_admin(client, tmp_octop_home)
         auth = await auth_header(client)
@@ -332,14 +426,49 @@ async def test_existing_local_private_hub_is_quiet(
                 "personal_feishu_sources": list(PERSONAL_FEISHU_SOURCES),
             },
         )
-        result = await client.get("/api/briefs/proactive/onboarding", headers=auth)
+        result = await client.get(DESKTOP_ENDPOINT, headers=auth)
         assert result.status_code == 200
-        assert result.json() == {
-            "eligible": True,
-            "auto_prompt": False,
-            "status": "already_onboarded_local",
-            "local_migration_available": True,
-        }
+        data = result.json()
+        assert data["eligible"] and data["mode"] == mode and not data["auto_prompt"]
+        assert data["status"] == "already_onboarded_local"
+        assert bool(data.get("local_migration_available")) == (mode == "cloud")
+        assert repos.proactive_onboarding_repo.by_user(user.id) is None
+        if mode == "local":
+            for action, status in (("pause", "paused"), ("resume", "already_onboarded_local")):
+                reminder = await client.post(
+                    DESKTOP_ENDPOINT + "/reminder", headers=auth, json={"mode": action}
+                )
+                assert reminder.json()["status"] == status
+                assert reminder.json()["auto_prompt"] is False
+            assert repos.proactive_onboarding_repo.by_user(user.id)["app_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_desktop_cloud_writes_require_matching_mode(tmp_octop_home, monkeypatch) -> None:
+    monkeypatch.setenv("OCTOP_DESKTOP", "1")
+    remote = AsyncMock(
+        side_effect=lambda *_: {"eligible": True, "auto_prompt": True, "status": "not_started"}
+    )
+    monkeypatch.setattr(
+        router_module, "client_for", lambda srv: SimpleNamespace(proactive_request=remote)
+    )
+    async with octop_client(tmp_octop_home) as (client, srv):
+        await bootstrap_admin(client, tmp_octop_home)
+        auth = await auth_header(client)
+        uid = srv.services.user_repo.get_by_username("admin").id
+        endpoint = DESKTOP_ENDPOINT + "/bind"
+        body = {"app_id": APP, "app_secret": BIND_SECRET}
+        response = await client.post(
+            endpoint, headers={**auth, "X-Octop-Onboarding-Mode": "local"}, json=body
+        )
+        assert response.status_code == 403
+        remote.assert_awaited_once_with(uid, "GET", "", None)
+        response = await client.post(
+            endpoint, headers={**auth, "X-Octop-Onboarding-Mode": "cloud"}, json=body
+        )
+        assert response.json()["mode"] == "cloud"
+        remote.assert_awaited_with(uid, "POST", "/bind", body)
+        assert srv.services.repos.proactive_onboarding_repo.by_user(uid) is None
 
 
 @pytest.mark.asyncio
@@ -347,19 +476,23 @@ async def test_center_forwards_only_verified_member_identity(
     tmp_octop_home: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from octop.api.routers import proactive_onboarding as router_module
-
     token_file = tmp_octop_home / "pilot-token"
     token_file.write_text(TOKEN)
     company_app = "company-app"
-    owner_union_id = "on_verified"
-    owner_subject = hashlib.sha256(f"{company_app}:{owner_union_id}".encode()).hexdigest()
+    owner_union_ids = [f"on_verified{i}" for i in range(4)]
+    owner_subjects = [
+        hashlib.sha256(f"{company_app}:{union_id}".encode()).hexdigest()
+        for union_id in owner_union_ids
+    ]
+    owner_subject = owner_subjects[0]
     write_octop_config(
         tmp_octop_home,
         enterprise_center_enabled=True,
         proactive_onboarding_enabled=True,
         proactive_authority=AUTHORITY,
-        proactive_allowlist={owner_subject: "08:30"},
+        proactive_allowlist=dict(
+            zip(owner_subjects, ("08:30", "08:32", "08:34", "08:36"), strict=True)
+        ),
         proactive_internal_token_file=str(token_file),
     )
     delegated = []
@@ -396,8 +529,7 @@ async def test_center_forwards_only_verified_member_identity(
             assert token.startswith("octop_mobile_")
             return token
 
-        pilot_grant = await pair(owner_union_id)
-        outside_grant = await pair("on_outside")
+        pilot_grants = [await pair(union_id) for union_id in owner_union_ids]
         original_client = httpx.AsyncClient
 
         def fake_async_client(**kwargs):
@@ -405,17 +537,19 @@ async def test_center_forwards_only_verified_member_identity(
 
         monkeypatch.setattr(router_module.httpx, "AsyncClient", fake_async_client)
         endpoint = AUTHORITY + PROACTIVE_CENTER_PATH
-        outside_headers = {**headers(owner_subject), "Authorization": f"Bearer {outside_grant}"}
-        result = await client.get(endpoint, headers=outside_headers)
-        assert result.status_code == 200
-        assert result.json() == {"eligible": False, "auto_prompt": False}
-        denied = await client.post(
-            endpoint + "/reminder", headers=outside_headers, json={"mode": "snooze"}
-        )
-        assert denied.status_code == 403
+        for i in range(21):
+            outside_grant = await pair(f"on_outside{i}")
+            outside_headers = {**headers(owner_subject), "Authorization": f"Bearer {outside_grant}"}
+            result = await client.get(endpoint, headers=outside_headers)
+            assert result.status_code == 200
+            assert result.json() == {"eligible": False, "auto_prompt": False}
+            denied = await client.post(
+                endpoint + "/reminder", headers=outside_headers, json={"mode": "snooze"}
+            )
+            assert denied.status_code == 403
         assert not delegated
 
-        pilot_headers = {**headers("9" * 64), "Authorization": f"Bearer {pilot_grant}"}
+        pilot_headers = {**headers("9" * 64), "Authorization": f"Bearer {pilot_grants[0]}"}
         attempt_path = "/oauth/status/" + "A" * 26
         allowed = [
             ("GET", "", None),
@@ -438,7 +572,7 @@ async def test_center_forwards_only_verified_member_identity(
             assert target.url.host == "127.0.0.1"
             assert target.url.port == 18288
             assert target.headers["X-Octop-Proactive-Subject"] == owner_subject
-            assert target.headers["X-Octop-Proactive-Union"] == owner_union_id
+            assert target.headers["X-Octop-Proactive-Union"] == owner_union_ids[0]
             assert target.headers["X-Octop-Proactive-Token"] == TOKEN
             assert "Authorization" not in target.headers
 
@@ -456,6 +590,14 @@ async def test_center_forwards_only_verified_member_identity(
             assert response.status_code == 403, (method, path, response.text)
             assert response.json()["error"]["code"] == "FORBIDDEN"
         assert len(delegated) == len(allowed)
+        for grant, subject, union_id in zip(
+            pilot_grants[1:], owner_subjects[1:], owner_union_ids[1:], strict=True
+        ):
+            response = await client.get(endpoint, headers={"Authorization": f"Bearer {grant}"})
+            assert response.json()["eligible"] is True
+            assert delegated[-1].url.port == 18288
+            assert delegated[-1].headers["X-Octop-Proactive-Subject"] == subject
+            assert delegated[-1].headers["X-Octop-Proactive-Union"] == union_id
 
 
 @pytest.mark.asyncio

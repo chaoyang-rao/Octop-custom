@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import secrets
 from collections.abc import Callable, Coroutine
@@ -23,7 +22,9 @@ from octop.infra.proactive.onboarding import (
     EXISTING_PRIVATE_APP,
     PILOT_STATUS_OFF,
     PilotIdentity,
+    existing_private_hub,
     internal_token,
+    local_onboarding_enabled,
     onboarding_for,
     onboarding_services,
     pilot_slot,
@@ -147,37 +148,24 @@ async def _node_actor(server: OctopServer, request: Request) -> PilotIdentity:
     return PilotIdentity(config.proactive_authority, subject, tenant, union_id)
 
 
-def _has_existing_local_hub(
+async def _run_flow(
     server: OctopServer,
-    user_id: int,
-    *,
-    active_channel_only: bool = False,
-) -> bool:
-    from octop.infra.briefs.runner import authorized_proactive_hubs
-
-    repos = onboarding_services(server).repos
-    for hub in authorized_proactive_hubs(repos, user_id):
-        connector_id = hub.preferences.get("personal_feishu_connector_id")
-        connector = repos.connector_repo.get(connector_id) if connector_id else None
-        if not (
-            connector
-            and connector.user_id == user_id
-            and connector.kind == "feishu-cli"
-            and connector.status == "active"
-            and not connector.shared
-            and connector.credential_blob
-        ):
-            continue
-        for channel in repos.channel_repo.list_by_agent(
-            hub.agent_id, include_disabled=not active_channel_only
-        ):
-            if (
-                channel.kind == "feishu"
-                and channel.user_id == user_id
-                and (json.loads(channel.config_json or "{}").get("app_id") == EXISTING_PRIVATE_APP)
-            ):
-                return True
-    return False
+    actor: PilotIdentity,
+    path: str,
+    body: dict[str, Any] | None,
+) -> dict[str, Any]:
+    service = onboarding_for(server)
+    if not path:
+        return service.status(actor)
+    if path == "/bind" and body is not None:
+        return await service.bind(actor, body["app_id"], body["app_secret"])
+    if path == "/reminder" and body is not None:
+        return await service.reminder(actor, body["mode"])
+    if path == "/welcome":
+        return await service.resume_welcome(actor)
+    if path == "/oauth/start":
+        return await service.oauth_start(actor)
+    return service.oauth_status(actor, path.rsplit("/", 1)[-1])
 
 
 async def _dispatch(
@@ -192,18 +180,7 @@ async def _dispatch(
     response.headers["Pragma"] = "no-cache"
     if request.url.path.startswith(INTERNAL_PREFIX):
         actor = await _node_actor(server, request)
-        service = onboarding_for(server)
-        if not path:
-            return service.status(actor)
-        if path == "/bind" and body is not None:
-            return await service.bind(actor, body["app_id"], body["app_secret"])
-        if path == "/reminder" and body is not None:
-            return await service.reminder(actor, body["mode"])
-        if path == "/welcome":
-            return await service.resume_welcome(actor)
-        if path == "/oauth/start":
-            return await service.oauth_start(actor)
-        return service.oauth_status(actor, path.rsplit("/", 1)[-1])
+        return await _run_flow(server, actor, path, body)
     if request.url.path.startswith(PROACTIVE_CENTER_PATH):
         token = extract_raw_token(authorization=request.headers.get("Authorization")) or ""
         return await _pass_to_node(server, token, method, path, body)
@@ -213,41 +190,67 @@ async def _dispatch(
         authorization=request.headers.get("Authorization"),
         access_token=None,
     )
+    services = onboarding_services(server)
     client = client_for(server)
-    if client is None:
-        if not path:
-            return dict(PILOT_STATUS_OFF)
+    cloud: dict[str, Any] = dict(PILOT_STATUS_OFF)
+    if client is not None:
+        try:
+            # Only the eligibility read may go to the center before selecting a mode.
+            cloud = await client.proactive_request(user.id, "GET", "", None)
+        except OctopError as error:
+            if error.code != ErrorCode.ENTERPRISE_LOGIN_REQUIRED:
+                if not path and error.code in {
+                    ErrorCode.NOT_FOUND,
+                    ErrorCode.ENTERPRISE_UNAVAILABLE,
+                }:
+                    return dict(PILOT_STATUS_OFF)
+                raise
+
+    mode = "cloud" if cloud.get("eligible") is True else "local"
+    expected_mode = request.headers.get("X-Octop-Onboarding-Mode")
+    if path and expected_mode is not None and expected_mode != mode:
         raise OctopError.localized(ErrorCode.FORBIDDEN)
-    if (
-        path == "/bind"
-        and body is not None
-        and body["app_id"] == EXISTING_PRIVATE_APP
-        and await asyncio.to_thread(
-            _has_existing_local_hub, server, user.id, active_channel_only=True
-        )
-    ):
-        # The original private app must release its desktop connection first.
-        raise OctopError.localized(ErrorCode.CHANNEL_BOT_ALREADY_BOUND, status=409)
-    try:
-        data = await client.proactive_request(user.id, method, path, body)
-    except OctopError as error:
-        if not path and error.code in {ErrorCode.NOT_FOUND, ErrorCode.ENTERPRISE_UNAVAILABLE}:
-            return dict(PILOT_STATUS_OFF)
-        raise
-    if (
-        not path
-        and data.get("eligible")
-        and data.get("status") not in {"ready", "paused"}
-        and await asyncio.to_thread(_has_existing_local_hub, server, user.id)
-    ):
-        data["local_migration_available"] = True
-        data["auto_prompt"] = False
-        if data.get("status") == "not_started":
-            data["status"] = "already_onboarded_local"
-    return data
+
+    if mode == "cloud" and client is not None:
+        if path:
+            if (
+                path == "/bind"
+                and body is not None
+                and body["app_id"] == EXISTING_PRIVATE_APP
+                and await asyncio.to_thread(
+                    existing_private_hub, services.repos, user.id, only_app_id=EXISTING_PRIVATE_APP
+                )
+                is not None
+            ):
+                raise OctopError.localized(ErrorCode.CHANNEL_BOT_ALREADY_BOUND, status=409)
+            data = await client.proactive_request(user.id, method, path, body)
+            return {**data, "mode": "cloud"} if data.get("eligible") is True else data
+        cloud["mode"] = "cloud"
+        if (
+            cloud.get("status") not in {"ready", "paused"}
+            and await asyncio.to_thread(
+                existing_private_hub,
+                services.repos,
+                user.id,
+                only_app_id=EXISTING_PRIVATE_APP,
+                include_disabled=True,
+            )
+            is not None
+        ):
+            cloud["local_migration_available"] = True
+            cloud["auto_prompt"] = False
+            if cloud.get("status") == "not_started":
+                cloud["status"] = "already_onboarded_local"
+        return cloud
+
+    if cloud.get("eligible") is False and local_onboarding_enabled(services.config):
+        return await _run_flow(server, PilotIdentity.local(user.id), path, body)
+    if not path:
+        return dict(PILOT_STATUS_OFF)
+    raise OctopError.localized(ErrorCode.FORBIDDEN)
 
 
-@router.get("", summary="Get the current member's personal Feishu onboarding state")
+@router.get("", summary="Get the current member's cloud or local Feishu onboarding state")
 async def status(
     request: Request,
     response: Response,

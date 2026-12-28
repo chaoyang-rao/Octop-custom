@@ -9,15 +9,17 @@ from typing import Any
 
 import pytest
 
-from octop.config import OctopConfig
+from octop.config import OctopConfig, load_config
 from octop.infra.briefs.proactive_card import render_onboarding_card
 from octop.infra.connectors.gateway import feishu_user_auth
 from octop.infra.db import migrate
 from octop.infra.db.pool import SqlitePool
 from octop.infra.db.services import RepoBundle
 from octop.infra.proactive.onboarding import (
+    LOCAL_AUTHORITY,
     _authorization_url,
     console_links,
+    local_onboarding_enabled,
     permission_manifest,
     pilot_delivery_allowed,
 )
@@ -182,7 +184,48 @@ def test_empty_allowlist_fails_closed_only_on_the_pilot(tmp_path: Path) -> None:
         migrate.run_migrations(pool)
         repos = RepoBundle.from_pool(pool)
         assert not pilot_delivery_allowed(OctopConfig(proactive_pilot_mode=True), repos, 1)
+        assert not pilot_delivery_allowed(
+            OctopConfig(local_proactive_onboarding_enabled=True), repos, 1
+        )
         assert pilot_delivery_allowed(OctopConfig(), repos, 1)
+    finally:
+        pool.close()
+
+
+def test_local_onboarding_defaults_to_desktop_only(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "config.json"
+    monkeypatch.delenv("OCTOP_DESKTOP", raising=False)
+    monkeypatch.delenv("OCTOP_LOCAL_PROACTIVE_ONBOARDING_ENABLED", raising=False)
+    assert not local_onboarding_enabled(load_config(path))
+    monkeypatch.setenv("OCTOP_DESKTOP", "1")
+    assert local_onboarding_enabled(load_config(path))
+    path.write_text('{"local_proactive_onboarding_enabled": false}', encoding="utf-8")
+    assert not local_onboarding_enabled(load_config(path))
+    monkeypatch.setenv("OCTOP_LOCAL_PROACTIVE_ONBOARDING_ENABLED", "1")
+    assert local_onboarding_enabled(load_config(path))
+    for key in ("enterprise_center_enabled", "proactive_pilot_mode"):
+        path.write_text(f'{{"{key}": true}}', encoding="utf-8")
+        assert not local_onboarding_enabled(load_config(path))
+
+
+def test_managed_local_brief_cannot_bypass_gate_with_feature_off(tmp_path: Path) -> None:
+    pool = SqlitePool(tmp_path / "test.db")
+    try:
+        migrate.run_migrations(pool)
+        repos = RepoBundle.from_pool(pool)
+        uid = repos.user_repo.create(username="desktop", role="user")
+        repo = repos.proactive_onboarding_repo
+        repo.create(LOCAL_AUTHORITY, str(uid), uid, "08:30")
+        assert repo.reserve_binding(
+            uid,
+            app_id="cli_0123456789abcdef",
+            hub_id="hub",
+            channel_id="channel",
+            connector_id="connector",
+            tenant_key="",
+            union_id="",
+        )
+        assert not pilot_delivery_allowed(OctopConfig(), repos, uid)
     finally:
         pool.close()
 

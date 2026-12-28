@@ -9,6 +9,7 @@ export const FEISHU_PERSONAL_SOURCES = [
 ] as const;
 
 export type FeishuPersonalSource = (typeof FEISHU_PERSONAL_SOURCES)[number];
+export type OnboardingMode = "cloud" | "local";
 
 export type OnboardingStage =
   | "not_started"
@@ -21,6 +22,7 @@ export type OnboardingStage =
 
 export interface EligibleOnboarding {
   eligible: true;
+  mode: OnboardingMode;
   auto_prompt: boolean;
   status: OnboardingStage;
   push_time: string;
@@ -60,10 +62,20 @@ export interface BotCredentials {
   app_secret: string;
 }
 
-function post<T>(path: string, signal?: AbortSignal, body?: object) {
+function modeHeaders(mode: OnboardingMode) {
+  return { "X-Octop-Onboarding-Mode": mode };
+}
+
+function post<T>(
+  path: string,
+  mode: OnboardingMode,
+  signal?: AbortSignal,
+  body?: object,
+) {
   return request<T>(ROOT + path, {
     method: "POST",
     signal,
+    headers: modeHeaders(mode),
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
 }
@@ -72,15 +84,20 @@ function status(signal?: AbortSignal) {
   return request<OnboardingStatus>(ROOT, { cache: "no-store", signal });
 }
 
-function bind(credentials: BotCredentials, signal?: AbortSignal) {
-  return post<OnboardingStatus>("/bind", signal, credentials);
+function bind(
+  credentials: BotCredentials,
+  mode: OnboardingMode,
+  signal?: AbortSignal,
+) {
+  return post<OnboardingStatus>("/bind", mode, signal, credentials);
 }
 
 function reminder(
-  mode: "snooze" | "dismiss" | "pause" | "resume",
+  action: "snooze" | "dismiss" | "pause" | "resume",
+  mode: OnboardingMode,
   signal?: AbortSignal,
 ) {
-  return post<OnboardingStatus>("/reminder", signal, { mode });
+  return post<OnboardingStatus>("/reminder", mode, signal, { mode: action });
 }
 
 export const proactiveOnboardingApi = {
@@ -90,17 +107,25 @@ export const proactiveOnboardingApi = {
   refresh: status,
   bind,
   migrateCloud: bind,
-  snooze: (signal?: AbortSignal) => reminder("snooze", signal),
-  dismiss: (signal?: AbortSignal) => reminder("dismiss", signal),
-  pause: (signal?: AbortSignal) => reminder("pause", signal),
-  resume: (signal?: AbortSignal) => reminder("resume", signal),
-  oauthStart: (signal?: AbortSignal) =>
-    post<FeishuDeviceAttempt>("/oauth/start", signal),
-  oauthStatus: (attemptId: string, signal?: AbortSignal) =>
+  snooze: (mode: OnboardingMode, signal?: AbortSignal) =>
+    reminder("snooze", mode, signal),
+  dismiss: (mode: OnboardingMode, signal?: AbortSignal) =>
+    reminder("dismiss", mode, signal),
+  pause: (mode: OnboardingMode, signal?: AbortSignal) =>
+    reminder("pause", mode, signal),
+  resume: (mode: OnboardingMode, signal?: AbortSignal) =>
+    reminder("resume", mode, signal),
+  oauthStart: (mode: OnboardingMode, signal?: AbortSignal) =>
+    post<FeishuDeviceAttempt>("/oauth/start", mode, signal),
+  oauthStatus: (
+    attemptId: string,
+    mode: OnboardingMode,
+    signal?: AbortSignal,
+  ) =>
     request<FeishuDeviceAttempt>(
       `${ROOT}/oauth/status/${encodeURIComponent(attemptId)}`,
-      { cache: "no-store", signal },
+      { cache: "no-store", signal, headers: modeHeaders(mode) },
     ),
-  resumeWelcome: (signal?: AbortSignal) =>
-    post<OnboardingStatus>("/welcome", signal),
+  resumeWelcome: (mode: OnboardingMode, signal?: AbortSignal) =>
+    post<OnboardingStatus>("/welcome", mode, signal),
 };

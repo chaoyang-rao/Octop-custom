@@ -148,6 +148,7 @@ function AccountOnboarding({
       {eligible &&
         (open === "manual" || (open === "auto" && mayAutoPrompt)) && (
           <ProactiveOnboardingModal
+            key={eligible.mode}
             status={eligible}
             onStatus={setStatus}
             onClose={() => setOpen(null)}
@@ -237,6 +238,7 @@ function ProactiveOnboardingModal({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const mode = status.mode;
   const [step, setStep] = useState(() => startingStep(status));
   const [migrating, setMigrating] = useState(false);
   const [appId, setAppId] = useState(
@@ -264,6 +266,7 @@ function ProactiveOnboardingModal({
   const ready = status.status === "ready";
   const paused = status.status === "paused";
   const local = status.status === "already_onboarded_local";
+  const canMigrate = mode === "cloud" && status.local_migration_available;
   const management = ready || paused || (local && !migrating);
   const granted =
     ready ||
@@ -295,7 +298,7 @@ function ProactiveOnboardingModal({
     let timer: number;
     async function poll(id: string) {
       try {
-        const result = await api.oauthStatus(id, controller.signal);
+        const result = await api.oauthStatus(id, mode, controller.signal);
         if (controller.signal.aborted) return;
         if (result.attempt_id !== id)
           throw new Error("Mismatched authorization attempt");
@@ -327,7 +330,7 @@ function ProactiveOnboardingModal({
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [attemptId, pollingAuth, onStatus]);
+  }, [attemptId, mode, pollingAuth, onStatus]);
 
   useEffect(() => {
     if (working || (!pollBinding && !pollCard)) return;
@@ -397,13 +400,13 @@ function ProactiveOnboardingModal({
       return;
     }
     void apply((signal) =>
-      (migrating ? api.migrateCloud : api.bind)(credentials, signal),
+      (migrating ? api.migrateCloud : api.bind)(credentials, mode, signal),
     );
   }
 
   function startAuthorization() {
     void run(async (signal) => {
-      const next = await api.oauthStart(signal);
+      const next = await api.oauthStart(mode, signal);
       if (signal.aborted) return;
       setPollInterrupted(false);
       setNow(Date.now());
@@ -419,7 +422,11 @@ function ProactiveOnboardingModal({
   const oauthProblem =
     attemptStage &&
     !["pending", "awaiting_confirmation", "ready"].includes(attemptStage)
-      ? t(`proactiveOnboarding.oauthState.${attemptStage}`)
+      ? t(
+          mode === "local" && attemptStage === "identity_mismatch"
+            ? "proactiveOnboarding.localIdentityMismatch"
+            : `proactiveOnboarding.oauthState.${attemptStage}`,
+        )
       : undefined;
 
   return (
@@ -437,14 +444,18 @@ function ProactiveOnboardingModal({
               <Button
                 type="text"
                 disabled={working}
-                onClick={() => void apply(api.snooze, true)}
+                onClick={() =>
+                  void apply((signal) => api.snooze(mode, signal), true)
+                }
               >
                 {t("proactiveOnboarding.snooze")}
               </Button>
               <Button
                 type="text"
                 disabled={working}
-                onClick={() => void apply(api.dismiss, true)}
+                onClick={() =>
+                  void apply((signal) => api.dismiss(mode, signal), true)
+                }
               >
                 {t("proactiveOnboarding.dismiss")}
               </Button>
@@ -478,6 +489,14 @@ function ProactiveOnboardingModal({
       }
     >
       <div className={styles.panel}>
+        <Space direction="vertical" align="start" size={4}>
+          <Tag color={mode === "cloud" ? "blue" : "default"}>
+            {t(`proactiveOnboarding.mode.${mode}.label`)}
+          </Tag>
+          <Typography.Text type="secondary">
+            {t(`proactiveOnboarding.mode.${mode}.description`)}
+          </Typography.Text>
+        </Space>
         {!management && (
           <Steps
             className={styles.steps}
@@ -497,19 +516,32 @@ function ProactiveOnboardingModal({
             <Typography.Title level={5} className={styles.heading}>
               {t("proactiveOnboarding.localTitle")}
             </Typography.Title>
-            <Typography.Paragraph className={styles.description}>
-              {t("proactiveOnboarding.localDescription")}
-            </Typography.Paragraph>
+            {canMigrate && (
+              <Typography.Paragraph className={styles.description}>
+                {t("proactiveOnboarding.localDescription")}
+              </Typography.Paragraph>
+            )}
             <Space>
-              <Button
-                type="primary"
-                onClick={() => {
-                  setMigrating(true);
-                  setStep(1);
-                }}
-              >
-                {t("proactiveOnboarding.migrate")}
-              </Button>
+              {canMigrate ? (
+                <Button
+                  type="primary"
+                  onClick={() => {
+                    setMigrating(true);
+                    setStep(1);
+                  }}
+                >
+                  {t("proactiveOnboarding.migrate")}
+                </Button>
+              ) : (
+                <Button
+                  loading={working}
+                  onClick={() =>
+                    void apply((signal) => api.pause(mode, signal))
+                  }
+                >
+                  {t("proactiveOnboarding.pause")}
+                </Button>
+              )}
             </Space>
           </section>
         )}
@@ -541,7 +573,11 @@ function ProactiveOnboardingModal({
             <Space wrap>
               <Button
                 loading={working}
-                onClick={() => void apply(paused ? api.resume : api.pause)}
+                onClick={() =>
+                  void apply((signal) =>
+                    (paused ? api.resume : api.pause)(mode, signal),
+                  )
+                }
               >
                 {t(
                   paused
@@ -787,7 +823,9 @@ function ProactiveOnboardingModal({
                   !status.welcome_uncertain && (
                     <Button
                       disabled={!status.ws_connected || working}
-                      onClick={() => void apply(api.resumeWelcome)}
+                      onClick={() =>
+                        void apply((signal) => api.resumeWelcome(mode, signal))
+                      }
                     >
                       {t("proactiveOnboarding.resumeWelcome")}
                     </Button>

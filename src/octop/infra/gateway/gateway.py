@@ -1114,20 +1114,32 @@ class Gateway:
         return {"app_id": binding["app_id"], "app_secret": credentials["app_secret"]}
 
     def _onboarding_dm(self, channel_id: str, open_id: str, union_id: str, tenant: str) -> bool:
-        from octop.infra.proactive.onboarding import pilot_slot
+        from octop.infra.proactive.onboarding import LOCAL_AUTHORITY, onboarding_slot
 
         binding = self._repos.proactive_onboarding_repo.by_channel(channel_id)
         if not binding or not self._agent_manager:
             return False
         config = self._agent_manager.octop_config
         user = self._repos.user_repo.get(binding["user_id"])
+        # A local account has no pre-verified enterprise Feishu identity. Pin
+        # the first direct sender and match the OAuth grant to this same user.
+        first_local_dm = (
+            binding["authority"] == LOCAL_AUTHORITY
+            and binding["status"] == "channel_bound"
+            and not binding["union_id"]
+            and not binding["tenant_key"]
+        )
         if not (
-            config.proactive_pilot_mode
-            and pilot_slot(config, binding["authority"], binding["subject"])
-            and union_id
-            and union_id == binding["union_id"]
+            onboarding_slot(config, binding["authority"], binding["subject"])
+            and union_id.startswith("on_")
+            and union_id[3:].isalnum()
+            and len(union_id) <= 131
             and tenant
-            and tenant == binding["tenant_key"]
+            and len(tenant) <= 128
+            and (
+                first_local_dm
+                or (union_id == binding["union_id"] and tenant == binding["tenant_key"])
+            )
             and open_id.startswith("ou_")
             and open_id[3:].isalnum()
             and len(open_id) <= 131
@@ -1136,7 +1148,9 @@ class Gateway:
         ):
             return False
         if binding["status"] == "channel_bound":
-            self._repos.proactive_onboarding_repo.mark_dm(channel_id, open_id, int(time.time()))
+            self._repos.proactive_onboarding_repo.mark_dm(
+                channel_id, open_id, int(time.time()), tenant_key=tenant, union_id=union_id
+            )
         return bool(
             binding["status"] == "ready" and binding["enabled"] and binding["open_id"] == open_id
         )

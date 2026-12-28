@@ -465,7 +465,11 @@ class ProactiveAdvisorService:
         for user in self._repos.user_repo.list():
             if not pilot_delivery_allowed(self._pilot_config, self._repos, user.id):
                 continue
-            owned = authorized_proactive_hubs(self._repos, user.id)
+            owned = [
+                hub
+                for hub in authorized_proactive_hubs(self._repos, user.id)
+                if pilot_delivery_allowed(self._pilot_config, self._repos, user.id, hub.agent_id)
+            ]
             if (
                 len(owned) == 1
                 and owned[0].daily_brief_enabled
@@ -528,7 +532,9 @@ class ProactiveAdvisorService:
             return forbidden
         if payload.get("action") == ONBOARDING_CONFIRM:
             return confirm_onboarding(self._pilot_config, self._repos, payload)
-        if not pilot_delivery_allowed(self._pilot_config, self._repos, channel.user_id):
+        if not pilot_delivery_allowed(
+            self._pilot_config, self._repos, channel.user_id, channel.agent_id
+        ):
             return forbidden
         agent = self._repos.agent_repo.get(channel.agent_id)
         if agent is None or agent.user_id is None:
@@ -597,7 +603,7 @@ class ProactiveAdvisorService:
             row = self._repos.channel_repo.get(direct[0])
             if row is not None and row.user_id == uid:
                 return direct[:2]
-        if self._pilot_config.proactive_pilot_mode:
+        if self._briefs._uses_onboarding_target(uid):
             return None
         for session in self._repos.session_repo.list_feishu_dm_by_agent(hub_id, user_id=uid):
             channel_id = session.channel_id
@@ -615,7 +621,7 @@ class ProactiveAdvisorService:
         from octop.infra.briefs.runner import authorized_proactive_hubs
 
         user_id, hub_id = hub.user_id, hub.agent_id
-        if not pilot_delivery_allowed(self._pilot_config, self._repos, user_id):
+        if not pilot_delivery_allowed(self._pilot_config, self._repos, user_id, hub_id):
             return
         if not self._in_window(hub, now, delivery=False):
             return
@@ -1105,7 +1111,7 @@ class ProactiveAdvisorService:
                 return
 
             def still_authorized() -> bool:
-                if not pilot_delivery_allowed(self._pilot_config, self._repos, uid):
+                if not pilot_delivery_allowed(self._pilot_config, self._repos, uid, hub_id):
                     return False
                 current = max(now, int(self.engine.clock()))
                 current_hubs = authorized_proactive_hubs(self._repos, uid, hub_id)

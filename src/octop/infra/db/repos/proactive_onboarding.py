@@ -85,15 +85,23 @@ class ProactiveOnboardingRepo:
             channel_id,
         )
 
-    def mark_dm(self, channel_id: str, open_id: str, when: int) -> None:
+    def mark_dm(
+        self, channel_id: str, open_id: str, when: int, *, tenant_key: str, union_id: str
+    ) -> None:
         self._execute(
             """UPDATE proactive_onboarding SET status='events_verified',
-               ws_verified_at=COALESCE(ws_verified_at, ?), dm_verified_at=?, open_id=?
-               WHERE channel_id=? AND status='channel_bound'""",
+               ws_verified_at=COALESCE(ws_verified_at, ?), dm_verified_at=?, open_id=?,
+               tenant_key=?, union_id=?
+               WHERE channel_id=? AND status='channel_bound'
+                 AND (tenant_key='' OR tenant_key=?) AND (union_id='' OR union_id=?)""",
             when,
             when,
             open_id,
+            tenant_key,
+            union_id,
             channel_id,
+            tenant_key,
+            union_id,
         )
 
     def mark_oauth_ready(self, user_id: int, delivery_key: str, action: str) -> None:
@@ -111,6 +119,14 @@ class ProactiveOnboardingRepo:
                WHERE user_id=? AND status='oauth_ready' AND welcome_claimed_at IS NULL""",
             when,
             user_id,
+        )
+
+    def reset_local_dm(self, channel_id: str) -> None:
+        self._execute(
+            """UPDATE proactive_onboarding SET status='channel_bound', dm_verified_at=NULL,
+               open_id='', tenant_key='', union_id=''
+               WHERE channel_id=? AND status='events_verified'""",
+            channel_id,
         )
 
     def mark_welcome_sent(self, user_id: int, message_id: str) -> None:
@@ -132,12 +148,12 @@ class ProactiveOnboardingRepo:
             message_id,
         )
 
-    def set_paused(self, user_id: int, *, pause: bool) -> None:
-        active, inactive = "ready", "paused"
+    def set_paused(self, user_id: int, *, pause: bool, legacy: bool = False) -> None:
+        active, inactive = ("not_started" if legacy else "ready"), "paused"
         self._execute(
             "UPDATE proactive_onboarding SET status=?, enabled=? WHERE user_id=? AND status=?",
             inactive if pause else active,
-            int(not pause),
+            int(not pause and not legacy),
             user_id,
             active if pause else inactive,
         )

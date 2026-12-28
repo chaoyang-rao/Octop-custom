@@ -57,6 +57,7 @@ function eligible(
 ): EligibleOnboarding {
   return {
     eligible: true,
+    mode: "cloud",
     auto_prompt: true,
     status: "not_started",
     push_time: "08:30",
@@ -232,113 +233,136 @@ describe("desktop Feishu onboarding", () => {
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
   });
 
-  it("binds without retaining the secret, waits for a personal DM, and polls authorization and the card", async () => {
-    let resolveBind!: (result: OnboardingStatus) => void;
-    const bind = vi.spyOn(api, "bind").mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveBind = resolve;
-        }),
-    );
-    const device: FeishuDeviceAttempt = {
-      attempt_id: "opaque-attempt",
-      status: "pending",
-      verification_url: "https://accounts.feishu.cn/device?user_code=DEMO-0000",
-      user_code: "DEMO-0000",
-      expires_at: Math.floor(Date.now() / 1000) + 600,
-      sources: {},
-    };
-    vi.spyOn(api, "oauthStart").mockResolvedValue(device);
-    const pollDevice = vi.spyOn(api, "oauthStatus").mockResolvedValue({
-      ...device,
-      status: "awaiting_confirmation",
-      verification_url: null,
-      user_code: null,
-      sources: { calendar: true, meetings: true, messages: true, tasks: true },
-    });
-    const verified = eligible({
-      status: "events_verified",
-      links: boundLinks,
-      ws_connected: true,
-      dm_verified: true,
-    });
-    vi.mocked(api.refresh).mockResolvedValue(verified);
-    render(view());
-    await click("Next, connect bot");
-    const secret = screen.getByLabelText("App Secret");
-    fireEvent.change(screen.getByLabelText("App ID"), {
-      target: { value: APP_ID },
-    });
-    fireEvent.change(secret, { target: { value: SECRET } });
-    fireEvent.click(screen.getByRole("button", { name: "Connect and verify" }));
-    expect(secret).toHaveValue("");
-    expect(bind).toHaveBeenCalledWith(
-      { app_id: APP_ID, app_secret: SECRET },
-      expect.any(AbortSignal),
-    );
-    await act(async () =>
-      resolveBind(
-        eligible({
-          status: "channel_bound",
-          links: boundLinks,
-          ws_connected: true,
-        }),
-      ),
-    );
-    expect(
-      screen.getByRole("button", { name: "Next, authorize" }),
-    ).toBeDisabled();
-    expect(
-      screen.getByRole("link", { name: "Open Events & Callbacks" }),
-    ).toHaveAttribute("href", boundLinks.events);
-    await click("Refresh status");
-    await waitFor(() =>
+  it.each(["cloud", "local"] as const)(
+    "completes the %s flow without retaining the secret",
+    async (mode) => {
+      vi.mocked(api.status).mockResolvedValue(eligible({ mode }));
+      let resolveBind!: (result: OnboardingStatus) => void;
+      const bind = vi.spyOn(api, "bind").mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveBind = resolve;
+          }),
+      );
+      const device: FeishuDeviceAttempt = {
+        attempt_id: "opaque-attempt",
+        status: "pending",
+        verification_url:
+          "https://accounts.feishu.cn/device?user_code=DEMO-0000",
+        user_code: "DEMO-0000",
+        expires_at: Math.floor(Date.now() / 1000) + 600,
+        sources: {},
+      };
+      vi.spyOn(api, "oauthStart").mockResolvedValue(device);
+      const pollDevice = vi.spyOn(api, "oauthStatus").mockResolvedValue({
+        ...device,
+        status: "awaiting_confirmation",
+        verification_url: null,
+        user_code: null,
+        sources: {
+          calendar: true,
+          meetings: true,
+          messages: true,
+          tasks: true,
+        },
+      });
+      const verified = eligible({
+        mode,
+        status: "events_verified",
+        links: boundLinks,
+        ws_connected: true,
+        dm_verified: true,
+      });
+      vi.mocked(api.refresh).mockResolvedValue(verified);
+      render(view());
+      expect(
+        await screen.findByText(en.proactiveOnboarding.mode[mode].label),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(en.proactiveOnboarding.mode[mode].description),
+      ).toBeInTheDocument();
+      await click("Next, connect bot");
+      const secret = screen.getByLabelText("App Secret");
+      fireEvent.change(screen.getByLabelText("App ID"), {
+        target: { value: APP_ID },
+      });
+      fireEvent.change(secret, { target: { value: SECRET } });
+      fireEvent.click(
+        screen.getByRole("button", { name: "Connect and verify" }),
+      );
+      expect(secret).toHaveValue("");
+      expect(bind).toHaveBeenCalledWith(
+        { app_id: APP_ID, app_secret: SECRET },
+        mode,
+        expect.any(AbortSignal),
+      );
+      await act(async () =>
+        resolveBind(
+          eligible({
+            mode,
+            status: "channel_bound",
+            links: boundLinks,
+            ws_connected: true,
+          }),
+        ),
+      );
       expect(
         screen.getByRole("button", { name: "Next, authorize" }),
-      ).toBeEnabled(),
-    );
-    await click("Next, authorize");
-    await click("Request 15 read-only permissions");
-    expect(await screen.findByText("DEMO-0000")).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "Confirm in Feishu" }),
-    ).toHaveAttribute("href", device.verification_url);
-    await click("Copy user code");
-    expect(copyText).toHaveBeenCalledWith("DEMO-0000");
-    vi.mocked(api.refresh).mockResolvedValue({
-      ...verified,
-      status: "oauth_ready",
-      welcome_sent: true,
-    });
-    await waitFor(
-      () =>
-        expect(pollDevice).toHaveBeenCalledWith(
-          device.attempt_id,
-          expect.any(AbortSignal),
-        ),
-      { timeout: 3500 },
-    );
-    expect(
-      await screen.findByText(
-        /Check your Feishu direct message/,
-        {},
+      ).toBeDisabled();
+      expect(
+        screen.getByRole("link", { name: "Open Events & Callbacks" }),
+      ).toHaveAttribute("href", boundLinks.events);
+      await click("Refresh status");
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Next, authorize" }),
+        ).toBeEnabled(),
+      );
+      await click("Next, authorize");
+      await click("Request 15 read-only permissions");
+      expect(await screen.findByText("DEMO-0000")).toBeInTheDocument();
+      expect(
+        screen.getByRole("link", { name: "Confirm in Feishu" }),
+      ).toHaveAttribute("href", device.verification_url);
+      await click("Copy user code");
+      expect(copyText).toHaveBeenCalledWith("DEMO-0000");
+      vi.mocked(api.refresh).mockResolvedValue({
+        ...verified,
+        status: "oauth_ready",
+        welcome_sent: true,
+      });
+      await waitFor(
+        () =>
+          expect(pollDevice).toHaveBeenCalledWith(
+            device.attempt_id,
+            mode,
+            expect.any(AbortSignal),
+          ),
         { timeout: 3500 },
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getAllByText("Verified")).toHaveLength(4);
-    vi.mocked(api.refresh).mockResolvedValue({
-      ...verified,
-      status: "ready",
-      welcome_sent: true,
-      card_verified: true,
-    });
-    await click("Refresh status");
-    expect(
-      await screen.findByRole("heading", {
-        name: "Personal reminders enabled",
-      }),
-    ).toBeInTheDocument();
-  }, 12_000);
+      );
+      expect(
+        await screen.findByText(
+          /Check your Feishu direct message/,
+          {},
+          { timeout: 3500 },
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getAllByText("Verified")).toHaveLength(4);
+      vi.mocked(api.refresh).mockResolvedValue({
+        ...verified,
+        status: "ready",
+        welcome_sent: true,
+        card_verified: true,
+      });
+      await click("Refresh status");
+      expect(
+        await screen.findByRole("heading", {
+          name: "Personal reminders enabled",
+        }),
+      ).toBeInTheDocument();
+    },
+    12_000,
+  );
 
   it("stops waiting, retries an expired request, and drops an untrusted authorization URL", async () => {
     const start = vi.spyOn(api, "oauthStart");
@@ -450,7 +474,7 @@ describe("desktop Feishu onboarding", () => {
       target: { value: SECRET },
     });
     await click("Connect and verify");
-    const signal = bind.mock.calls[0][1]!;
+    const signal = bind.mock.calls[0][2]!;
     expect(signal.aborted).toBe(false);
     vi.mocked(api.status).mockResolvedValue(quiet);
     vi.mocked(useCurrentUser).mockReturnValue({

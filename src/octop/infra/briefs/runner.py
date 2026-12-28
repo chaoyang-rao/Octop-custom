@@ -75,7 +75,7 @@ from octop.infra.gateway.feishu_delivery import (
 from octop.infra.gateway.process import build_harness_request
 from octop.infra.history.projection import message_inputs
 from octop.infra.knowledge.default_open import stamp_turn_knowledge_config
-from octop.infra.proactive.onboarding import pilot_delivery_allowed
+from octop.infra.proactive.onboarding import local_onboarding_enabled, pilot_delivery_allowed
 from octop.infra.users.groups import expert_visible_to
 from octop.infra.utils.llm_text import strip_thinking
 from octop.infra.utils.locale import Locale, locale_from_user_row, resolve_user_locale
@@ -452,13 +452,24 @@ class DailyBriefService:
     def extractor(self) -> UserBriefExtractor:
         return UserBriefExtractor(self._repos.db, self._repos.user_brief_repo)
 
-    def _pilot_delivery_allowed(self, user_id: int) -> bool:
+    def _pilot_delivery_allowed(self, user_id: int, agent_id: str | None = None) -> bool:
         config = self.pilot_config
-        return config is None or pilot_delivery_allowed(config, self._repos, user_id)
+        return config is None or pilot_delivery_allowed(config, self._repos, user_id, agent_id)
+
+    def _uses_onboarding_target(self, user_id: int) -> bool:
+        config = self.pilot_config
+        if config is None:
+            return False
+        if config.proactive_pilot_mode:
+            return True
+        if not local_onboarding_enabled(config):
+            return False
+        row = self._repos.proactive_onboarding_repo.by_user(user_id)
+        return bool(row and row["app_id"])
 
     def extract_due_digests(self) -> None:
         config = self.pilot_config
-        if config is None or not config.proactive_pilot_mode:
+        if config is None or not (config.proactive_pilot_mode or local_onboarding_enabled(config)):
             self.extractor.extract_incremental()
             return
         for user in self._repos.user_repo.list():
@@ -467,7 +478,7 @@ class DailyBriefService:
 
     def _verified_feishu_ids_for_user(self, user_id: int) -> set[str]:
         """Collect server-verified personal Feishu open_id/union_id bindings for ``user_id``."""
-        if self.pilot_config is not None and self.pilot_config.proactive_pilot_mode:
+        if self._uses_onboarding_target(user_id):
             row = self._repos.proactive_onboarding_repo.by_user(user_id)
             if row and self._pilot_delivery_allowed(user_id):
                 return {str(row["union_id"]), str(row["open_id"])}
@@ -575,7 +586,7 @@ class DailyBriefService:
 
         Returns ``(channel_id, union_id, held_locally)`` or ``None`` when unavailable.
         """
-        if self.pilot_config is not None and self.pilot_config.proactive_pilot_mode:
+        if self._uses_onboarding_target(user_id):
             row = self._repos.proactive_onboarding_repo.by_user(user_id)
             if (
                 row
@@ -619,6 +630,13 @@ class DailyBriefService:
             if not preference_is_brief_hub(pref):
                 continue
             if require_enabled and not pref.daily_brief_enabled:
+                continue
+            if (
+                require_enabled
+                and self.pilot_config is not None
+                and local_onboarding_enabled(self.pilot_config)
+                and not self._pilot_delivery_allowed(user_id, pref.agent_id)
+            ):
                 continue
             agent_row = self._repos.agent_repo.get(pref.agent_id)
             if not agent_can_host_brief_hub(agent_row, user_id):
@@ -882,7 +900,7 @@ class DailyBriefService:
         brief_repo = self._repos.user_brief_repo
         pref = brief_repo.get_preference(user_id, agent_id)
 
-        if not dry_run and not self._pilot_delivery_allowed(user_id):
+        if not dry_run and not self._pilot_delivery_allowed(user_id, agent_id):
             return BriefRunResult(
                 user_id=user_id,
                 agent_id=agent_id,
@@ -949,7 +967,14 @@ class DailyBriefService:
                 error="user no longer has access to this expert",
             )
 
-        selected_hub = self._selected_brief_hub(user_id, require_enabled=False)
+        selected_hub = self._selected_brief_hub(
+            user_id,
+            require_enabled=(
+                not dry_run
+                and self.pilot_config is not None
+                and local_onboarding_enabled(self.pilot_config)
+            ),
+        )
         is_hub_run = selected_hub is not None and selected_hub.agent_id == agent_id
         personal_sources = hub_personal_feishu_sources(pref) if is_hub_run else []
         if is_hub_run:
@@ -1010,7 +1035,7 @@ class DailyBriefService:
         # P0-R2: Support direct Feishu union_id (on_...) delivery when no verified Feishu DM
         # session row exists (legacy sessions missing sender_union_id or first-time shared users).
         direct_feishu: tuple[str, str, bool] | None = None
-        if self.pilot_config is not None and self.pilot_config.proactive_pilot_mode:
+        if self._uses_onboarding_target(user_id):
             session = None
         if (
             session is None
@@ -1326,7 +1351,7 @@ class DailyBriefService:
             raise RuntimeError("gateway is required for non-dry-run brief delivery")
 
         def _rendered_sources_still_allowed() -> bool:
-            if not self._pilot_delivery_allowed(user_id) or not self._brief_actor_allowed(
+            if not self._pilot_delivery_allowed(user_id, agent_id) or not self._brief_actor_allowed(
                 user_id, agent_id
             ):
                 return False
@@ -1691,7 +1716,7 @@ class DailyBriefService:
         results: list[BriefRunResult] = []
         hub_by_user: dict[int, UserExpertPreferenceRow | None] = {}
         for pref in prefs:
-            if not self._pilot_delivery_allowed(pref.user_id):
+            if not self._pilot_delivery_allowed(pref.user_id, pref.agent_id):
                 continue
             if pref.user_id not in hub_by_user:
                 hub_by_user[pref.user_id] = self._user_enabled_brief_hub(pref.user_id)

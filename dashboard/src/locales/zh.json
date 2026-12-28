@@ -1,6 +1,16 @@
 {
   "proactiveOnboarding": {
     "title": "个人飞书主动提醒",
+    "mode": {
+      "cloud": {
+        "label": "☁️ 云端 24×7 托管模式",
+        "description": "电脑关机时，飞书手机端也能准时收到提醒。"
+      },
+      "local": {
+        "label": "💻 本机运行模式",
+        "description": "Octop 在这台电脑上运行时自动推送。工作日 08:30 后两小时内启动 Octop，会自动补发早报。"
+      }
+    },
     "settingsHint": "管理个人机器人、四类提醒来源和推送状态。",
     "manage": "管理状态",
     "stepBuild": "创建机器人",
@@ -28,6 +38,7 @@
     "copyEventsLink": "复制事件与回调链接",
     "authorizationDescription": "用你本人的飞书账号确认 15 项授权，Octop 会检测日程、会议、消息和任务四类来源。",
     "startAuthorization": "一键发起 15 项只读授权",
+    "localIdentityMismatch": "授权账号与给机器人发私聊的账号不一致。请返回上一步，用本人账号重新发私聊，刷新连接后再试。",
     "retryAuthorization": "重新开始授权",
     "openAuthorization": "前往飞书确认授权",
     "copyCode": "复制用户码",
